@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import EditEngine
 import Foundation
 import UniformTypeIdentifiers
@@ -18,6 +19,43 @@ enum MediaBinSortOrder: String, CaseIterable, Identifiable {
         case .filename: "Filename"
         }
     }
+}
+
+enum VideoColorTab: String, CaseIterable, Identifiable {
+    case primary
+    case curves
+    case hsl
+    case mask
+    case presets
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .primary: "Primary"
+        case .curves: "Curves"
+        case .hsl: "HSL"
+        case .mask: "Mask"
+        case .presets: "Presets"
+        }
+    }
+
+    var bypassStage: VideoPipelineBypassFlags? {
+        switch self {
+        case .primary: .primary
+        case .curves: .curves
+        case .hsl: .hsl
+        case .mask: .mask
+        case .presets: nil
+        }
+    }
+}
+
+/// In-memory grade clipboard for copying and batch-pasting `VideoGradeSettings`
+/// (CST + `.cube` 3D LUT + Primary Wheels + Basic) across Video timeline clips.
+struct CopiedGrade: Equatable, Sendable {
+    let grade: VideoGradeSettings
+    let sourceClipName: String?
 }
 
 /// `@MainActor` isolated state container for Video Mode (Plan A isolation).
@@ -73,6 +111,9 @@ final class VideoWorkspaceState: ObservableObject {
                     isEditingCrop = false
                     syncCropToRenderer()
                 }
+                if developTab == .export && isBeforeAfterBypass {
+                    setBeforeAfterBypass(false)
+                }
                 if developTab == .color {
                     if let playingID = playingTimelineClipID,
                        activeTimelineClipID == nil {
@@ -84,6 +125,10 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
     @Published var isEditingCrop: Bool = false
+    @Published var isBeforeAfterBypass: Bool = false
+    @Published var isRelinkingMissingMedia: Bool = false
+    @Published var activeColorTab: VideoColorTab = .primary
+    @Published var copiedGrade: CopiedGrade?
     @Published var timeline: VideoTimelineSequence = VideoTimelineSequence() {
         didSet {
             if !isRestoring {
@@ -92,9 +137,12 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
     @Published var selectedTimelineClipIDs: Set<UUID> = []
+    @Published var selectedAudioClipIDs: Set<UUID> = []
     @Published var activeTimelineClipID: UUID?
     @Published var playingTimelineClipID: UUID?
     @Published var mediaBinSortOrder: MediaBinSortOrder = .captureDateAscending
+    @Published var audioWaveformPeaks: [String: [Float]] = [:]
+    @Published var lookPresets: [VideoLookPreset] = []
 
     private(set) var renderer: VideoMetalRenderer?
     private(set) var playerController: VideoPlayerController?
@@ -104,15 +152,21 @@ final class VideoWorkspaceState: ObservableObject {
     private var didAttemptEngineInit = false
     private(set) var isDevelopActive = false
     private var loadedCompositionSegments: [CompositionSegment] = []
+    private var loadedExtraAudioTracks: [TimelineAudioTrackInput] = []
     private var lutURLCache: [VideoLUTReference: URL] = [:]
     private var lutScopedURLs: [URL] = []
+    private var audioURLCache: [String: URL] = [:]
+    private var audioScopedURLs: [URL] = []
     private var isRestoring = false
     private var lutPrewarmTask: Task<Void, Never>?
     private var metadataLoadTask: Task<Void, Never>?
+    private var relinkTask: Task<Void, Never>?
+    private var audioWaveformTasks: [String: Task<Void, Never>] = [:]
 
     private struct TimelineSnapshot {
         let timeline: VideoTimelineSequence
         let selectedIDs: Set<UUID>
+        let selectedAudioIDs: Set<UUID>
         let activeID: UUID?
     }
 
@@ -130,15 +184,20 @@ final class VideoWorkspaceState: ObservableObject {
     var onRequestImport: (() -> Void)?
     var onRequestDeleteConfirmation: (([VideoItem], String) -> Void)?
     var onStatusToast: ((String) -> Void)?
+    var onRequestBatchRelink: (() -> Void)?
     var workspaceDirectoryProvider: (() -> URL?)?
 
     init() {
         self.hoverScrubService = VideoHoverScrubService()
         self.metadataExtractor = VideoMetadataExtractor()
+        self.lookPresets = VideoLookPresetStore.loadAllPresets()
     }
 
     deinit {
         for scoped in lutScopedURLs {
+            scoped.stopAccessingSecurityScopedResource()
+        }
+        for scoped in audioScopedURLs {
             scoped.stopAccessingSecurityScopedResource()
         }
     }
@@ -158,6 +217,7 @@ final class VideoWorkspaceState: ObservableObject {
                 self?.handlePlayheadEnteredClip(clipID)
             }
             createdRenderer.updateWaveformMode(waveformMode, isVisible: isWaveformVisible)
+            createdRenderer.updateBypassGrading(isBeforeAfterBypass)
             // Notify SwiftUI observers that non-@Published `renderer`/`playerController` transitioned nil -> non-nil.
             objectWillChange.send()
             self.renderer = createdRenderer
@@ -175,6 +235,10 @@ final class VideoWorkspaceState: ObservableObject {
     var activeVideo: VideoItem? {
         guard let activeVideoID else { return nil }
         return videos.first(where: { $0.id == activeVideoID })
+    }
+
+    var missingVideoCount: Int {
+        videos.filter(\.isMissing).count
     }
 
     var filteredVideos: [VideoItem] {
@@ -280,18 +344,28 @@ final class VideoWorkspaceState: ObservableObject {
     func resetForCatalogLoad() {
         isRestoring = true
         defer { isRestoring = false }
+        relinkTask?.cancel()
+        relinkTask = nil
+        isRelinkingMissingMedia = false
         metadataLoadTask?.cancel()
         metadataLoadTask = nil
         lutPrewarmTask?.cancel()
         lutPrewarmTask = nil
+        for (_, task) in audioWaveformTasks {
+            task.cancel()
+        }
+        audioWaveformTasks.removeAll()
+        audioWaveformPeaks.removeAll()
         playerController?.unload()
         loadedCompositionSegments = []
+        loadedExtraAudioTracks = []
         lutErrorMessage = nil
         videos = []
         activeVideoID = nil
         selectedVideoIDs = []
         timeline = VideoTimelineSequence()
         selectedTimelineClipIDs = []
+        selectedAudioClipIDs = []
         activeTimelineClipID = nil
         playingTimelineClipID = nil
         timelineUndoStack = []
@@ -348,6 +422,7 @@ final class VideoWorkspaceState: ObservableObject {
         if isDevelopActive {
             rebuildTimelineComposition(preservePlayhead: false, forceReload: true)
         }
+        prewarmWaveforms(for: cleanTimeline.allExtraAudioClips)
 
         if !restoredVideos.isEmpty {
             loadVideosInBackground(prioritizedVideos(from: restoredVideos), workspaceDir: workspaceDir)
@@ -355,7 +430,7 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func importVideoEntries(
-        _ entries: [(url: URL, bookmark: Data?)],
+        _ entries: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?)],
         workspaceDir: URL?
     ) -> (added: [VideoItem], relinked: [VideoItem], skippedDuplicates: Int) {
         var existingByPath: [String: VideoItem] = [:]
@@ -379,16 +454,19 @@ final class VideoWorkspaceState: ObservableObject {
                     existing.updateOriginalLocation(
                         url: stdURL,
                         bookmarkData: entry.bookmark ?? existing.bookmarkData,
-                        securityScopedURL: nil
+                        securityScopedURL: nil,
+                        fileSizeBytes: entry.fileSizeBytes
                     )
-                    existing.thumbnail = nil
-                    existing.metadata = nil
                     relinkedMissing.append(existing)
                 } else {
                     skippedDuplicates += 1
                 }
             } else {
-                let item = VideoItem(url: stdURL, bookmarkData: entry.bookmark)
+                let item = VideoItem(
+                    url: stdURL,
+                    bookmarkData: entry.bookmark,
+                    fileSizeBytes: entry.fileSizeBytes
+                )
                 newlyAdded.append(item)
                 existingByPath[path] = item
             }
@@ -405,6 +483,9 @@ final class VideoWorkspaceState: ObservableObject {
 
         let itemsToLoad = newlyAdded + relinkedMissing
         if !itemsToLoad.isEmpty {
+            if !relinkedMissing.isEmpty {
+                objectWillChange.send()
+            }
             onCatalogDirty?()
             loadVideosInBackground(itemsToLoad, workspaceDir: workspaceDir)
             if isDevelopActive,
@@ -465,27 +546,42 @@ final class VideoWorkspaceState: ObservableObject {
         let url = item.url
         let videoID = item.id
         let existingThumb = item.thumbnail
+        let needsFileSize = (item.fileSizeBytes == nil && item.metadata?.fileSizeBytes == nil)
 
-        let diskThumb: CGImage? = if existingThumb == nil, let workspaceDir {
+        let diskCheck: (thumb: CGImage?, exists: Bool, sizeBytes: Int64?) =
             await Task.detached(priority: .userInitiated) {
-                CatalogStore.loadThumbnail(for: videoID, in: workspaceDir)
+                let thumb: CGImage? = if existingThumb == nil, let workspaceDir {
+                    CatalogStore.loadThumbnail(for: videoID, in: workspaceDir)
+                } else {
+                    existingThumb
+                }
+                let exists = FileManager.default.fileExists(atPath: url.path)
+                let sizeBytes: Int64? = (exists && needsFileSize) ? MediaRelinkEngine.fileSize(at: url) : nil
+                return (thumb, exists, sizeBytes)
             }.value
-        } else {
-            existingThumb
-        }
 
-        if item.thumbnail == nil, let diskThumb {
+        if item.thumbnail == nil, let diskThumb = diskCheck.thumb {
             item.thumbnail = diskThumb
         }
 
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            item.isMissing = true
-            item.loadError = nil
+        guard diskCheck.exists else {
+            let wasMissing = item.isMissing
+            item.markMissing()
+            if !wasMissing {
+                objectWillChange.send()
+            }
             return
         }
 
+        let wasMissing = item.isMissing
         item.isMissing = false
-        let needsPoster = (diskThumb == nil)
+        if let sizeBytes = diskCheck.sizeBytes {
+            item.fileSizeBytes = sizeBytes
+        }
+        if wasMissing {
+            objectWillChange.send()
+        }
+        let needsPoster = (diskCheck.thumb == nil && item.thumbnail == nil)
         let needsMetadata = (item.metadata == nil)
 
         var generatedThumb: CGImage?
@@ -681,6 +777,7 @@ final class VideoWorkspaceState: ObservableObject {
         TimelineSnapshot(
             timeline: timeline,
             selectedIDs: selectedTimelineClipIDs,
+            selectedAudioIDs: selectedAudioClipIDs,
             activeID: activeTimelineClipID
         )
     }
@@ -714,19 +811,23 @@ final class VideoWorkspaceState: ObservableObject {
         timeline = restored
 
         let validClipIDs = Set(restored.v1Clips.map(\.id))
+        let validExtraAudioIDs = Set(restored.allExtraAudioClips.map(\.id))
+        let allValidAudioIDs = validClipIDs.union(validExtraAudioIDs)
         selectedTimelineClipIDs = snapshot.selectedIDs.intersection(validClipIDs)
+        selectedAudioClipIDs = snapshot.selectedAudioIDs.intersection(allValidAudioIDs)
         if let active = snapshot.activeID, validClipIDs.contains(active) {
             activeTimelineClipID = active
         } else {
             activeTimelineClipID = restored.v1Clips.first?.id
         }
-        if selectedTimelineClipIDs.isEmpty, let activeTimelineClipID {
+        if selectedTimelineClipIDs.isEmpty && selectedAudioClipIDs.isEmpty, let activeTimelineClipID {
             selectedTimelineClipIDs = [activeTimelineClipID]
         }
         if let activeTimelineClip = activeTimelineClip {
             activeOutputColorSpace = activeTimelineClip.grade.outputSpace
         }
         syncCropToRenderer()
+        prewarmWaveforms(for: restored.allExtraAudioClips)
         objectWillChange.send()
         if isDevelopActive {
             rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
@@ -751,6 +852,7 @@ final class VideoWorkspaceState: ObservableObject {
         activeVideoID = video.id
         activeTimelineClipID = newClip.id
         selectedTimelineClipIDs = [newClip.id]
+        selectedAudioClipIDs = []
         if playingTimelineClipID == nil {
             playingTimelineClipID = newClip.id
         }
@@ -800,15 +902,47 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func removeSelectedTimelineClips() {
-        let targets: Set<UUID>
-        if !selectedTimelineClipIDs.isEmpty {
-            targets = selectedTimelineClipIDs
-        } else if let activeTimelineClipID {
-            targets = [activeTimelineClipID]
-        } else {
+        let extraAudioIDs = Set(timeline.allExtraAudioClips.map(\.id))
+        let selectedExtraAudio = selectedAudioClipIDs.intersection(extraAudioIDs)
+        let selectedV1 = selectedTimelineClipIDs
+
+        if !selectedExtraAudio.isEmpty || !selectedV1.isEmpty {
+            pushTimelineUndoSnapshot()
+            if !selectedExtraAudio.isEmpty {
+                removeAudioClips(selectedExtraAudio, recordUndo: false)
+            }
+            if !selectedV1.isEmpty {
+                removeTimelineClips(selectedV1, recordUndo: false)
+            }
             return
         }
-        removeTimelineClips(targets, recordUndo: true)
+
+        // Do not delete V1 video when only linked A1 audio is independently selected.
+        if !selectedAudioClipIDs.isEmpty {
+            return
+        }
+
+        if let activeTimelineClipID {
+            removeTimelineClips([activeTimelineClipID], recordUndo: true)
+        }
+    }
+
+    func removeAudioClips(_ ids: Set<UUID>, recordUndo: Bool = true) {
+        guard !ids.isEmpty else { return }
+        let existingExtra = Set(timeline.allExtraAudioClips.map(\.id))
+        guard !existingExtra.isDisjoint(with: ids) else { return }
+        if recordUndo {
+            pushTimelineUndoSnapshot()
+        }
+        var updatedTracks = timeline.tracks
+        for tIdx in updatedTracks.indices where updatedTracks[tIdx].kind == .audio {
+            updatedTracks[tIdx].audioClips.removeAll { ids.contains($0.id) }
+        }
+        timeline.tracks = updatedTracks
+        selectedAudioClipIDs.subtract(ids)
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
     }
 
     func removeTimelineClips(_ ids: Set<UUID>, recordUndo: Bool = true) {
@@ -836,11 +970,489 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
+    // MARK: - Split Clip at Playhead (Cmd + B)
+
+    private enum SplitTarget {
+        case video(index: Int, clip: TimelineClip, offsetInClip: Double)
+        case audio(trackIndex: Int, clipIndex: Int, clip: AudioClip, offsetInClip: Double)
+    }
+
+    var canSplitAtPlayhead: Bool {
+        splitTargetAtPlayhead() != nil
+    }
+
+    private func splitVideoTargetAtPlayhead(onlySelected: Bool) -> SplitTarget? {
+        guard let player = playerController else { return nil }
+        let playhead = player.currentTimeSeconds
+        let clips = timeline.v1Clips
+        guard playhead.isFinite, !clips.isEmpty else { return nil }
+
+        let targetIndex: Int? = {
+            if let activeID = activeTimelineClipID,
+               selectedTimelineClipIDs.contains(activeID),
+               let idx = clips.firstIndex(where: { $0.id == activeID }) {
+                let c = clips[idx]
+                if playhead > c.timelineStartSeconds && playhead < c.timelineEndSeconds {
+                    return idx
+                }
+            }
+            if let idx = clips.firstIndex(where: {
+                selectedTimelineClipIDs.contains($0.id) &&
+                playhead > $0.timelineStartSeconds &&
+                playhead < $0.timelineEndSeconds
+            }) {
+                return idx
+            }
+            if onlySelected { return nil }
+            return clips.firstIndex(where: {
+                playhead >= $0.timelineStartSeconds && playhead <= $0.timelineEndSeconds
+            })
+        }()
+
+        guard let idx = targetIndex else { return nil }
+        let clip = clips[idx]
+        let rawFPS = sourceVideo(for: clip)?.metadata?.nominalFrameRate ?? player.nominalFrameRate
+        let fps = (rawFPS.isFinite && rawFPS > 1.0) ? rawFPS : 30.0
+        let minEdge = max(1.0 / fps, TimelineClip.minimumDurationSeconds)
+        let offset = playhead - clip.timelineStartSeconds
+        let remaining = clip.durationSeconds - offset
+        guard offset >= minEdge, remaining >= minEdge else { return nil }
+        return .video(index: idx, clip: clip, offsetInClip: offset)
+    }
+
+    private func splitAudioTargetAtPlayhead(onlySelected: Bool) -> SplitTarget? {
+        guard let player = playerController else { return nil }
+        let playhead = player.currentTimeSeconds
+        guard playhead.isFinite else { return nil }
+        let rawFPS = player.nominalFrameRate
+        let fps = (rawFPS.isFinite && rawFPS > 1.0) ? rawFPS : 30.0
+        let minEdge = max(1.0 / fps, AudioClip.minimumDurationSeconds)
+
+        var firstAudioTrackSeen = false
+        for tIdx in timeline.tracks.indices where timeline.tracks[tIdx].kind == .audio {
+            if !firstAudioTrackSeen {
+                firstAudioTrackSeen = true
+                continue
+            }
+            let audioClips = timeline.tracks[tIdx].audioClips
+            for cIdx in audioClips.indices {
+                let clip = audioClips[cIdx]
+                if onlySelected && !selectedAudioClipIDs.contains(clip.id) {
+                    continue
+                }
+                let offset = playhead - clip.startTime
+                let remaining = clip.durationSeconds - offset
+                if offset >= minEdge && remaining >= minEdge {
+                    return .audio(trackIndex: tIdx, clipIndex: cIdx, clip: clip, offsetInClip: offset)
+                }
+            }
+        }
+        return nil
+    }
+
+    private func splitTargetAtPlayhead() -> SplitTarget? {
+        splitAudioTargetAtPlayhead(onlySelected: true)
+            ?? splitVideoTargetAtPlayhead(onlySelected: true)
+            ?? splitVideoTargetAtPlayhead(onlySelected: false)
+            ?? splitAudioTargetAtPlayhead(onlySelected: false)
+    }
+
+    func splitTimelineClipAtPlayhead() {
+        guard let target = splitTargetAtPlayhead() else { return }
+        pushTimelineUndoSnapshot()
+
+        switch target {
+        case .video(let index, let clip, let offsetInClip):
+            let splitSourceTime = clip.trimStartSeconds + offsetInClip
+            let leftClip = TimelineClip(
+                id: clip.id,
+                sourceVideoID: clip.sourceVideoID,
+                timelineStartSeconds: clip.timelineStartSeconds,
+                trimStartSeconds: clip.trimStartSeconds,
+                trimEndSeconds: splitSourceTime,
+                grade: clip.grade,
+                crop: clip.crop,
+                hasAudio: clip.hasAudio,
+                isAudioMuted: clip.isAudioMuted
+            )
+            let rightClip = TimelineClip(
+                sourceVideoID: clip.sourceVideoID,
+                trimStartSeconds: splitSourceTime,
+                trimEndSeconds: clip.trimEndSeconds,
+                grade: clip.grade,
+                crop: clip.crop,
+                hasAudio: clip.hasAudio,
+                isAudioMuted: clip.isAudioMuted
+            )
+
+            var clips = timeline.v1Clips
+            clips.replaceSubrange(index...index, with: [leftClip, rightClip])
+            timeline.v1Clips = clips
+            activeTimelineClipID = rightClip.id
+            selectedTimelineClipIDs = [rightClip.id]
+            selectedAudioClipIDs = []
+            playingTimelineClipID = rightClip.id
+
+            if isDevelopActive {
+                rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+            onStatusToast?("Split Clip")
+
+        case .audio(let trackIndex, let clipIndex, let clip, let offsetInClip):
+            let splitSourceTime = clip.trimStart + offsetInClip
+            let leftClip = AudioClip(
+                id: clip.id,
+                sourcePath: clip.sourcePath,
+                bookmarkData: clip.bookmarkData,
+                filename: clip.filename,
+                trackID: clip.trackID,
+                startTime: clip.startTime,
+                trimStart: clip.trimStart,
+                trimEnd: splitSourceTime,
+                sourceDuration: clip.sourceDuration,
+                isMuted: clip.isMuted,
+                volume: clip.volume
+            )
+            let rightClip = AudioClip(
+                sourcePath: clip.sourcePath,
+                bookmarkData: clip.bookmarkData,
+                filename: clip.filename,
+                trackID: clip.trackID,
+                startTime: clip.startTime + offsetInClip,
+                trimStart: splitSourceTime,
+                trimEnd: clip.trimEnd,
+                sourceDuration: clip.sourceDuration,
+                isMuted: clip.isMuted,
+                volume: clip.volume
+            )
+
+            var tracks = timeline.tracks
+            tracks[trackIndex].audioClips.replaceSubrange(clipIndex...clipIndex, with: [leftClip, rightClip])
+            timeline.tracks = tracks
+            selectedAudioClipIDs = [rightClip.id]
+
+            if isDevelopActive {
+                rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+            onStatusToast?("Split Audio Clip")
+        }
+    }
+
     func toggleTimelineAudioMute() {
         timeline.isAudioTrackMuted.toggle()
         if isDevelopActive {
-            rebuildTimelineComposition(preservePlayhead: true)
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
         }
+    }
+
+    // MARK: - Extra Audio Tracks (A2+) & Independent Audio Selection / Mute
+
+    @discardableResult
+    func addExtraAudioTrack() -> TimelineTrack {
+        pushTimelineUndoSnapshot()
+        let added = timeline.addAudioTrack()
+        onStatusToast?("Added Audio Track \(added.name)")
+        return added
+    }
+
+    func toggleAudioTrackMute(trackID: UUID) {
+        timeline.toggleAudioTrackMute(trackID: trackID)
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+    }
+
+    func importAudioViaPanel(intoTrackID trackID: UUID? = nil) {
+        let panel = NSOpenPanel()
+        panel.title = "Import Audio / BGM"
+        panel.prompt = "Import Audio"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = VideoSupportedFormats.allowedAudioContentTypes
+
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        let insertionTime = trackID != nil ? (playerController?.currentTimeSeconds ?? 0) : nil
+        importAudioFiles(panel.urls, intoTrackID: trackID, atSeconds: insertionTime)
+    }
+
+    func importAudioFiles(_ urls: [URL], intoTrackID trackID: UUID? = nil, atSeconds: Double? = nil) {
+        let validURLs = urls
+            .map(\.standardizedFileURL)
+            .filter { VideoSupportedFormats.isSupportedAudio($0) || VideoSupportedFormats.isSupportedVideo($0) }
+        guard !validURLs.isEmpty else { return }
+
+        let targetTrackID: UUID
+        var cursorSeconds = max(0, atSeconds ?? 0)
+        if let trackID, let existing = timeline.audioTrack(id: trackID) {
+            targetTrackID = existing.id
+            if atSeconds == nil {
+                cursorSeconds = existing.audioClips.map(\.endTime).max() ?? 0
+            }
+        } else if let firstExtra = timeline.extraAudioTracks.first {
+            targetTrackID = firstExtra.id
+            if atSeconds == nil {
+                cursorSeconds = firstExtra.audioClips.map(\.endTime).max() ?? 0
+            }
+        } else {
+            let created = addExtraAudioTrack()
+            targetTrackID = created.id
+            cursorSeconds = 0
+        }
+
+        Task { @MainActor in
+            var createdClips: [AudioClip] = []
+            for url in validURLs {
+                let asset = AVURLAsset(url: url)
+                let audioTracks = (try? await asset.loadTracks(withMediaType: .audio)) ?? []
+                guard !audioTracks.isEmpty else { continue }
+                let rawDuration = (try? await asset.load(.duration)) ?? .zero
+                let seconds = (rawDuration.isValid && !rawDuration.isIndefinite && rawDuration.seconds.isFinite)
+                    ? max(AudioClip.minimumDurationSeconds, rawDuration.seconds)
+                    : 10.0
+                let bookmark = CatalogStore.createBookmark(for: url)
+                let clip = AudioClip(
+                    sourcePath: url.path,
+                    bookmarkData: bookmark,
+                    filename: url.lastPathComponent,
+                    trackID: targetTrackID,
+                    startTime: cursorSeconds,
+                    trimStart: 0,
+                    trimEnd: seconds,
+                    sourceDuration: seconds
+                )
+                createdClips.append(clip)
+                cursorSeconds += clip.durationSeconds
+            }
+
+            guard !createdClips.isEmpty else {
+                onStatusToast?("No readable audio track found")
+                return
+            }
+
+            pushTimelineUndoSnapshot()
+            if let idx = timeline.tracks.firstIndex(where: { $0.id == targetTrackID }) {
+                timeline.tracks[idx].audioClips.append(contentsOf: createdClips)
+            }
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs = Set(createdClips.map(\.id))
+            prewarmWaveforms(for: createdClips)
+
+            if isDevelopActive {
+                rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+            let trackName = timeline.audioTrack(id: targetTrackID)?.name ?? "A2"
+            onStatusToast?(
+                createdClips.count == 1
+                    ? "Added \(createdClips[0].filename) to \(trackName)"
+                    : "Added \(createdClips.count) audio clips to \(trackName)"
+            )
+        }
+    }
+
+    func appendVideoAudioToExtraTrack(_ video: VideoItem, trackID: UUID? = nil, atSeconds: Double? = nil) {
+        guard !video.isMissing else { return }
+        importAudioFiles([video.url], intoTrackID: trackID, atSeconds: atSeconds)
+    }
+
+    func selectA1AudioOnly(_ clipID: UUID, shiftDown: Bool = false, commandDown: Bool = false) {
+        let clips = timeline.v1Clips
+        guard clips.contains(where: { $0.id == clipID }) else { return }
+
+        if shiftDown || commandDown {
+            if selectedAudioClipIDs.contains(clipID) {
+                selectedAudioClipIDs.remove(clipID)
+            } else {
+                selectedAudioClipIDs.insert(clipID)
+            }
+        } else {
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs = [clipID]
+        }
+    }
+
+    func selectExtraAudioClip(
+        _ clipID: UUID,
+        onTrack trackID: UUID,
+        shiftDown: Bool = false,
+        commandDown: Bool = false
+    ) {
+        let trackClips = timeline.audioTrack(id: trackID)?.audioClips ?? []
+        guard trackClips.contains(where: { $0.id == clipID }) else { return }
+
+        if shiftDown,
+           let anchorIdx = trackClips.firstIndex(where: { selectedAudioClipIDs.contains($0.id) }),
+           let targetIdx = trackClips.firstIndex(where: { $0.id == clipID }) {
+            let range = min(anchorIdx, targetIdx)...max(anchorIdx, targetIdx)
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs.formUnion(trackClips[range].map(\.id))
+        } else if commandDown {
+            if selectedAudioClipIDs.contains(clipID) {
+                selectedAudioClipIDs.remove(clipID)
+            } else {
+                selectedAudioClipIDs.insert(clipID)
+            }
+        } else {
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs = [clipID]
+        }
+    }
+
+    func moveAudioClip(id: UUID, toTrackID targetTrackID: UUID? = nil, newStartTime: Double, commitUndo: Bool) {
+        if pendingTrimSnapshot == nil {
+            pendingTrimSnapshot = makeTimelineSnapshot()
+        }
+        guard let sourceTrackIdx = timeline.tracks.firstIndex(where: {
+            $0.kind == .audio && $0.audioClips.contains(where: { $0.id == id })
+        }),
+        let clipIdx = timeline.tracks[sourceTrackIdx].audioClips.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+
+        let safeStart = (newStartTime.isFinite && newStartTime >= 0) ? newStartTime : 0
+        var tracks = timeline.tracks
+        var moving = tracks[sourceTrackIdx].audioClips[clipIdx]
+        moving.startTime = safeStart
+
+        if let targetTrackID,
+           targetTrackID != tracks[sourceTrackIdx].id,
+           let destTrackIdx = tracks.firstIndex(where: { $0.id == targetTrackID && $0.kind == .audio }),
+           destTrackIdx != tracks.firstIndex(where: { $0.kind == .audio }) {
+            tracks[sourceTrackIdx].audioClips.remove(at: clipIdx)
+            moving.trackID = targetTrackID
+            tracks[destTrackIdx].audioClips.append(moving)
+        } else {
+            tracks[sourceTrackIdx].audioClips[clipIdx] = moving
+        }
+
+        timeline.tracks = tracks
+        if commitUndo {
+            if let snapshot = pendingTrimSnapshot {
+                pendingTrimSnapshot = nil
+                if snapshot.timeline != timeline {
+                    pushTimelineUndoSnapshot(snapshot)
+                }
+            }
+            if isDevelopActive {
+                rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+        }
+    }
+
+    func trimAudioClip(
+        id: UUID,
+        trimStart: Double,
+        trimEnd: Double,
+        newStartTime: Double? = nil,
+        commitComposition: Bool
+    ) {
+        if pendingTrimSnapshot == nil {
+            pendingTrimSnapshot = makeTimelineSnapshot()
+        }
+        var tracks = timeline.tracks
+        guard let tIdx = tracks.firstIndex(where: {
+            $0.kind == .audio && $0.audioClips.contains(where: { $0.id == id })
+        }),
+        let cIdx = tracks[tIdx].audioClips.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+
+        let current = tracks[tIdx].audioClips[cIdx]
+        let maxDur = max(current.sourceDuration, current.trimEnd)
+        let clampedStart = max(0, min(trimStart, maxDur - AudioClip.minimumDurationSeconds))
+        let clampedEnd = max(clampedStart + AudioClip.minimumDurationSeconds, min(trimEnd, maxDur))
+        tracks[tIdx].audioClips[cIdx].trimStart = clampedStart
+        tracks[tIdx].audioClips[cIdx].trimEnd = clampedEnd
+        if let newStartTime {
+            tracks[tIdx].audioClips[cIdx].startTime = max(0, newStartTime.isFinite ? newStartTime : 0)
+        }
+        timeline.tracks = tracks
+
+        if commitComposition {
+            if let snapshot = pendingTrimSnapshot {
+                pendingTrimSnapshot = nil
+                if snapshot.timeline != timeline {
+                    pushTimelineUndoSnapshot(snapshot)
+                }
+            }
+            if isDevelopActive {
+                rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+        }
+    }
+
+    var canMuteSelectedAudio: Bool {
+        !selectedAudioClipIDs.isEmpty || !selectedTimelineClipIDs.isEmpty || activeTimelineClipID != nil
+    }
+
+    func toggleMuteSelectedAudioClips(explicitClipID: UUID? = nil) {
+        let targetAudioIDs: Set<UUID>
+        let targetVideoLinkedIDs: Set<UUID>
+
+        if let explicitClipID {
+            let extraIDs = Set(timeline.allExtraAudioClips.map(\.id))
+            if extraIDs.contains(explicitClipID) {
+                targetAudioIDs = selectedAudioClipIDs.contains(explicitClipID) ? selectedAudioClipIDs : [explicitClipID]
+                targetVideoLinkedIDs = []
+            } else {
+                targetAudioIDs = []
+                targetVideoLinkedIDs = selectedAudioClipIDs.contains(explicitClipID)
+                    ? selectedAudioClipIDs
+                    : (selectedTimelineClipIDs.contains(explicitClipID) ? selectedTimelineClipIDs : [explicitClipID])
+            }
+        } else if !selectedAudioClipIDs.isEmpty {
+            let extraIDs = Set(timeline.allExtraAudioClips.map(\.id))
+            targetAudioIDs = selectedAudioClipIDs.intersection(extraIDs)
+            let v1IDs = Set(timeline.v1Clips.map(\.id))
+            targetVideoLinkedIDs = selectedAudioClipIDs.intersection(v1IDs)
+        } else if !selectedTimelineClipIDs.isEmpty {
+            targetAudioIDs = []
+            targetVideoLinkedIDs = selectedTimelineClipIDs
+        } else if let activeTimelineClipID {
+            targetAudioIDs = []
+            targetVideoLinkedIDs = [activeTimelineClipID]
+        } else {
+            return
+        }
+
+        var hasUnmuted = false
+        for clip in timeline.v1Clips where targetVideoLinkedIDs.contains(clip.id) && !clip.isAudioMuted {
+            hasUnmuted = true
+        }
+        for clip in timeline.allExtraAudioClips where targetAudioIDs.contains(clip.id) && !clip.isMuted {
+            hasUnmuted = true
+        }
+        guard !targetAudioIDs.isEmpty || !targetVideoLinkedIDs.isEmpty else { return }
+
+        pushTimelineUndoSnapshot()
+        let newMutedState = hasUnmuted
+
+        var updatedTracks = timeline.tracks
+        var firstAudioTrackSeen = false
+        for tIdx in updatedTracks.indices where updatedTracks[tIdx].kind == .audio {
+            if !firstAudioTrackSeen {
+                firstAudioTrackSeen = true
+                continue
+            }
+            for cIdx in updatedTracks[tIdx].audioClips.indices
+                where targetAudioIDs.contains(updatedTracks[tIdx].audioClips[cIdx].id) {
+                updatedTracks[tIdx].audioClips[cIdx].isMuted = newMutedState
+            }
+        }
+        timeline.tracks = updatedTracks
+
+        if !targetVideoLinkedIDs.isEmpty {
+            var vClips = timeline.v1Clips
+            for idx in vClips.indices where targetVideoLinkedIDs.contains(vClips[idx].id) {
+                vClips[idx].isAudioMuted = newMutedState
+            }
+            timeline.v1Clips = vClips
+        }
+
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+        onStatusToast?(newMutedState ? "Muted Audio" : "Unmuted Audio")
     }
 
     func selectTimelineClip(
@@ -871,6 +1483,7 @@ final class VideoWorkspaceState: ObservableObject {
             }
         } else {
             selectedTimelineClipIDs = [clipID]
+            selectedAudioClipIDs = []
             activeTimelineClipID = clipID
         }
 
@@ -889,17 +1502,22 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
-    func selectTimelineClipsInMarquee(_ ids: Set<UUID>) {
-        guard !ids.isEmpty else { return }
-        selectedTimelineClipIDs = ids
-        if let current = activeTimelineClipID, ids.contains(current) {
-            return
-        }
-        if let firstMatch = timeline.v1Clips.first(where: { ids.contains($0.id) }) {
-            activeTimelineClipID = firstMatch.id
-            if let source = sourceVideo(for: firstMatch) {
-                activeVideoID = source.id
+    func selectByMarquee(videoClipIDs: Set<UUID>, audioClipIDs: Set<UUID>) {
+        if !videoClipIDs.isEmpty {
+            selectedTimelineClipIDs = videoClipIDs
+            selectedAudioClipIDs = audioClipIDs
+            if let current = activeTimelineClipID, videoClipIDs.contains(current) {
+                return
             }
+            if let firstMatch = timeline.v1Clips.first(where: { videoClipIDs.contains($0.id) }) {
+                activeTimelineClipID = firstMatch.id
+                if let source = sourceVideo(for: firstMatch) {
+                    activeVideoID = source.id
+                }
+            }
+        } else if !audioClipIDs.isEmpty {
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs = audioClipIDs
         }
     }
 
@@ -982,6 +1600,113 @@ final class VideoWorkspaceState: ObservableObject {
     func resetActiveWheels() {
         updateActiveTimelineGrade { grade in
             grade.primary.resetWheels()
+        }
+    }
+
+    func togglePipelineStageBypass(_ stage: VideoPipelineBypassFlags) {
+        updateActiveTimelineGrade { grade in
+            if grade.pipelineBypass.contains(stage) {
+                grade.pipelineBypass.remove(stage)
+            } else {
+                grade.pipelineBypass.insert(stage)
+            }
+        }
+    }
+
+    func resetActiveCurves(channel: VideoCurveChannel? = nil) {
+        updateActiveTimelineGrade { grade in
+            grade.curves.reset(channel: channel)
+        }
+    }
+
+    func resetActiveHSL(band: VideoHSLColorBand? = nil) {
+        updateActiveTimelineGrade { grade in
+            grade.hsl.reset(band: band)
+        }
+    }
+
+    func applyLookPreset(_ preset: VideoLookPreset) {
+        let targetIDs: Set<UUID>
+        if developTab == .color && !selectedTimelineClipIDs.isEmpty {
+            targetIDs = selectedTimelineClipIDs
+        } else if let activeID = activeTimelineClip?.id {
+            targetIDs = [activeID]
+        } else {
+            guard let active = activeVideo else { return }
+            active.grade = preset.apply(to: active.grade)
+            prewarmAndApplyGrade(for: active)
+            onCatalogDirty?()
+            onStatusToast?("Applied Preset: \(preset.name)")
+            return
+        }
+
+        var clips = timeline.v1Clips
+        let matchedIndices = clips.indices.filter { targetIDs.contains(clips[$0].id) }
+        guard !matchedIndices.isEmpty else { return }
+
+        pushTimelineUndoSnapshot()
+        var updatedPlayingClip: TimelineClip?
+        var updatedInspectorClip: TimelineClip?
+
+        for idx in matchedIndices {
+            clips[idx].grade = preset.apply(to: clips[idx].grade)
+            if clips[idx].id == playingTimelineClipID {
+                updatedPlayingClip = clips[idx]
+            }
+            if clips[idx].id == activeTimelineClipID {
+                updatedInspectorClip = clips[idx]
+            }
+        }
+
+        timeline.v1Clips = clips
+        if let activeID = activeTimelineClipID,
+           let clip = clips.first(where: { $0.id == activeID }),
+           let source = sourceVideo(for: clip) {
+            source.grade = clip.grade
+        }
+
+        if let playing = updatedPlayingClip {
+            if activeOutputColorSpace != playing.grade.outputSpace {
+                activeOutputColorSpace = playing.grade.outputSpace
+            }
+            prewarmAndApplyGrade(playing.grade, forClipID: playing.id)
+        } else if let inspector = updatedInspectorClip, playingTimelineClipID == nil {
+            if activeOutputColorSpace != inspector.grade.outputSpace {
+                activeOutputColorSpace = inspector.grade.outputSpace
+            }
+            prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
+        }
+        onStatusToast?("Applied Preset: \(preset.name)")
+    }
+
+    func saveCurrentGradeAsPreset(name: String) {
+        let grade = activeTimelineClip?.grade ?? activeVideo?.grade ?? .default
+        let preset = VideoLookPreset.from(grade: grade, name: name)
+        do {
+            try VideoLookPresetStore.saveUserPreset(preset)
+            lookPresets = VideoLookPresetStore.loadAllPresets()
+            onStatusToast?("Saved Preset: \(preset.name)")
+        } catch {
+            onStatusToast?("Failed to Save Preset: \(error.localizedDescription)")
+        }
+    }
+
+    func renameLookPreset(id: UUID, newName: String) {
+        do {
+            try VideoLookPresetStore.renameUserPreset(id: id, newName: newName)
+            lookPresets = VideoLookPresetStore.loadAllPresets()
+        } catch {
+            onStatusToast?("Failed to Rename Preset: \(error.localizedDescription)")
+        }
+    }
+
+    func deleteLookPreset(id: UUID) {
+        do {
+            try VideoLookPresetStore.deleteUserPreset(id: id)
+            lookPresets = VideoLookPresetStore.loadAllPresets()
+            onStatusToast?("Deleted Preset")
+        } catch {
+            onStatusToast?("Failed to Delete Preset: \(error.localizedDescription)")
         }
     }
 
@@ -1082,6 +1807,107 @@ final class VideoWorkspaceState: ObservableObject {
 
     func resetActiveTimelineCrop() {
         updateActiveTimelineCrop(.full, commitUndo: true)
+    }
+
+    // MARK: - Copy / Batch Paste Grade & Before/After
+
+    var canCopySelectedGrade: Bool {
+        activeTimelineClip != nil || !selectedTimelineClipIDs.isEmpty
+    }
+
+    var canPasteGrade: Bool {
+        copiedGrade != nil && (!selectedTimelineClipIDs.isEmpty || activeTimelineClipID != nil)
+    }
+
+    func copySelectedClipGrade(from clipID: UUID? = nil) {
+        let target: TimelineClip? = {
+            if let clipID {
+                return timeline.v1Clips.first(where: { $0.id == clipID })
+            }
+            if let active = activeTimelineClip {
+                return active
+            }
+            return timeline.v1Clips.first(where: { selectedTimelineClipIDs.contains($0.id) })
+        }()
+        guard let target else { return }
+        copiedGrade = CopiedGrade(
+            grade: target.grade,
+            sourceClipName: sourceVideo(for: target)?.filename
+        )
+        onStatusToast?("Copied Grade")
+    }
+
+    func pasteGradeToSelectedClips(targetClipID: UUID? = nil) {
+        guard let copied = copiedGrade else { return }
+        let targetIDs: Set<UUID>
+        if let targetClipID {
+            targetIDs = selectedTimelineClipIDs.contains(targetClipID) ? selectedTimelineClipIDs : [targetClipID]
+        } else if !selectedTimelineClipIDs.isEmpty {
+            targetIDs = selectedTimelineClipIDs
+        } else if let activeID = activeTimelineClipID {
+            targetIDs = [activeID]
+        } else {
+            return
+        }
+
+        var clips = timeline.v1Clips
+        let matchedIndices = clips.indices.filter { targetIDs.contains(clips[$0].id) }
+        guard !matchedIndices.isEmpty else { return }
+
+        pushTimelineUndoSnapshot()
+        var updatedPlayingClip: TimelineClip?
+        var updatedInspectorClip: TimelineClip?
+
+        for idx in matchedIndices {
+            clips[idx].grade = copied.grade
+            if copied.grade.inputSpace.isLog,
+               let source = sourceVideo(for: clips[idx]),
+               var meta = source.metadata,
+               meta.logProfileHint != .canonLog3Confirmed {
+                meta.logProfileHint = .canonLog3Confirmed
+                source.metadata = meta
+            }
+            if clips[idx].id == playingTimelineClipID {
+                updatedPlayingClip = clips[idx]
+            }
+            if clips[idx].id == activeTimelineClipID {
+                updatedInspectorClip = clips[idx]
+            }
+        }
+
+        timeline.v1Clips = clips
+        if let activeID = activeTimelineClipID,
+           let activeClip = clips.first(where: { $0.id == activeID }),
+           let source = sourceVideo(for: activeClip) {
+            source.grade = activeClip.grade
+        }
+
+        if let playing = updatedPlayingClip {
+            if activeOutputColorSpace != playing.grade.outputSpace {
+                activeOutputColorSpace = playing.grade.outputSpace
+            }
+            prewarmAndApplyGrade(playing.grade, forClipID: playing.id)
+        } else if let inspector = updatedInspectorClip, playingTimelineClipID == nil {
+            if activeOutputColorSpace != inspector.grade.outputSpace {
+                activeOutputColorSpace = inspector.grade.outputSpace
+            }
+            prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
+        } else {
+            renderer?.renderCurrentFrame()
+        }
+
+        let count = matchedIndices.count
+        onStatusToast?(count == 1 ? "Pasted Grade to 1 clip" : "Pasted Grade to \(count) clips")
+    }
+
+    func setBeforeAfterBypass(_ bypass: Bool) {
+        guard isBeforeAfterBypass != bypass else { return }
+        isBeforeAfterBypass = bypass
+        renderer?.updateBypassGrading(bypass)
+    }
+
+    func toggleBeforeAfter() {
+        setBeforeAfterBypass(!isBeforeAfterBypass)
     }
 
     private func syncCropToRenderer() {
@@ -1200,7 +2026,7 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func makeExportSegments() -> [VideoExportSegment] {
-        let isAudioMuted = timeline.isAudioTrackMuted
+        let isTrackMuted = timeline.isAudioTrackMuted
         return timeline.v1Clips.compactMap { clip in
             guard let source = sourceVideo(for: clip), !source.isMissing else { return nil }
             return VideoExportSegment(
@@ -1214,8 +2040,73 @@ final class VideoWorkspaceState: ObservableObject {
                 lutURL: resolveLUTURL(for: clip.grade),
                 metadata: source.metadata,
                 hasAudio: clip.hasAudio,
-                isAudioMuted: isAudioMuted
+                isAudioMuted: isTrackMuted || clip.isAudioMuted
             )
+        }
+    }
+
+    func makeExportAudioTracks() -> [TimelineAudioTrackInput] {
+        makeExtraAudioTrackInputs()
+    }
+
+    private func resolveAudioURL(for clip: AudioClip) -> URL {
+        if let cached = audioURLCache[clip.sourcePath] {
+            return cached
+        }
+        let resolvedURL: URL
+        if let bookmark = clip.bookmarkData,
+           let resolved = CatalogStore.resolveBookmark(bookmark) {
+            if resolved.isSecurityScoped,
+               resolved.url.startAccessingSecurityScopedResource() {
+                audioScopedURLs.append(resolved.url)
+            }
+            resolvedURL = resolved.url.standardizedFileURL
+        } else {
+            resolvedURL = clip.sourceURL
+        }
+        audioURLCache[clip.sourcePath] = resolvedURL
+        return resolvedURL
+    }
+
+    private func makeExtraAudioTrackInputs() -> [TimelineAudioTrackInput] {
+        timeline.extraAudioTracks.map { track in
+            let clips = track.audioClips.map { clip in
+                TimelineAudioClipInput(
+                    clipID: clip.id,
+                    url: resolveAudioURL(for: clip),
+                    startTimeSeconds: clip.startTime,
+                    trimStartSeconds: clip.trimStart,
+                    trimEndSeconds: clip.trimEnd,
+                    volume: Float(clip.volume),
+                    isMuted: clip.isMuted
+                )
+            }
+            return TimelineAudioTrackInput(
+                trackID: track.id,
+                name: track.name,
+                isMuted: track.isMuted,
+                clips: clips
+            )
+        }
+    }
+
+    private func prewarmWaveforms(for audioClips: [AudioClip]) {
+        for clip in audioClips {
+            let key = clip.sourcePath
+            guard audioWaveformPeaks[key] == nil, audioWaveformTasks[key] == nil else {
+                continue
+            }
+            let url = resolveAudioURL(for: clip)
+            audioWaveformTasks[key] = Task { [weak self] in
+                let peaks = await TimelineAudioCompositionBuilder.extractWaveformPeaks(from: url, binCount: 64)
+                await MainActor.run { [weak self] in
+                    guard let self else { return }
+                    self.audioWaveformTasks[key] = nil
+                    if !peaks.isEmpty {
+                        self.audioWaveformPeaks[key] = peaks
+                    }
+                }
+            }
         }
     }
 
@@ -1245,6 +2136,7 @@ final class VideoWorkspaceState: ObservableObject {
             playingTimelineClipID = firstClip.id
         }
         rebuildTimelineComposition(preservePlayhead: false, forceReload: loadedCompositionSegments.isEmpty)
+        prewarmWaveforms(for: timeline.allExtraAudioClips)
     }
 
     func deactivateFromDevelop() {
@@ -1252,6 +2144,9 @@ final class VideoWorkspaceState: ObservableObject {
         if isEditingCrop {
             isEditingCrop = false
             syncCropToRenderer()
+        }
+        if isBeforeAfterBypass {
+            setBeforeAfterBypass(false)
         }
         lutPrewarmTask?.cancel()
         lutPrewarmTask = nil
@@ -1264,6 +2159,7 @@ final class VideoWorkspaceState: ObservableObject {
         lutPrewarmTask = nil
         playerController?.unload()
         loadedCompositionSegments = []
+        loadedExtraAudioTracks = []
         playingTimelineClipID = nil
         Task { [hoverScrubService] in
             await hoverScrubService.clearAll()
@@ -1272,7 +2168,7 @@ final class VideoWorkspaceState: ObservableObject {
 
     private func rebuildTimelineComposition(preservePlayhead: Bool, forceReload: Bool = false) {
         guard isDevelopActive else { return }
-        let isAudioMuted = timeline.isAudioTrackMuted
+        let isTrackMuted = timeline.isAudioTrackMuted
         let segments: [CompositionSegment] = timeline.v1Clips.compactMap { clip in
             guard let source = sourceVideo(for: clip), !source.isMissing else { return nil }
             return CompositionSegment(
@@ -1283,14 +2179,16 @@ final class VideoWorkspaceState: ObservableObject {
                 timelineStartSeconds: clip.timelineStartSeconds,
                 metadata: source.metadata,
                 hasAudio: clip.hasAudio,
-                isAudioMuted: isAudioMuted
+                isAudioMuted: isTrackMuted || clip.isAudioMuted
             )
         }
+        let extraAudio = makeExtraAudioTrackInputs()
 
         guard !segments.isEmpty else {
             if !loadedCompositionSegments.isEmpty {
                 playerController?.unload()
                 loadedCompositionSegments = []
+                loadedExtraAudioTracks = []
             }
             playingTimelineClipID = nil
             lutPrewarmTask?.cancel()
@@ -1299,10 +2197,15 @@ final class VideoWorkspaceState: ObservableObject {
             return
         }
 
-        if forceReload || loadedCompositionSegments != segments {
+        if forceReload || loadedCompositionSegments != segments || loadedExtraAudioTracks != extraAudio {
             loadedCompositionSegments = segments
+            loadedExtraAudioTracks = extraAudio
             let preserveSeconds = preservePlayhead ? playerController?.currentTimeSeconds : nil
-            playerController?.loadComposition(segments: segments, preserveTimeSeconds: preserveSeconds)
+            playerController?.loadComposition(
+                segments: segments,
+                extraAudioTracks: extraAudio,
+                preserveTimeSeconds: preserveSeconds
+            )
             renderer?.updateWaveformMode(waveformMode, isVisible: isWaveformVisible)
         }
 
@@ -1313,42 +2216,265 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
-    // MARK: - Import, Relocate & Delete
+    // MARK: - Import, Relink, Relocate & Delete
 
     func requestImport() {
         onRequestImport?()
     }
 
-    func relocateMissingVideo(_ item: VideoItem) {
-        let panel = NSOpenPanel()
-        panel.title = "Locate Original Clip \"\(item.filename)\""
-        panel.prompt = "Locate"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        let parentDir = item.url.deletingLastPathComponent()
-        if FileManager.default.fileExists(atPath: parentDir.path) {
-            panel.directoryURL = parentDir
+    func requestBatchRelink() {
+        onRequestBatchRelink?()
+    }
+
+    func missingVideoDescriptors() -> [MissingMediaDescriptor] {
+        videos.filter(\.isMissing).map { item in
+            MissingMediaDescriptor(
+                id: item.id,
+                originalPath: item.url.standardizedFileURL.path,
+                filename: item.filename,
+                bookmarkData: item.bookmarkData,
+                fileSizeBytes: item.fileSizeBytes ?? item.metadata?.fileSizeBytes
+            )
+        }
+    }
+
+    func onlineVideoDescriptors() -> [MissingMediaDescriptor] {
+        videos.filter { !$0.isMissing }.map { item in
+            MissingMediaDescriptor(
+                id: item.id,
+                originalPath: item.url.standardizedFileURL.path,
+                filename: item.filename,
+                bookmarkData: item.bookmarkData,
+                fileSizeBytes: item.fileSizeBytes ?? item.metadata?.fileSizeBytes
+            )
+        }
+    }
+
+    @discardableResult
+    func applyRecoveredVideos(_ records: [RecoveredMediaRecord], workspaceDir: URL?) -> Int {
+        guard !records.isEmpty else { return 0 }
+        var recoveredItems: [VideoItem] = []
+
+        for record in records {
+            guard let item = videos.first(where: { $0.id == record.id }) else {
+                record.securityScopedURL?.stopAccessingSecurityScopedResource()
+                continue
+            }
+            item.updateOriginalLocation(
+                url: record.url,
+                bookmarkData: record.bookmarkData,
+                securityScopedURL: record.securityScopedURL,
+                fileSizeBytes: record.fileSizeBytes
+            )
+            recoveredItems.append(item)
         }
 
-        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
-        let standardized = selectedURL.standardizedFileURL
-        guard VideoSupportedFormats.isSupportedVideo(standardized) else {
-            onStatusToast?("Unsupported video format: \(standardized.pathExtension)")
+        guard !recoveredItems.isEmpty else { return 0 }
+        objectWillChange.send()
+        onCatalogDirty?()
+        loadVideosInBackground(prioritizedVideos(from: recoveredItems), workspaceDir: workspaceDir)
+
+        let recoveredIDs = Set(recoveredItems.map(\.id))
+        let affectsTimeline = timeline.v1Clips.contains { recoveredIDs.contains($0.sourceVideoID) }
+        if isDevelopActive && (affectsTimeline || activeVideoID.map { recoveredIDs.contains($0) } == true) {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+
+        return recoveredItems.count
+    }
+
+    @discardableResult
+    func applyOfflineVideoIDs(_ offlineIDs: Set<UUID>) -> Int {
+        guard !offlineIDs.isEmpty else { return 0 }
+        let offlineVideos = videos.filter { !$0.isMissing && offlineIDs.contains($0.id) }
+        guard !offlineVideos.isEmpty else { return 0 }
+
+        unloadPlaybackIfRemovingLoadedClip(offlineVideos)
+        for item in offlineVideos {
+            item.markMissing()
+        }
+        objectWillChange.send()
+        return offlineVideos.count
+    }
+
+    @discardableResult
+    func applyRelinkMatches(_ matches: [RelinkMatch], workspaceDir: URL?) -> Int {
+        guard !matches.isEmpty else { return 0 }
+        var relinkedItems: [VideoItem] = []
+
+        for match in matches {
+            guard let item = videos.first(where: { $0.id == match.id }) else {
+                match.securityScopedURL?.stopAccessingSecurityScopedResource()
+                continue
+            }
+            item.updateOriginalLocation(
+                url: match.matchedURL,
+                bookmarkData: match.bookmarkData,
+                securityScopedURL: match.securityScopedURL,
+                fileSizeBytes: match.fileSizeBytes
+            )
+            relinkedItems.append(item)
+        }
+
+        guard !relinkedItems.isEmpty else { return 0 }
+        objectWillChange.send()
+        onCatalogDirty?()
+        loadVideosInBackground(prioritizedVideos(from: relinkedItems), workspaceDir: workspaceDir)
+
+        let relinkedIDs = Set(relinkedItems.map(\.id))
+        let affectsTimeline = timeline.v1Clips.contains { relinkedIDs.contains($0.sourceVideoID) }
+        if isDevelopActive && (affectsTimeline || activeVideoID.map { relinkedIDs.contains($0) } == true) {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+
+        return relinkedItems.count
+    }
+
+    func relinkMissingVideos(
+        in searchRootURL: URL,
+        prioritizedTargetID: UUID? = nil,
+        prelinkedCount: Int = 0,
+        prelinkedTotal: Int? = nil
+    ) {
+        relinkTask?.cancel()
+        var descriptors = missingVideoDescriptors()
+        if let prioritizedTargetID,
+           let idx = descriptors.firstIndex(where: { $0.id == prioritizedTargetID }),
+           idx > 0 {
+            let preferred = descriptors.remove(at: idx)
+            descriptors.insert(preferred, at: 0)
+        }
+
+        let totalCount = prelinkedTotal ?? (prelinkedCount + descriptors.count)
+        guard !descriptors.isEmpty else {
+            if prelinkedCount > 0 {
+                onStatusToast?("已重新匹配 \(prelinkedCount)/\(totalCount) 个文件")
+            }
             return
         }
 
-        let newBookmark = CatalogStore.createBookmark(for: standardized)
-        item.updateOriginalLocation(url: standardized, bookmarkData: newBookmark, securityScopedURL: nil)
-        item.thumbnail = nil
-        item.metadata = nil
-        onCatalogDirty?()
+        let onlinePaths = Set(videos.filter { !$0.isMissing }.map { $0.url.standardizedFileURL.path })
+        let workspaceDir = workspaceDirectoryProvider?()
+        isRelinkingMissingMedia = true
 
-        loadVideosInBackground([item], workspaceDir: workspaceDirectoryProvider?())
-        if isDevelopActive {
-            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        relinkTask = Task { [weak self] in
+            defer {
+                self?.isRelinkingMissingMedia = false
+            }
+            let result = await Task.detached(priority: .userInitiated) {
+                MediaRelinkEngine.relinkMissingItems(
+                    descriptors,
+                    in: searchRootURL,
+                    allowedExtensions: VideoSupportedFormats.videoExtensions,
+                    excludedExistingPaths: onlinePaths
+                )
+            }.value
+
+            guard let self, !Task.isCancelled else {
+                result.releaseSecurityScopedResources()
+                return
+            }
+
+            let matchedCount = self.applyRelinkMatches(result.matches, workspaceDir: workspaceDir)
+            let combinedCount = prelinkedCount + matchedCount
+            if combinedCount > 0 {
+                self.onStatusToast?("已重新匹配 \(combinedCount)/\(totalCount) 个文件")
+            } else {
+                self.onStatusToast?("未在所选目录中找到匹配的丢失文件 (0/\(totalCount))")
+            }
         }
-        onStatusToast?("Relocated: \(item.filename)")
+    }
+
+    func relocateMissingVideo(_ item: VideoItem) {
+        let panel = NSOpenPanel()
+        panel.title = "Relink Media \"\(item.filename)\""
+        panel.prompt = "Relink"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+        let standardized = selectedURL.standardizedFileURL
+        let itemID = item.id
+        let workspaceDir = workspaceDirectoryProvider?()
+        let totalMissingBefore = max(1, missingVideoCount)
+
+        relinkTask?.cancel()
+        isRelinkingMissingMedia = true
+
+        relinkTask = Task { [weak self] in
+            let inspection: (isDirectory: Bool, isSupportedVideo: Bool, bookmark: Data?, scopedURL: URL?, sizeBytes: Int64?) =
+                await Task.detached(priority: .userInitiated) {
+                    let isDir = (try? standardized.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    if isDir {
+                        return (true, true, nil, nil, nil)
+                    }
+                    guard VideoSupportedFormats.isSupportedVideo(standardized) else {
+                        return (false, false, nil, nil, nil)
+                    }
+                    let bookmark = CatalogStore.createBookmark(for: standardized)
+                    var scopedURL: URL?
+                    if let bookmark,
+                       let resolved = CatalogStore.resolveBookmark(bookmark),
+                       resolved.isSecurityScoped,
+                       resolved.url.startAccessingSecurityScopedResource() {
+                        scopedURL = resolved.url
+                    }
+                    let sizeBytes = MediaRelinkEngine.fileSize(at: standardized)
+                    return (false, true, bookmark, scopedURL, sizeBytes)
+                }.value
+
+            guard let self, !Task.isCancelled else {
+                inspection.scopedURL?.stopAccessingSecurityScopedResource()
+                self?.isRelinkingMissingMedia = false
+                return
+            }
+
+            if inspection.isDirectory {
+                self.isRelinkingMissingMedia = false
+                self.relinkMissingVideos(in: standardized, prioritizedTargetID: itemID)
+                return
+            }
+
+            guard inspection.isSupportedVideo else {
+                inspection.scopedURL?.stopAccessingSecurityScopedResource()
+                self.isRelinkingMissingMedia = false
+                self.onStatusToast?("Unsupported video format: \(standardized.pathExtension)")
+                return
+            }
+
+            guard let targetItem = self.videos.first(where: { $0.id == itemID }) else {
+                inspection.scopedURL?.stopAccessingSecurityScopedResource()
+                self.isRelinkingMissingMedia = false
+                return
+            }
+
+            targetItem.updateOriginalLocation(
+                url: standardized,
+                bookmarkData: inspection.bookmark ?? targetItem.bookmarkData,
+                securityScopedURL: inspection.scopedURL,
+                fileSizeBytes: inspection.sizeBytes
+            )
+            self.objectWillChange.send()
+            self.onCatalogDirty?()
+            self.loadVideosInBackground([targetItem], workspaceDir: workspaceDir)
+            if self.isDevelopActive {
+                self.rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+
+            if self.missingVideoCount > 0 {
+                let parentFolder = standardized.deletingLastPathComponent()
+                self.isRelinkingMissingMedia = false
+                self.relinkMissingVideos(
+                    in: parentFolder,
+                    prelinkedCount: 1,
+                    prelinkedTotal: totalMissingBefore
+                )
+            } else {
+                self.isRelinkingMissingMedia = false
+                self.onStatusToast?("已重新匹配 1/\(totalMissingBefore) 个文件")
+            }
+        }
     }
 
     func requestDeleteSelectedVideos() {

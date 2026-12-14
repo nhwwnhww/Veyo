@@ -2,14 +2,17 @@ import Foundation
 
 /// User-visible brand strings and data-folder naming rules.
 ///
-/// Internal package/target/executable names, bundle identifier, and `.rawlab.json` sidecar suffix
-/// intentionally keep the legacy `RawLab` spelling so existing installs and catalogs stay compatible.
+/// Internal package/target/executable names, bundle identifier, `.rawlab.json` sidecar suffix,
+/// and `~/Library/Application Support/Moving/VideoPresets/` intentionally keep legacy spellings
+/// so existing installs, presets, and catalogs stay 100% compatible.
 /// Workspace UserDefaults read `"Moving.*"` keys first and fall back seamlessly to `"RawLab.*"` keys.
 public enum BrandIdentity {
-    public static let displayName = "Moving"
+    public static let displayName = "Veyo"
+    public static let chineseDisplayName = "微影"
     public static let legacyDisplayName = "RawLab"
-    public static let defaultDataFolderName = "Moving Data"
-    public static let legacyDataFolderNames: [String] = ["RawLab Data"]
+    public static let defaultDataFolderName = "Veyo Data"
+    public static let legacyDataFolderNames: [String] = ["Moving Data", "RawLab Data"]
+    public static let presetStorageFolderName = "Moving"
     public static let workspacePathDefaultsKey = "Moving.workspaceDirectoryPath"
     public static let workspaceBookmarkDefaultsKey = "Moving.workspaceDirectoryBookmark"
     public static let legacyWorkspacePathDefaultsKey = "RawLab.workspaceDirectoryPath"
@@ -17,8 +20,8 @@ public enum BrandIdentity {
 
     /// Data folder a "create new workspace" flow should target inside `parent`.
     ///
-    /// Prefers an existing `Moving Data` catalog, then an existing legacy `RawLab Data` catalog
-    /// (so upgrading users reopen their library seamlessly), and otherwise the new default name.
+    /// Prefers an existing `Veyo Data` catalog, then existing legacy `Moving Data` / `RawLab Data`
+    /// catalogs (so upgrading users reopen their library seamlessly), and otherwise `Veyo Data`.
     public static func preferredDataFolder(in parent: URL, fileManager: FileManager = .default) -> URL {
         let current = parent.appendingPathComponent(defaultDataFolderName, isDirectory: true)
         if isRecognizedDataFolder(current, fileManager: fileManager) {

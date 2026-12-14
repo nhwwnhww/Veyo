@@ -10,9 +10,11 @@ import QuartzCore
 public final class VideoWaveformEngine: @unchecked Sendable {
     private static let fastPathBinHeight = 256
     private static let channelCount = 4
+    private static let vectorscopeGridSize = 128
 
     public let configuration: WaveformConfiguration
     public let binsBuffer: MTLBuffer
+    public let vectorscopeBinsBuffer: MTLBuffer
     private let shaderLibrary: VideoShaderLibrary
 
     public init(
@@ -31,6 +33,13 @@ public final class VideoWaveformEngine: @unchecked Sendable {
         }
         buffer.label = "Moving.WaveformBins"
         self.binsBuffer = buffer
+
+        let vectorByteLength = Self.vectorscopeGridSize * Self.vectorscopeGridSize * MemoryLayout<UInt32>.stride
+        guard let vBuffer = device.makeBuffer(length: vectorByteLength, options: [.storageModePrivate]) else {
+            throw VideoEngineError.pipelineCreationFailed("Unable to allocate GPU vectorscope bins buffer.")
+        }
+        vBuffer.label = "Moving.VectorscopeBins"
+        self.vectorscopeBinsBuffer = vBuffer
     }
 
     /// Clears the GPU histogram bins buffer to zero (used when rendering the empty graticule state).
@@ -38,16 +47,18 @@ public final class VideoWaveformEngine: @unchecked Sendable {
         guard let blit = commandBuffer.makeBlitCommandEncoder() else { return }
         blit.label = "Moving.WaveformClear"
         blit.fill(buffer: binsBuffer, range: 0..<binsBuffer.length, value: 0)
+        blit.fill(buffer: vectorscopeBinsBuffer, range: 0..<vectorscopeBinsBuffer.length, value: 0)
         blit.endEncoding()
     }
 
-    /// Encodes GPU waveform accumulation into `commandBuffer` from upright `gradedTexture`.
+    /// Encodes GPU waveform/vectorscope accumulation into `commandBuffer` from upright `gradedTexture`.
     /// Returns the `samplesPerColumn` normalization factor used by the display pass.
     @discardableResult
     public func encodeAccumulate(
         commandBuffer: MTLCommandBuffer,
         gradedTexture: MTLTexture,
-        outputColorSpace: VideoOutputColorSpace
+        outputColorSpace: VideoOutputColorSpace,
+        mode: WaveformDisplayMode = .luma
     ) -> Float {
         let texW = gradedTexture.width
         let texH = gradedTexture.height
@@ -56,13 +67,44 @@ public final class VideoWaveformEngine: @unchecked Sendable {
             return 1.0
         }
 
+        let luma = ColorScience.lumaCoefficients(for: outputColorSpace)
+
+        if mode == .vectorscope {
+            var uniforms = WaveformAccumulateUniforms(
+                binWidth: UInt32(Self.vectorscopeGridSize),
+                binHeight: UInt32(Self.vectorscopeGridSize),
+                samplesPerBinX: 1,
+                strideY: 1,
+                lumaWeights: SIMD4<Float>(Float(luma.kr), Float(luma.kg), Float(luma.kb), 0)
+            )
+            let stepX = max(1, texW / Self.vectorscopeGridSize)
+            let stepY = max(1, texH / Self.vectorscopeGridSize)
+            let cols = (texW + stepX - 1) / stepX
+            let rows = (texH + stepY - 1) / stepY
+            let normFactor = max(1.0, Float(cols * rows) / 64.0)
+
+            guard let encoder = commandBuffer.makeComputeCommandEncoder() else {
+                return normFactor
+            }
+            encoder.label = "Moving.VectorscopeAccumulateSRAM"
+            encoder.setComputePipelineState(shaderLibrary.vectorscopeAccumulatePipeline)
+            encoder.setTexture(gradedTexture, index: 0)
+            encoder.setBuffer(vectorscopeBinsBuffer, offset: 0, index: 0)
+            encoder.setBytes(&uniforms, length: MemoryLayout<WaveformAccumulateUniforms>.stride, index: 1)
+            encoder.dispatchThreadgroups(
+                MTLSize(width: 2, height: 2, depth: 1),
+                threadsPerThreadgroup: MTLSize(width: 256, height: 1, depth: 1)
+            )
+            encoder.endEncoding()
+            return normFactor
+        }
+
         let samplesPerBinX = UInt32(texW >= configuration.binWidth * 2 ? 2 : 1)
         let maxRows = max(1, configuration.maxSampleRows)
         let strideY = UInt32(max(1, (texH + maxRows - 1) / maxRows))
         let sampleCountY = (texH + Int(strideY) - 1) / Int(strideY)
         let samplesPerColumn = Float(Int(samplesPerBinX) * sampleCountY)
 
-        let luma = ColorScience.lumaCoefficients(for: outputColorSpace)
         var uniforms = WaveformAccumulateUniforms(
             binWidth: UInt32(configuration.binWidth),
             binHeight: UInt32(configuration.binHeight),
@@ -131,19 +173,25 @@ public final class VideoWaveformEngine: @unchecked Sendable {
         guard let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: renderPass) else {
             return
         }
-        encoder.label = "Moving.WaveformDisplay"
-        encoder.setRenderPipelineState(shaderLibrary.waveformDisplayPipeline)
+        encoder.label = (mode == .vectorscope) ? "Moving.VectorscopeDisplay" : "Moving.WaveformDisplay"
+        encoder.setRenderPipelineState(
+            (mode == .vectorscope) ? shaderLibrary.vectorscopeDisplayPipeline : shaderLibrary.waveformDisplayPipeline
+        )
 
         var uniforms = WaveformDisplayUniforms(
-            binWidth: UInt32(configuration.binWidth),
-            binHeight: UInt32(configuration.binHeight),
+            binWidth: UInt32(mode == .vectorscope ? Self.vectorscopeGridSize : configuration.binWidth),
+            binHeight: UInt32(mode == .vectorscope ? Self.vectorscopeGridSize : configuration.binHeight),
             mode: mode.rawValue,
             samplesPerColumn: max(1.0, samplesPerColumn),
             traceGain: configuration.traceGain,
             viewportWidth: Float(drawable.texture.width),
             viewportHeight: Float(drawable.texture.height)
         )
-        encoder.setFragmentBuffer(binsBuffer, offset: 0, index: 0)
+        encoder.setFragmentBuffer(
+            (mode == .vectorscope) ? vectorscopeBinsBuffer : binsBuffer,
+            offset: 0,
+            index: 0
+        )
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<WaveformDisplayUniforms>.stride, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()

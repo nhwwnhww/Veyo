@@ -231,6 +231,7 @@ final class AppState: ObservableObject {
     @Published var pendingDeleteTitle: String = ""
     @Published var isDeleteConfirmationPresented: Bool = false
     @Published var isImporting: Bool = false
+    @Published var isRelinkingMissingMedia: Bool = false
     @Published var statusMessage: String?
 
     private var workspaceSecurityScopedURL: URL?
@@ -327,10 +328,14 @@ final class AppState: ObservableObject {
     private var statusClearTask: Task<Void, Never>?
     private var loadingQueueTask: Task<Void, Never>?
     private var catalogLoadTask: Task<Void, Never>?
+    private var revalidationTask: Task<Void, Never>?
+    private var relinkTask: Task<Void, Never>?
+    private let volumeMonitor = VolumeMonitor()
     private var videoWorkspaceChangeCancellable: AnyCancellable?
 
     init() {
         configureVideoWorkspaceCallbacks()
+        startVolumeMonitoring()
 
         var resolvedDir: URL?
         var resolvedFromLegacyKey = false
@@ -383,6 +388,28 @@ final class AppState: ObservableObject {
         videoWorkspace.onStatusToast = { [weak self] message in
             self?.showToast(message)
         }
+        videoWorkspace.onRequestBatchRelink = { [weak self] in
+            self?.presentBatchRelinkPanel(forMode: .video)
+        }
+    }
+
+    private func startVolumeMonitoring() {
+        volumeMonitor.start(
+            onMount: { [weak self] in
+                self?.handleVolumeMounted()
+            },
+            onUnmount: { [weak self] in
+                self?.handleVolumeUnmounted()
+            }
+        )
+    }
+
+    private func handleVolumeMounted() {
+        revalidateMissingItems()
+    }
+
+    private func handleVolumeUnmounted() {
+        revalidateOnlineItemsAfterUnmount()
     }
 
     private static func resolveSavedWorkspaceLocation(
@@ -429,6 +456,7 @@ final class AppState: ObservableObject {
     }
 
     deinit {
+        volumeMonitor.stop()
         workspaceSecurityScopedURL?.stopAccessingSecurityScopedResource()
     }
 
@@ -601,6 +629,10 @@ final class AppState: ObservableObject {
         MediaFilterEngine.filter(photos, flagFilter: flagFilter, minimumRating: minimumRating)
     }
 
+    var missingPhotoCount: Int {
+        photos.filter(\.isMissing).count
+    }
+
     var targetPhotosForBatchAction: [PhotoItem] {
         if activeModule == .library && !selectedPhotoIDs.isEmpty {
             return photos.filter { selectedPhotoIDs.contains($0.id) }
@@ -710,6 +742,11 @@ final class AppState: ObservableObject {
     func loadCatalog(from directory: URL) {
         catalogLoadTask?.cancel()
         catalogLoadTask = nil
+        revalidationTask?.cancel()
+        revalidationTask = nil
+        relinkTask?.cancel()
+        relinkTask = nil
+        isRelinkingMissingMedia = false
         loadingQueueTask?.cancel()
         loadingQueueTask = nil
         for (_, task) in inFlightSourceLoads {
@@ -1039,19 +1076,29 @@ final class AppState: ObservableObject {
         Task {
             await catalogLoadTask?.value
 
-            let discovered: (photos: [(url: URL, bookmark: Data?)], videos: [(url: URL, bookmark: Data?)]) =
-                await Task.detached(priority: .userInitiated) {
-                    let partitioned = Self.discoverSupportedFiles(from: urls)
-                    let photoEntries = partitioned.photos.map { fileURL in
-                        let standardized = fileURL.standardizedFileURL
-                        return (standardized, CatalogStore.createBookmark(for: standardized))
-                    }
-                    let videoEntries = partitioned.videos.map { fileURL in
-                        let standardized = fileURL.standardizedFileURL
-                        return (standardized, CatalogStore.createBookmark(for: standardized))
-                    }
-                    return (photoEntries, videoEntries)
-                }.value
+            let discovered: (
+                photos: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?)],
+                videos: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?)]
+            ) = await Task.detached(priority: .userInitiated) {
+                let partitioned = Self.discoverSupportedFiles(from: urls)
+                let photoEntries = partitioned.photos.map { fileURL in
+                    let standardized = fileURL.standardizedFileURL
+                    return (
+                        standardized,
+                        CatalogStore.createBookmark(for: standardized),
+                        MediaRelinkEngine.fileSize(at: standardized)
+                    )
+                }
+                let videoEntries = partitioned.videos.map { fileURL in
+                    let standardized = fileURL.standardizedFileURL
+                    return (
+                        standardized,
+                        CatalogStore.createBookmark(for: standardized),
+                        MediaRelinkEngine.fileSize(at: standardized)
+                    )
+                }
+                return (photoEntries, videoEntries)
+            }.value
 
             var existingByPath: [String: PhotoItem] = [:]
             for item in photos {
@@ -1073,16 +1120,28 @@ final class AppState: ObservableObject {
                         existing.updateOriginalLocation(
                             url: entry.url,
                             bookmarkData: entry.bookmark ?? existing.bookmarkData,
-                            securityScopedURL: nil
+                            securityScopedURL: nil,
+                            fileSizeBytes: entry.fileSizeBytes
                         )
                         relinkedPhotos.append(existing)
                     } else {
                         skippedPhotoDuplicates += 1
                     }
                 } else {
-                    let item = PhotoItem(url: entry.url, bookmarkData: entry.bookmark)
+                    let item = PhotoItem(
+                        url: entry.url,
+                        bookmarkData: entry.bookmark,
+                        fileSizeBytes: entry.fileSizeBytes
+                    )
                     newlyAddedPhotos.append(item)
                     existingByPath[path] = item
+                }
+            }
+
+            if !relinkedPhotos.isEmpty {
+                objectWillChange.send()
+                for photo in relinkedPhotos {
+                    scheduleSidecarSave(for: photo)
                 }
             }
 
@@ -1144,34 +1203,359 @@ final class AppState: ObservableObject {
         }
     }
 
-    func relocateMissingPhoto(_ item: PhotoItem) {
+    // MARK: - Auto-Reconnect & Batch Relink
+
+    func revalidateMissingItems() {
+        revalidationTask?.cancel()
+        let loadTask = catalogLoadTask
+        let activeWorkspace = workspaceDirectory
+
+        revalidationTask = Task { [weak self] in
+            if let loadTask {
+                _ = await loadTask.value
+            }
+            guard let self, !Task.isCancelled, self.workspaceDirectory == activeWorkspace else { return }
+
+            let missingPhotoDescriptors = self.photos.filter(\.isMissing).map { photo in
+                MissingMediaDescriptor(
+                    id: photo.id,
+                    originalPath: photo.url.standardizedFileURL.path,
+                    filename: photo.filename,
+                    bookmarkData: photo.bookmarkData,
+                    fileSizeBytes: photo.fileSizeBytes
+                )
+            }
+            let missingVideoDescriptors = self.videoWorkspace.missingVideoDescriptors()
+
+            guard !missingPhotoDescriptors.isEmpty || !missingVideoDescriptors.isEmpty else { return }
+
+            let outcomes: (photos: RevalidationResult, videos: RevalidationResult) =
+                await Task.detached(priority: .utility) {
+                    let photoResult = MediaRelinkEngine.revalidateMissingItems(missingPhotoDescriptors)
+                    let videoResult = MediaRelinkEngine.revalidateMissingItems(missingVideoDescriptors)
+                    return (photoResult, videoResult)
+                }.value
+
+            guard !Task.isCancelled, self.workspaceDirectory == activeWorkspace else {
+                outcomes.photos.releaseSecurityScopedResources()
+                outcomes.videos.releaseSecurityScopedResources()
+                return
+            }
+
+            var recoveredPhotos: [PhotoItem] = []
+            for record in outcomes.photos.recovered {
+                guard let photo = self.photos.first(where: { $0.id == record.id }) else {
+                    record.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    continue
+                }
+                photo.updateOriginalLocation(
+                    url: record.url,
+                    bookmarkData: record.bookmarkData,
+                    securityScopedURL: record.securityScopedURL,
+                    fileSizeBytes: record.fileSizeBytes
+                )
+                self.scheduleSidecarSave(for: photo)
+                recoveredPhotos.append(photo)
+            }
+
+            if !recoveredPhotos.isEmpty {
+                self.loadItemsInBackground(recoveredPhotos)
+                if self.activeModule == .develop,
+                   self.mediaMode == .photo,
+                   let activeID = self.activePhotoID,
+                   recoveredPhotos.contains(where: { $0.id == activeID }),
+                   let active = self.activePhoto {
+                    self.fullQualityRenderedKey = nil
+                    self.presentImmediateCachedPreviewIfAvailable(for: active)
+                    self.scheduleRender(immediatePreview: true)
+                }
+            }
+
+            let recoveredVideoCount = self.videoWorkspace.applyRecoveredVideos(
+                outcomes.videos.recovered,
+                workspaceDir: self.workspaceDirectory
+            )
+
+            let totalRecovered = recoveredPhotos.count + recoveredVideoCount
+            let totalStaleRefreshed = outcomes.photos.staleBookmarkRefreshedCount + outcomes.videos.staleBookmarkRefreshedCount
+            if totalRecovered > 0 {
+                self.objectWillChange.send()
+                self.scheduleCatalogSave()
+                self.showToast("外接硬盘已连接：已自动恢复 \(totalRecovered) 个文件")
+            } else if totalStaleRefreshed > 0 {
+                self.scheduleCatalogSave()
+            }
+        }
+    }
+
+    func revalidateOnlineItemsAfterUnmount() {
+        revalidationTask?.cancel()
+        let loadTask = catalogLoadTask
+        let activeWorkspace = workspaceDirectory
+
+        revalidationTask = Task { [weak self] in
+            if let loadTask {
+                _ = await loadTask.value
+            }
+            guard let self, !Task.isCancelled, self.workspaceDirectory == activeWorkspace else { return }
+
+            let onlinePhotoDescriptors = self.photos.filter { !$0.isMissing }.map { photo in
+                MissingMediaDescriptor(
+                    id: photo.id,
+                    originalPath: photo.url.standardizedFileURL.path,
+                    filename: photo.filename,
+                    bookmarkData: photo.bookmarkData,
+                    fileSizeBytes: photo.fileSizeBytes
+                )
+            }
+            let onlineVideoDescriptors = self.videoWorkspace.onlineVideoDescriptors()
+            guard !onlinePhotoDescriptors.isEmpty || !onlineVideoDescriptors.isEmpty else { return }
+
+            let offlineIDs: (photos: Set<UUID>, videos: Set<UUID>) =
+                await Task.detached(priority: .utility) {
+                    let pOffline = Set(MediaRelinkEngine.revalidateOnlineItems(onlinePhotoDescriptors))
+                    let vOffline = Set(MediaRelinkEngine.revalidateOnlineItems(onlineVideoDescriptors))
+                    return (pOffline, vOffline)
+                }.value
+
+            guard !Task.isCancelled, self.workspaceDirectory == activeWorkspace else { return }
+
+            var newlyMissingPhotos = 0
+            for photo in self.photos where !photo.isMissing && offlineIDs.photos.contains(photo.id) {
+                self.inFlightSourceLoads[photo.id]?.cancel()
+                self.inFlightSourceLoads.removeValue(forKey: photo.id)
+                self.removeFromLRUCaches(photoID: photo.id)
+                photo.markMissing()
+                newlyMissingPhotos += 1
+            }
+
+            if newlyMissingPhotos > 0,
+               self.activeModule == .develop,
+               self.mediaMode == .photo,
+               let activeID = self.activePhotoID,
+               offlineIDs.photos.contains(activeID) {
+                self.cancelRenders()
+                self.fullQualityRenderedKey = nil
+                self.publishCanvasCIImage(nil)
+                self.histogram = nil
+            }
+
+            let newlyMissingVideos = self.videoWorkspace.applyOfflineVideoIDs(offlineIDs.videos)
+            let totalOffline = newlyMissingPhotos + newlyMissingVideos
+            if totalOffline > 0 {
+                self.objectWillChange.send()
+                self.showToast("外接硬盘已断开：\(totalOffline) 个文件已标记为 Missing")
+            }
+        }
+    }
+
+    func presentBatchRelinkPanel(forMode mode: MediaMode? = nil) {
+        let targetMode = mode ?? mediaMode
         let panel = NSOpenPanel()
-        panel.title = "Locate Original Photo \"\(item.filename)\""
-        panel.prompt = "Locate"
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
+        panel.title = targetMode == .video
+            ? "Select Folder or Drive to Relink Missing Video Clips"
+            : "Select Folder or Drive to Relink Missing Photos"
+        panel.prompt = "Relink"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        let parentDir = item.url.deletingLastPathComponent()
-        if FileManager.default.fileExists(atPath: parentDir.path) {
-            panel.directoryURL = parentDir
+
+        guard panel.runModal() == .OK, let folderURL = panel.url else { return }
+        let standardized = folderURL.standardizedFileURL
+        switch targetMode {
+        case .photo:
+            relinkMissingItems(in: standardized)
+        case .video:
+            videoWorkspace.relinkMissingVideos(in: standardized)
+        }
+    }
+
+    func relinkMissingItems(
+        in searchRootURL: URL,
+        prioritizedTargetID: UUID? = nil,
+        prelinkedCount: Int = 0,
+        prelinkedTotal: Int? = nil
+    ) {
+        relinkTask?.cancel()
+        var descriptors = photos.filter(\.isMissing).map { photo in
+            MissingMediaDescriptor(
+                id: photo.id,
+                originalPath: photo.url.standardizedFileURL.path,
+                filename: photo.filename,
+                bookmarkData: photo.bookmarkData,
+                fileSizeBytes: photo.fileSizeBytes
+            )
+        }
+        if let prioritizedTargetID,
+           let idx = descriptors.firstIndex(where: { $0.id == prioritizedTargetID }),
+           idx > 0 {
+            let preferred = descriptors.remove(at: idx)
+            descriptors.insert(preferred, at: 0)
         }
 
-        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
-        let standardized = selectedURL.standardizedFileURL
-        guard SupportedFormats.isSupported(standardized) else {
-            showToast("Unsupported image format: \(standardized.pathExtension)")
+        let totalCount = prelinkedTotal ?? (prelinkedCount + descriptors.count)
+        guard !descriptors.isEmpty else {
+            if prelinkedCount > 0 {
+                showToast("已重新匹配 \(prelinkedCount)/\(totalCount) 个文件")
+            }
             return
         }
 
-        let newBookmark = CatalogStore.createBookmark(for: standardized)
-        item.updateOriginalLocation(url: standardized, bookmarkData: newBookmark, securityScopedURL: nil)
-        item.thumbnail = nil
-        scheduleCatalogSave()
-        loadItemsInBackground([item])
-        if item.id == activePhotoID && activeModule == .develop {
-            scheduleRender(immediatePreview: true)
+        let onlinePaths = Set(photos.filter { !$0.isMissing }.map { $0.url.standardizedFileURL.path })
+        let activeWorkspace = workspaceDirectory
+        isRelinkingMissingMedia = true
+
+        relinkTask = Task { [weak self] in
+            defer {
+                self?.isRelinkingMissingMedia = false
+            }
+
+            let result = await Task.detached(priority: .userInitiated) {
+                MediaRelinkEngine.relinkMissingItems(
+                    descriptors,
+                    in: searchRootURL,
+                    allowedExtensions: SupportedFormats.allExtensions,
+                    excludedExistingPaths: onlinePaths
+                )
+            }.value
+
+            guard let self, !Task.isCancelled, self.workspaceDirectory == activeWorkspace else {
+                result.releaseSecurityScopedResources()
+                return
+            }
+
+            var matchedPhotos: [PhotoItem] = []
+            for match in result.matches {
+                guard let photo = self.photos.first(where: { $0.id == match.id }) else {
+                    match.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    continue
+                }
+                photo.updateOriginalLocation(
+                    url: match.matchedURL,
+                    bookmarkData: match.bookmarkData,
+                    securityScopedURL: match.securityScopedURL,
+                    fileSizeBytes: match.fileSizeBytes
+                )
+                self.scheduleSidecarSave(for: photo)
+                matchedPhotos.append(photo)
+            }
+
+            if !matchedPhotos.isEmpty {
+                self.objectWillChange.send()
+                self.scheduleCatalogSave()
+                self.loadItemsInBackground(matchedPhotos)
+                if self.activeModule == .develop,
+                   self.mediaMode == .photo,
+                   let activeID = self.activePhotoID,
+                   matchedPhotos.contains(where: { $0.id == activeID }),
+                   let active = self.activePhoto {
+                    self.fullQualityRenderedKey = nil
+                    self.presentImmediateCachedPreviewIfAvailable(for: active)
+                    self.scheduleRender(immediatePreview: true)
+                }
+            }
+
+            let combinedCount = prelinkedCount + matchedPhotos.count
+            if combinedCount > 0 {
+                self.showToast("已重新匹配 \(combinedCount)/\(totalCount) 个文件")
+            } else {
+                self.showToast("未在所选目录中找到匹配的丢失文件 (0/\(totalCount))")
+            }
         }
-        showToast("Relocated: \(item.filename)")
+    }
+
+    func relocateMissingPhoto(_ item: PhotoItem) {
+        let panel = NSOpenPanel()
+        panel.title = "Relink Media \"\(item.filename)\""
+        panel.prompt = "Relink"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+
+        guard panel.runModal() == .OK, let selectedURL = panel.url else { return }
+        let standardized = selectedURL.standardizedFileURL
+        let itemID = item.id
+        let activeWorkspace = workspaceDirectory
+        let totalMissingBefore = max(1, missingPhotoCount)
+
+        relinkTask?.cancel()
+        isRelinkingMissingMedia = true
+
+        relinkTask = Task { [weak self] in
+            let inspection: (isDirectory: Bool, isSupported: Bool, bookmark: Data?, scopedURL: URL?, sizeBytes: Int64?) =
+                await Task.detached(priority: .userInitiated) {
+                    let isDir = (try? standardized.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+                    if isDir {
+                        return (true, true, nil, nil, nil)
+                    }
+                    guard SupportedFormats.isSupported(standardized) else {
+                        return (false, false, nil, nil, nil)
+                    }
+                    let bookmark = CatalogStore.createBookmark(for: standardized)
+                    var scopedURL: URL?
+                    if let bookmark,
+                       let resolved = CatalogStore.resolveBookmark(bookmark),
+                       resolved.isSecurityScoped,
+                       resolved.url.startAccessingSecurityScopedResource() {
+                        scopedURL = resolved.url
+                    }
+                    let sizeBytes = MediaRelinkEngine.fileSize(at: standardized)
+                    return (false, true, bookmark, scopedURL, sizeBytes)
+                }.value
+
+            guard let self, !Task.isCancelled, self.workspaceDirectory == activeWorkspace else {
+                inspection.scopedURL?.stopAccessingSecurityScopedResource()
+                self?.isRelinkingMissingMedia = false
+                return
+            }
+
+            if inspection.isDirectory {
+                self.isRelinkingMissingMedia = false
+                self.relinkMissingItems(in: standardized, prioritizedTargetID: itemID)
+                return
+            }
+
+            guard inspection.isSupported else {
+                inspection.scopedURL?.stopAccessingSecurityScopedResource()
+                self.isRelinkingMissingMedia = false
+                self.showToast("Unsupported image format: \(standardized.pathExtension)")
+                return
+            }
+
+            guard let targetPhoto = self.photos.first(where: { $0.id == itemID }) else {
+                inspection.scopedURL?.stopAccessingSecurityScopedResource()
+                self.isRelinkingMissingMedia = false
+                return
+            }
+
+            targetPhoto.updateOriginalLocation(
+                url: standardized,
+                bookmarkData: inspection.bookmark ?? targetPhoto.bookmarkData,
+                securityScopedURL: inspection.scopedURL,
+                fileSizeBytes: inspection.sizeBytes
+            )
+            self.objectWillChange.send()
+            self.scheduleSidecarSave(for: targetPhoto)
+            self.loadItemsInBackground([targetPhoto])
+            if targetPhoto.id == self.activePhotoID && self.activeModule == .develop {
+                self.fullQualityRenderedKey = nil
+                self.presentImmediateCachedPreviewIfAvailable(for: targetPhoto)
+                self.scheduleRender(immediatePreview: true)
+            }
+
+            if self.missingPhotoCount > 0 {
+                let parentDir = standardized.deletingLastPathComponent()
+                self.isRelinkingMissingMedia = false
+                self.relinkMissingItems(
+                    in: parentDir,
+                    prelinkedCount: 1,
+                    prelinkedTotal: totalMissingBefore
+                )
+            } else {
+                self.isRelinkingMissingMedia = false
+                self.showToast("已重新匹配 1/\(totalMissingBefore) 个文件")
+            }
+        }
     }
 
     private nonisolated static func discoverSupportedFiles(from inputURLs: [URL]) -> (photos: [URL], videos: [URL]) {
@@ -1253,15 +1637,19 @@ final class AppState: ObservableObject {
         let existingThumb = item.thumbnail
         var didMutateCatalog = false
 
-        let diskCheck: (thumb: CGImage?, fileExists: Bool) = await Task.detached(priority: .userInitiated) {
-            let thumb: CGImage? = if existingThumb == nil, let workspaceDir {
-                CatalogStore.loadThumbnail(for: photoID, in: workspaceDir)
-            } else {
-                existingThumb
-            }
-            let exists = FileManager.default.fileExists(atPath: url.path)
-            return (thumb, exists)
-        }.value
+        let needsFileSize = (item.fileSizeBytes == nil)
+
+        let diskCheck: (thumb: CGImage?, fileExists: Bool, sizeBytes: Int64?) =
+            await Task.detached(priority: .userInitiated) {
+                let thumb: CGImage? = if existingThumb == nil, let workspaceDir {
+                    CatalogStore.loadThumbnail(for: photoID, in: workspaceDir)
+                } else {
+                    existingThumb
+                }
+                let exists = FileManager.default.fileExists(atPath: url.path)
+                let sizeBytes: Int64? = (exists && needsFileSize) ? MediaRelinkEngine.fileSize(at: url) : nil
+                return (thumb, exists, sizeBytes)
+            }.value
 
         if Task.isCancelled { return false }
 
@@ -1276,17 +1664,24 @@ final class AppState: ObservableObject {
         let fileExists = diskCheck.fileExists
         guard fileExists else {
             if !item.isMissing {
-                item.isMissing = true
+                item.markMissing()
+                objectWillChange.send()
                 didMutateCatalog = true
+            } else {
+                item.source = nil
+                item.pipeline = nil
+                item.loadError = nil
             }
-            item.source = nil
-            item.pipeline = nil
-            item.loadError = nil
             return didMutateCatalog
         }
 
         if item.isMissing {
             item.isMissing = false
+            objectWillChange.send()
+            didMutateCatalog = true
+        }
+        if let sizeBytes = diskCheck.sizeBytes {
+            item.fileSizeBytes = sizeBytes
             didMutateCatalog = true
         }
 
@@ -2673,7 +3068,7 @@ final class AppState: ObservableObject {
                         )
                         return (rendered, nil)
                     } catch {
-                        NSLog("Moving: Preview render failed for %@: %@", photoFilename, error.localizedDescription)
+                        NSLog("Veyo: Preview render failed for %@: %@", photoFilename, error.localizedDescription)
                         return (nil, error.localizedDescription)
                     }
                 }.value

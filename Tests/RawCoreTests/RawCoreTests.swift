@@ -470,10 +470,11 @@ final class RawCoreTests: XCTestCase {
         XCTAssertLessThan(cachedTime, 0.05)
 
         // Render and verify non-black pixels, no purple/magenta cast, and proper shadow black floor
+        let extLinearP3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
         let ctx: CIContext = if let queue = RawMetalDeviceContext.shared.commandQueue {
-            CIContext(mtlCommandQueue: queue, options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+            CIContext(mtlCommandQueue: queue, options: [.workingColorSpace: extLinearP3])
         } else {
-            CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+            CIContext(options: [.workingColorSpace: extLinearP3])
         }
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         let cg = try XCTUnwrap(ctx.createCGImage(cachedCI, from: cachedCI.extent, format: .RGBA8, colorSpace: srgb))
@@ -1024,12 +1025,12 @@ final class RawCoreTests: XCTestCase {
     func testLibRawMetalComputeRGB16ConversionMatchesCPUReferenceAndPreservesOrientation() throws {
         LibRawDecoder.prewarmMetalPipeline()
         let queue = try XCTUnwrap(RawMetalDeviceContext.shared.commandQueue)
-        let linearSRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.linearSRGB))
-        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let extLinearP3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3))
+        let displayP3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.displayP3))
         let ciCtx = CIContext(
             mtlCommandQueue: queue,
             options: [
-                .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+                .workingColorSpace: extLinearP3,
                 .workingFormat: CIFormat.RGBAh
             ]
         )
@@ -1098,22 +1099,22 @@ final class RawCoreTests: XCTestCase {
 
             let bounds = CGRect(x: 0, y: 0, width: width, height: height)
 
-            // Compare RGBAh linear float16 bitmaps (to within Float16 quantization <= 0.001)
+            // Compare RGBAh extended linear Display P3 float16 bitmaps (to within Float16 quantization <= 0.002)
             var metalF16 = [UInt16](repeating: 0, count: width * height * 4)
             var cpuF16 = [UInt16](repeating: 0, count: width * height * 4)
-            ciCtx.render(metalOut.image, toBitmap: &metalF16, rowBytes: width * 8, bounds: bounds, format: .RGBAh, colorSpace: linearSRGB)
-            ciCtx.render(cpuOut.image, toBitmap: &cpuF16, rowBytes: width * 8, bounds: bounds, format: .RGBAh, colorSpace: linearSRGB)
+            ciCtx.render(metalOut.image, toBitmap: &metalF16, rowBytes: width * 8, bounds: bounds, format: .RGBAh, colorSpace: extLinearP3)
+            ciCtx.render(cpuOut.image, toBitmap: &cpuF16, rowBytes: width * 8, bounds: bounds, format: .RGBAh, colorSpace: extLinearP3)
             for i in 0..<metalF16.count {
                 let mf = Float(Float16(bitPattern: metalF16[i]))
                 let cf = Float(Float16(bitPattern: cpuF16[i]))
-                XCTAssertEqual(mf, cf, accuracy: 0.001, "RGBAh mismatch at \(width)x\(height) index \(i)")
+                XCTAssertEqual(mf, cf, accuracy: 0.002, "RGBAh mismatch at \(width)x\(height) index \(i)")
             }
 
-            // Compare 8-bit sRGB pixels and verify upright top-left RED / bottom-left BLUE (no Y-flip)
+            // Compare 8-bit Display P3 pixels and verify upright top-left RED / bottom-left BLUE (no Y-flip)
             var metalRGBA8 = [UInt8](repeating: 0, count: width * height * 4)
             var cpuRGBA8 = [UInt8](repeating: 0, count: width * height * 4)
-            ciCtx.render(metalOut.image, toBitmap: &metalRGBA8, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: srgb)
-            ciCtx.render(cpuOut.image, toBitmap: &cpuRGBA8, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: srgb)
+            ciCtx.render(metalOut.image, toBitmap: &metalRGBA8, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: displayP3)
+            ciCtx.render(cpuOut.image, toBitmap: &cpuRGBA8, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: displayP3)
             for i in 0..<metalRGBA8.count {
                 XCTAssertLessThanOrEqual(abs(Int(metalRGBA8[i]) - Int(cpuRGBA8[i])), 1)
             }
@@ -1121,9 +1122,112 @@ final class RawCoreTests: XCTestCase {
             let topLeftIdx = (8 * width + 8) * 4
             let botLeftIdx = ((height - 8) * width + 8) * 4
             XCTAssertGreaterThan(metalRGBA8[topLeftIdx], 240)
-            XCTAssertLessThan(metalRGBA8[topLeftIdx + 2], 15)
+            XCTAssertLessThan(metalRGBA8[topLeftIdx + 2], 35)
             XCTAssertGreaterThan(metalRGBA8[botLeftIdx + 2], 240)
-            XCTAssertLessThan(metalRGBA8[botLeftIdx], 15)
+            XCTAssertLessThan(metalRGBA8[botLeftIdx], 35)
+        }
+    }
+
+    func testLibRawWideGamutMatrixPreservesNeutralWhitePointAndWideGamutHeadroom() throws {
+        LibRawDecoder.prewarmMetalPipeline()
+        let queue = try XCTUnwrap(RawMetalDeviceContext.shared.commandQueue)
+        let extLinearP3 = try XCTUnwrap(CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3))
+        let ciCtx = CIContext(
+            mtlCommandQueue: queue,
+            options: [
+                .workingColorSpace: extLinearP3,
+                .workingFormat: CIFormat.RGBAh
+            ]
+        )
+
+        // Row 0: 6 neutral gray levels in ProPhoto (D50) -> must stay strictly neutral R=G=B in Display P3 (D65)
+        // Row 1: ProPhoto saturated primaries -> must preserve > 1.0 and < 0.0 extended linear Display P3 values
+        let graySamples: [UInt16] = [0, 6553, 16384, 32768, 49151, 65535]
+        let width = graySamples.count
+        let height = 2
+        var packedRGB16 = [UInt16](repeating: 0, count: width * height * 3)
+
+        for (x, v) in graySamples.enumerated() {
+            let idx = (0 * width + x) * 3
+            packedRGB16[idx] = v
+            packedRGB16[idx + 1] = v
+            packedRGB16[idx + 2] = v
+        }
+
+        // ProPhoto saturated primaries in row 1
+        let primaries: [(UInt16, UInt16, UInt16)] = [
+            (65535, 0, 0),       // pure ProPhoto Red -> Display P3 R > 1.0, G < 0.0
+            (0, 65535, 0),       // pure ProPhoto Green -> Display P3 R < 0.0, G > 1.0
+            (0, 0, 65535),       // pure ProPhoto Blue -> Display P3 R < 0.0, B > 1.0
+            (65535, 32768, 0),   // saturated warm
+            (0, 65535, 32768),   // saturated cyan-green
+            (32768, 0, 65535),   // saturated violet
+        ]
+        for (x, p) in primaries.enumerated() {
+            let idx = (1 * width + x) * 3
+            packedRGB16[idx] = p.0
+            packedRGB16[idx + 1] = p.1
+            packedRGB16[idx + 2] = p.2
+        }
+
+        for useMetal in [true, false] {
+            let converted: (image: CIImage, usedMetal: Bool, texture: MTLTexture?) = try packedRGB16.withUnsafeBytes { rawBuf in
+                let ptr = try XCTUnwrap(rawBuf.baseAddress)
+                return try LibRawDecoder.convertRGB16ToCIImage(
+                    rgb16Pointer: ptr,
+                    width: width,
+                    height: height,
+                    useMetal: useMetal
+                )
+            }
+            XCTAssertEqual(converted.usedMetal, useMetal)
+            XCTAssertEqual(converted.image.colorSpace?.name, CGColorSpace.extendedLinearDisplayP3)
+
+            var outF16 = [UInt16](repeating: 0, count: width * height * 4)
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+            ciCtx.render(
+                converted.image,
+                toBitmap: &outF16,
+                rowBytes: width * 8,
+                bounds: bounds,
+                format: .RGBAh,
+                colorSpace: extLinearP3
+            )
+
+            func sample(x: Int, topRow: Int) -> (r: Float, g: Float, b: Float, a: Float) {
+                let idx = (topRow * width + x) * 4
+                return (
+                    Float(Float16(bitPattern: outF16[idx])),
+                    Float(Float16(bitPattern: outF16[idx + 1])),
+                    Float(Float16(bitPattern: outF16[idx + 2])),
+                    Float(Float16(bitPattern: outF16[idx + 3]))
+                )
+            }
+
+            // 1. Neutral white point & gray invariance across all 6 steps (topRow = 0 in CIContext toBitmap)
+            for (x, v) in graySamples.enumerated() {
+                let px = sample(x: x, topRow: 0)
+                let expected = Float(v) / 65535.0
+                XCTAssertTrue(px.r.isFinite && px.g.isFinite && px.b.isFinite)
+                XCTAssertEqual(px.r, expected, accuracy: 0.002)
+                XCTAssertEqual(px.g, expected, accuracy: 0.002)
+                XCTAssertEqual(px.b, expected, accuracy: 0.002)
+                XCTAssertEqual(px.r, px.g, accuracy: 0.001, "Neutral gray cast R vs G at v=\(v) (metal=\(useMetal))")
+                XCTAssertEqual(px.g, px.b, accuracy: 0.001, "Neutral gray cast G vs B at v=\(v) (metal=\(useMetal))")
+            }
+
+            // 2. Extended wide-gamut headroom preservation (topRow = 1)
+            let ppRed = sample(x: 0, topRow: 1)
+            XCTAssertGreaterThan(ppRed.r, 1.55, "ProPhoto pure red must preserve > 1.0 extended P3 red")
+            XCTAssertLessThan(ppRed.g, -0.10, "ProPhoto pure red must preserve < 0.0 out-of-P3 green")
+
+            let ppGreen = sample(x: 1, topRow: 1)
+            XCTAssertLessThan(ppGreen.r, -0.30, "ProPhoto pure green must preserve < 0.0 out-of-P3 red")
+            XCTAssertGreaterThan(ppGreen.g, 1.12, "ProPhoto pure green must preserve > 1.0 extended P3 green")
+
+            let ppBlue = sample(x: 2, topRow: 1)
+            XCTAssertLessThan(ppBlue.r, -0.20, "ProPhoto pure blue must preserve < 0.0 out-of-P3 red")
+            XCTAssertGreaterThan(ppBlue.b, 1.03, "ProPhoto pure blue must preserve > 1.0 extended P3 blue")
         }
     }
 

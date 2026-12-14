@@ -132,7 +132,7 @@ enum LibRawDecoder {
         raw.pointee.params.no_auto_bright = 1
         raw.pointee.params.use_camera_wb = 1
         raw.pointee.params.use_auto_wb = 0
-        raw.pointee.params.output_color = 1 // sRGB primaries (linear with gamm=(1,1))
+        raw.pointee.params.output_color = 4 // ProPhoto (ROMM RGB) primaries, linear with gamm=(1,1)
         raw.pointee.params.highlight = 2    // blend highlight recovery without magenta clipping
         raw.pointee.params.half_size = halfSize ? 1 : 0
         raw.pointee.params.user_flip = -1
@@ -186,7 +186,9 @@ enum LibRawDecoder {
             throw RawDecodeError.decodeFailed("Invalid LibRaw bitmap dimensions \(width)x\(height)")
         }
 
-        let colorSpace = CGColorSpace(name: CGColorSpace.linearSRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let colorSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+            ?? CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+            ?? CGColorSpaceCreateDeviceRGB()
 
         if useMetal,
            let device = RawMetalDeviceContext.shared.device,
@@ -204,18 +206,28 @@ enum LibRawDecoder {
             return (result.image, true, result.texture)
         }
 
+        // CPU fallback matches the exact Bradford ProPhoto (D50) -> extendedLinearDisplayP3 (D65)
+        // 3x3 linear matrix and stores unclamped Float16 RGBAh without sRGB [0, 1] clipping.
         let pixelCount = width * height
         var rgbaData = Data(count: pixelCount * 8)
+        let inv65535: Float = 1.0 / 65535.0
+        let oneF16 = Float16(1.0).bitPattern
         rgbaData.withUnsafeMutableBytes { dstRaw in
             guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt16.self) else { return }
             let src = rgb16Pointer.bindMemory(to: UInt16.self, capacity: pixelCount * 3)
             var s = 0
             var d = 0
             for _ in 0..<pixelCount {
-                dstBase[d] = src[s]
-                dstBase[d + 1] = src[s + 1]
-                dstBase[d + 2] = src[s + 2]
-                dstBase[d + 3] = 0xFFFF
+                let pr = Float(src[s]) * inv65535
+                let pg = Float(src[s + 1]) * inv65535
+                let pb = Float(src[s + 2]) * inv65535
+                let r =  1.6323223 * pr - 0.3795972 * pg - 0.2527251 * pb
+                let g = -0.1536825 * pr + 1.1666918 * pg - 0.0130093 * pb
+                let b =  0.0103944 * pr - 0.0628262 * pg + 1.0524318 * pb
+                dstBase[d] = Float16(r).bitPattern
+                dstBase[d + 1] = Float16(g).bitPattern
+                dstBase[d + 2] = Float16(b).bitPattern
+                dstBase[d + 3] = oneF16
                 s += 3
                 d += 4
             }
@@ -225,7 +237,7 @@ enum LibRawDecoder {
             bitmapData: rgbaData,
             bytesPerRow: width * 8,
             size: CGSize(width: width, height: height),
-            format: .RGBA16,
+            format: .RGBAh,
             colorSpace: colorSpace
         )
         if image.extent.origin != .zero {
@@ -344,12 +356,22 @@ enum LibRawDecoder {
         }
         uint srcIdx = (gid.y * u.width + gid.x) * 3u;
         constexpr float inv65535 = 1.0f / 65535.0f;
-        half r = half(float(src[srcIdx]) * inv65535);
-        half g = half(float(src[srcIdx + 1u]) * inv65535);
-        half b = half(float(src[srcIdx + 2u]) * inv65535);
+        float3 pp = float3(
+            float(src[srcIdx]) * inv65535,
+            float(src[srcIdx + 1u]) * inv65535,
+            float(src[srcIdx + 2u]) * inv65535
+        );
+        // Bradford-adapted linear ProPhoto RGB (D50) -> extendedLinearDisplayP3 (D65)
+        // Row sums equal 1.0 so neutral grays remain invariant without color cast, and
+        // negative / > 1.0 wide-gamut & highlight headroom values stay unclipped.
+        float3 p3 = float3(
+             1.6323223f * pp.r - 0.3795972f * pp.g - 0.2527251f * pp.b,
+            -0.1536825f * pp.r + 1.1666918f * pp.g - 0.0130093f * pp.b,
+             0.0103944f * pp.r - 0.0628262f * pp.g + 1.0524318f * pp.b
+        );
         // LibRaw bitmap is top-down (row 0 = visual top); CIImage(mtlTexture:)
         // reads row 0 as Core Image y = 0 (visual bottom), so flip Y on write.
-        dst.write(half4(r, g, b, half(1.0h)), uint2(gid.x, u.height - 1u - gid.y));
+        dst.write(half4(half(p3.r), half(p3.g), half(p3.b), half(1.0h)), uint2(gid.x, u.height - 1u - gid.y));
     }
     """
 
@@ -434,7 +456,7 @@ enum LibRawDecoder {
         raw.pointee.params.no_auto_bright = 1
         raw.pointee.params.use_camera_wb = 1
         raw.pointee.params.use_auto_wb = 0
-        raw.pointee.params.output_color = 1
+        raw.pointee.params.output_color = 4
         raw.pointee.params.highlight = 2
         raw.pointee.params.half_size = 1
         raw.pointee.params.user_flip = -1

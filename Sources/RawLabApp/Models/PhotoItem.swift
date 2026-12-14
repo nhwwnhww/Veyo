@@ -31,6 +31,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
     let id: UUID
     @Published var url: URL
     var bookmarkData: Data?
+    var fileSizeBytes: Int64?
     let importedAt: Date
     private var securityScopedURL: URL?
 
@@ -56,12 +57,14 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         id: UUID = UUID(),
         url: URL,
         bookmarkData: Data? = nil,
+        fileSizeBytes: Int64? = nil,
         importedAt: Date = Date()
     ) {
         let standardized = url.standardizedFileURL
         self.id = id
         self.url = standardized
         self.bookmarkData = bookmarkData
+        self.fileSizeBytes = fileSizeBytes
         self.importedAt = importedAt
         self.settings = .default
         self.rating = 0
@@ -81,6 +84,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         self.id = record.id
         self.url = resolvedURL.standardizedFileURL
         self.bookmarkData = record.bookmarkData
+        self.fileSizeBytes = record.fileSizeBytes
         self.importedAt = record.importedAt
         self.securityScopedURL = securityScopedURL
         self.isMissing = isMissing
@@ -111,14 +115,31 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         return doc
     }
 
-    func updateOriginalLocation(url newURL: URL, bookmarkData newBookmark: Data?, securityScopedURL newScoped: URL?) {
+    func updateOriginalLocation(
+        url newURL: URL,
+        bookmarkData newBookmark: Data?,
+        securityScopedURL newScoped: URL?,
+        fileSizeBytes newFileSizeBytes: Int64? = nil
+    ) {
         if let oldScoped = securityScopedURL, oldScoped != newScoped {
             oldScoped.stopAccessingSecurityScopedResource()
         }
         self.url = newURL.standardizedFileURL
         self.bookmarkData = newBookmark
         self.securityScopedURL = newScoped
+        if let newFileSizeBytes {
+            self.fileSizeBytes = newFileSizeBytes
+        }
         self.isMissing = false
+        self.source = nil
+        self.pipeline = nil
+        self.loadError = nil
+    }
+
+    func markMissing() {
+        securityScopedURL?.stopAccessingSecurityScopedResource()
+        securityScopedURL = nil
+        self.isMissing = true
         self.source = nil
         self.pipeline = nil
         self.loadError = nil
@@ -131,6 +152,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
             bookmarkData: bookmarkData,
             filename: filename,
             importedAt: importedAt,
+            fileSizeBytes: fileSizeBytes,
             metadata: metadata.map { CatalogMetadata(from: $0) },
             rating: rating,
             flag: flag,

@@ -227,7 +227,7 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
                     at: .zero
                 )
             } catch {
-                NSLog("Moving: MetalCanvasRenderer startTask failed: %@", error.localizedDescription)
+                NSLog("Veyo: MetalCanvasRenderer startTask failed: %@", error.localizedDescription)
                 if frameGate.release() {
                     DispatchQueue.main.async { [weak self] in
                         self?.requestDisplay()

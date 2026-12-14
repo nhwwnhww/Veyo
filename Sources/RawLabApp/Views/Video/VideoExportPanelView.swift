@@ -21,7 +21,7 @@ struct VideoExportPanelView: View {
     @State private var frameRate: VideoExportFrameRate = .matchSource
     @State private var exportRange: VideoExportRange = .fullTimeline
     @State private var destinationFolderURL: URL?
-    @State private var filenameBase: String = "Moving_Sequence"
+    @State private var filenameBase: String = "Veyo_Sequence"
 
     @State private var isExporting = false
     @State private var progress: VideoExportProgress?
@@ -73,7 +73,7 @@ struct VideoExportPanelView: View {
 
     private var effectiveFilename: String {
         let trimmed = filenameBase.trimmingCharacters(in: .whitespacesAndNewlines)
-        let base = trimmed.isEmpty ? "Moving_Sequence" : trimmed
+        let base = trimmed.isEmpty ? "Veyo_Sequence" : trimmed
         let sanitized = base.replacingOccurrences(of: "/", with: "-")
         return "\(sanitized).\(preset.fileExtension)"
     }
@@ -436,6 +436,7 @@ struct VideoExportPanelView: View {
         let clipRange = workspace.playerController?.clipRange
         let request = VideoExportRequest(
             segments: segments,
+            extraAudioTracks: workspace.makeExportAudioTracks(),
             preset: preset,
             resolution: resolution,
             frameRate: frameRate,

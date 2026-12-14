@@ -18,7 +18,8 @@ public final class RenderContext: @unchecked Sendable {
     public let histogramCIContext: CIContext
 
     private init() {
-        let workingCS = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
+        let workingCS = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+            ?? CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
             ?? CGColorSpaceCreateDeviceRGB()
         let displayCS = CGColorSpace(name: CGColorSpace.displayP3)
             ?? CGColorSpaceCreateDeviceRGB()
@@ -57,6 +58,8 @@ public final class RenderContext: @unchecked Sendable {
             DispatchQueue.global(qos: .utility).async {
                 LensCorrectionProcessor.prewarm(device: device)
                 RawImageSource.prewarmMetalPipelines(device: device)
+                WideGamutToneProcessor.prewarm(device: device)
+                AnalyticHSLProcessor.prewarm(device: device)
             }
         } else {
             let interactiveCtx = CIContext(options: interactiveOptions)

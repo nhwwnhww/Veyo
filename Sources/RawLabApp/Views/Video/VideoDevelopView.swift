@@ -200,8 +200,14 @@ struct VideoDevelopView: View {
                             ClipViewportMetadataPill(clip: clip, isLogGrade: displayedGrade.inputSpace.isLog)
                         }
                         Spacer()
-                        if let player = workspace.playerController {
-                            ShuttleRateHUDBadge(player: player)
+                        HStack(spacing: 6) {
+                            if let player = workspace.playerController {
+                                ShuttleRateHUDBadge(player: player)
+                            }
+                            if workspace.developTab != .export {
+                                beforeAfterToggleButton
+                                    .hidden()
+                            }
                         }
                     }
 
@@ -215,9 +221,73 @@ struct VideoDevelopView: View {
                 }
                 .padding(Layout.hudPadding)
                 .allowsHitTesting(false)
+
+                if workspace.developTab != .export {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            beforeAfterToggleButton
+                        }
+                        Spacer()
+                    }
+                    .padding(Layout.hudPadding)
+                }
+            }
+
+            if workspace.isBeforeAfterBypass && workspace.developTab != .export {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Text("BEFORE")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(Color.black.opacity(0.68))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.orange.opacity(0.85), lineWidth: 1)
+                            )
+                            .cornerRadius(4)
+                        Spacer()
+                    }
+                }
+                .padding(Layout.hudPadding)
+                .allowsHitTesting(false)
             }
         }
         .background(Color.black)
+    }
+
+    private var beforeAfterToggleButton: some View {
+        Button {
+            workspace.toggleBeforeAfter()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "rectangle.split.2x1")
+                    .font(.system(size: 10.5, weight: .semibold))
+                Text(workspace.isBeforeAfterBypass ? "Before" : "After")
+                    .font(.system(size: 10, weight: .semibold))
+            }
+            .foregroundStyle(workspace.isBeforeAfterBypass ? .black : .white)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4.5)
+            .background(
+                workspace.isBeforeAfterBypass
+                    ? Color.orange.opacity(0.95)
+                    : Color.black.opacity(0.68)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Layout.pillCornerRadius)
+                    .stroke(
+                        workspace.isBeforeAfterBypass ? Color.orange : DevelopTheme.border,
+                        lineWidth: 1
+                    )
+            )
+            .cornerRadius(Layout.pillCornerRadius)
+        }
+        .buttonStyle(.plain)
+        .help("Before / After (\\)")
     }
 
     private func missingClipOverlay(for clip: VideoItem) -> some View {
@@ -242,7 +312,7 @@ struct VideoDevelopView: View {
                     .multilineTextAlignment(.center)
                     .lineLimit(2)
                     .padding(.horizontal, 24)
-                Button("Locate Original…") {
+                Button("Relink Media…") {
                     workspace.relocateMissingVideo(clip)
                 }
                 .buttonStyle(.borderedProminent)

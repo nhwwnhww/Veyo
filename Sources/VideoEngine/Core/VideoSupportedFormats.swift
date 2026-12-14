@@ -17,6 +17,49 @@ public enum VideoSupportedFormats {
     /// All recognized video container extensions (lowercase, without leading dot).
     public static let videoExtensions: Set<String> = coreVideoExtensions.union(broadcastVideoExtensions)
 
+    /// Supported standalone audio / BGM extensions for A2+ audio tracks.
+    public static let audioExtensions: Set<String> = [
+        "mp3", "wav", "m4a", "aac"
+    ]
+
+    /// Ordered `UTType` list for audio file open panels, drag-and-drop, and conformance checks.
+    public static let allowedAudioContentTypes: [UTType] = {
+        var types: [UTType] = [.mp3, .wav, .mpeg4Audio]
+        for ext in ["m4a", "aac"] {
+            if let utType = UTType(filenameExtension: ext), !types.contains(utType) {
+                types.append(utType)
+            }
+        }
+        return types
+    }()
+
+    /// Case-insensitive check for standalone BGM/audio extensions (`.mp3`, `.wav`, `.m4a`, `.aac`).
+    public static func isSupportedAudioExtension(_ pathExtension: String) -> Bool {
+        var normalized = pathExtension
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        if normalized.hasPrefix(".") {
+            normalized.removeFirst()
+        }
+        return audioExtensions.contains(normalized)
+    }
+
+    /// Synchronous extension / UTType check for standalone audio files.
+    public static func isSupportedAudio(_ url: URL) -> Bool {
+        if isSupportedAudioExtension(url.pathExtension) {
+            return true
+        }
+        if let contentType = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType {
+            if allowedAudioContentTypes.contains(where: { contentType.conforms(to: $0) }) {
+                return true
+            }
+            if let preferredExt = contentType.preferredFilenameExtension {
+                return isSupportedAudioExtension(preferredExt)
+            }
+        }
+        return false
+    }
+
     /// Ordered `UTType` list for open panels, drag-and-drop, and type conformance checks.
     public static let allowedContentTypes: [UTType] = {
         var types: [UTType] = [.mpeg4Movie, .quickTimeMovie, .appleProtectedMPEG4Video]

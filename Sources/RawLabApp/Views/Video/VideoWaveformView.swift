@@ -12,7 +12,7 @@ struct VideoWaveformView: View {
     private enum Layout {
         static let headerHorizontalPadding: CGFloat = 10
         static let headerVerticalPadding: CGFloat = 6
-        static let modePickerWidth: CGFloat = 148
+        static let modePickerWidth: CGFloat = 200
         static let scopeHeight: CGFloat = 144
         static let ireColumnWidth: CGFloat = 24
         static let ireTopBottomPadding: CGFloat = 4
@@ -71,9 +71,15 @@ struct VideoWaveformView: View {
                         .frame(height: Layout.scopeHeight)
                         .background(DevelopTheme.wellBackground)
 
-                    ireScaleOverlay
-                        .frame(width: Layout.ireColumnWidth, height: Layout.scopeHeight)
-                        .allowsHitTesting(false)
+                    if workspace.waveformMode == .vectorscope {
+                        VectorscopeGraticuleOverlay()
+                            .frame(height: Layout.scopeHeight)
+                            .allowsHitTesting(false)
+                    } else {
+                        ireScaleOverlay
+                            .frame(width: Layout.ireColumnWidth, height: Layout.scopeHeight)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .frame(height: Layout.scopeHeight)
             }
@@ -105,6 +111,61 @@ struct VideoWaveformView: View {
         .padding(.vertical, Layout.ireTopBottomPadding)
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+}
+
+/// Standard Rec.709 75% R/Y/G/C/B/M color target boxes and Skin Tone I-Line overlay
+/// geometry-matched to `vectorscope_display_fragment` (`radius = min(W, H) * 0.44`).
+private struct VectorscopeGraticuleOverlay: View {
+    private static let targets: [(label: String, pb: Double, pr: Double, color: Color)] = [
+        ("R", -0.0859, 0.3750, Color(red: 1.0, green: 0.35, blue: 0.35)),
+        ("Y", -0.3750, 0.0473, Color(red: 0.98, green: 0.92, blue: 0.35)),
+        ("G", -0.2891, -0.3277, Color(red: 0.35, green: 0.95, blue: 0.45)),
+        ("C", 0.0859, -0.3750, Color(red: 0.35, green: 0.92, blue: 0.98)),
+        ("B", 0.3750, -0.0473, Color(red: 0.42, green: 0.62, blue: 1.0)),
+        ("M", 0.2891, 0.3277, Color(red: 0.98, green: 0.40, blue: 0.95)),
+    ]
+
+    var body: some View {
+        Canvas { context, size in
+            let radius = min(size.width, size.height) * 0.44
+            let center = CGPoint(x: size.width * 0.5, y: size.height * 0.5)
+
+            // Skin Tone I-Line at 123 deg (Pb = -0.5446, Pr = +0.8387)
+            let iAngleRad = 123.0 * .pi / 180.0
+            let iEnd = CGPoint(
+                x: center.x + CGFloat(cos(iAngleRad)) * radius,
+                y: center.y - CGFloat(sin(iAngleRad)) * radius
+            )
+            var iLinePath = Path()
+            iLinePath.move(to: center)
+            iLinePath.addLine(to: iEnd)
+            context.stroke(
+                iLinePath,
+                with: .color(Color.orange.opacity(0.65)),
+                style: StrokeStyle(lineWidth: 1.0, dash: [3, 2])
+            )
+
+            // Rec.709 75% R/Y/G/C/B/M target boxes
+            let boxSize: CGFloat = 7
+            for item in Self.targets {
+                let pt = CGPoint(
+                    x: center.x + CGFloat(item.pb * 2.0) * radius,
+                    y: center.y - CGFloat(item.pr * 2.0) * radius
+                )
+                let boxRect = CGRect(
+                    x: pt.x - boxSize * 0.5,
+                    y: pt.y - boxSize * 0.5,
+                    width: boxSize,
+                    height: boxSize
+                )
+                context.stroke(Path(boxRect), with: .color(item.color.opacity(0.75)), lineWidth: 1.0)
+                let text = Text(item.label)
+                    .font(.system(size: 7.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(item.color.opacity(0.85))
+                context.draw(text, at: CGPoint(x: pt.x + (item.pb >= 0 ? 9 : -9), y: pt.y))
+            }
+        }
     }
 }
 

@@ -171,6 +171,10 @@ enum MediaBookmarkResolver {
         }
 
         let exists = fileManager.fileExists(atPath: resolvedURL.path)
+        if !exists {
+            scopedURL?.stopAccessingSecurityScopedResource()
+            scopedURL = nil
+        }
         return ResolvedRecord(
             url: resolvedURL,
             refreshedBookmark: refreshedBookmark,

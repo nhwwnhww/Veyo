@@ -13,10 +13,13 @@ struct LibraryFilterBar: View {
     let filteredCount: Int
     let selectedCount: Int
     let rejectedCount: Int
+    var missingCount: Int = 0
+    var isRelinking: Bool = false
     let itemNounPlural: String
     let sizeIconSystemName: String
     let onDeleteSelected: () -> Void
     let onDeleteRejected: () -> Void
+    var onRelinkMissing: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 16) {
@@ -72,6 +75,35 @@ struct LibraryFilterBar: View {
             }
 
             Spacer()
+
+            if missingCount > 0, let onRelinkMissing {
+                Button(action: onRelinkMissing) {
+                    if isRelinking {
+                        HStack(spacing: 5) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("Relinking…")
+                        }
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundColor(.black)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3.5)
+                        .background(Color.orange)
+                        .clipShape(Capsule())
+                    } else {
+                        Label("\(missingCount) Missing · Relink…", systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(.black)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3.5)
+                            .background(Color.orange)
+                            .clipShape(Capsule())
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isRelinking)
+                .help("Batch Relink Missing \(itemNounPlural)")
+            }
 
             if totalCount > 0 {
                 Text("\(filteredCount) of \(totalCount) shown · \(selectedCount) selected")
@@ -248,7 +280,7 @@ struct MediaContextMenuContent<Item: CatalogMediaItem>: View {
         let targets = contextTargets()
         let count = targets.count
         if item.isMissing {
-            Button("Locate Original…") {
+            Button("Relink Media…") {
                 onLocateOriginal(item)
             }
             Divider()

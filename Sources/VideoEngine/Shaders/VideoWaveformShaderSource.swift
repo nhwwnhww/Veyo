@@ -4,8 +4,10 @@ import Foundation
 public enum VideoWaveformShaderSource {
     public static let accumulateKernelName = "waveform_accumulate_kernel"
     public static let accumulateFallbackKernelName = "waveform_accumulate_fallback_kernel"
+    public static let vectorscopeAccumulateKernelName = "vectorscope_accumulate_kernel"
     public static let displayVertexName = "waveform_display_vertex"
     public static let displayFragmentName = "waveform_display_fragment"
+    public static let vectorscopeDisplayFragmentName = "vectorscope_display_fragment"
 
     public static let source: String = """
     #include <metal_stdlib>
@@ -224,6 +226,127 @@ public enum VideoWaveformShaderSource {
                 color += float3(0.25f, 0.95f, 0.38f) * intensity;
             } else {
                 color += float3(0.28f, 0.55f, 1.0f) * intensity;
+            }
+        }
+
+        return half4(half3(color), 1.0h);
+    }
+
+    /// 128x128 GPU Vectorscope via 2x2 threadgroups using 16 KiB on-chip SRAM tile atomics (zero CPU readback).
+    kernel void vectorscope_accumulate_kernel(
+        texture2d<float, access::read> gradedTex [[texture(0)]],
+        device uint *vectorBins [[buffer(0)]],
+        constant WaveformAccumulateUniforms& u [[buffer(1)]],
+        uint3 tgid [[threadgroup_position_in_grid]],
+        uint tid [[thread_index_in_threadgroup]]
+    ) {
+        uint qX0 = tgid.x * 64u;
+        uint qY0 = tgid.y * 64u;
+        if (qX0 >= 128u || qY0 >= 128u) {
+            return;
+        }
+
+        threadgroup atomic_uint tile[64u * 64u];
+        for (uint i = tid; i < 4096u; i += 256u) {
+            atomic_store_explicit(&tile[i], 0u, memory_order_relaxed);
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint texW = gradedTex.get_width();
+        uint texH = gradedTex.get_height();
+        if (texW > 0u && texH > 0u) {
+            uint stepX = max(1u, texW / 128u);
+            uint stepY = max(1u, texH / 128u);
+            uint cols = (texW + stepX - 1u) / stepX;
+            uint rows = (texH + stepY - 1u) / stepY;
+            uint totalSamples = cols * rows;
+            float invKb = 0.5f / max(1.0f - u.lumaWeights.z, 1e-4f);
+            float invKr = 0.5f / max(1.0f - u.lumaWeights.x, 1e-4f);
+
+            for (uint idx = tid; idx < totalSamples; idx += 256u) {
+                uint sx = min(texW - 1u, (idx % cols) * stepX);
+                uint sy = min(texH - 1u, (idx / cols) * stepY);
+                float3 rgb = clamp(gradedTex.read(uint2(sx, sy)).rgb, 0.0f, 1.0f);
+                float luma = dot(rgb, u.lumaWeights.xyz);
+                float pb = (rgb.b - luma) * invKb;
+                float pr = (rgb.r - luma) * invKr;
+                int bx = clamp(int((pb + 0.5f) * 127.0f + 0.5f), 0, 127);
+                int by = clamp(int((pr + 0.5f) * 127.0f + 0.5f), 0, 127);
+                if (uint(bx) >= qX0 && uint(bx) < qX0 + 64u &&
+                    uint(by) >= qY0 && uint(by) < qY0 + 64u) {
+                    uint localIdx = (uint(by) - qY0) * 64u + (uint(bx) - qX0);
+                    atomic_fetch_add_explicit(&tile[localIdx], 1u, memory_order_relaxed);
+                }
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        for (uint i = tid; i < 4096u; i += 256u) {
+            uint lx = i & 63u;
+            uint ly = i >> 6u;
+            uint gx = qX0 + lx;
+            uint gy = qY0 + ly;
+            vectorBins[gy * 128u + gx] = atomic_load_explicit(&tile[i], memory_order_relaxed);
+        }
+    }
+
+    fragment half4 vectorscope_display_fragment(
+        WaveformVertexOut in [[stage_in]],
+        device const uint *vectorBins [[buffer(0)]],
+        constant WaveformDisplayUniforms& u [[buffer(1)]]
+    ) {
+        float2 uv = clamp(in.uv, 0.0f, 1.0f);
+        float vpW = max(u.viewportWidth, 1.0f);
+        float vpH = max(u.viewportHeight, 1.0f);
+        float minDim = min(vpW, vpH);
+        float radiusPx = minDim * 0.44f;
+
+        float2 px = float2(uv.x * vpW, uv.y * vpH);
+        float2 center = float2(vpW * 0.5f, vpH * 0.5f);
+        float2 dPx = px - center;
+        float distPx = length(dPx);
+        float normR = distPx / max(radiusPx, 1.0f);
+
+        float3 color = (normR <= 1.0f)
+            ? float3(0.045f, 0.045f, 0.052f)
+            : float3(0.055f, 0.055f, 0.062f);
+
+        // Outer boundary + concentric 25% / 50% / 75% saturation rings + crosshairs
+        float ringD100 = abs(distPx - radiusPx);
+        float ringD75 = abs(distPx - radiusPx * 0.75f);
+        float ringD50 = abs(distPx - radiusPx * 0.50f);
+        float ringD25 = abs(distPx - radiusPx * 0.25f);
+        if (ringD100 < 0.85f) {
+            color = max(color, float3(0.24f, 0.24f, 0.27f));
+        } else if (ringD75 < 0.70f || ringD50 < 0.70f || ringD25 < 0.70f) {
+            color = max(color, float3(0.14f, 0.14f, 0.16f));
+        }
+        if (normR <= 1.0f && (abs(dPx.x) < 0.65f || abs(dPx.y) < 0.65f)) {
+            color = max(color, float3(0.13f, 0.13f, 0.15f));
+        }
+
+        float2 pbpr = dPx / max(radiusPx * 2.0f, 1.0f); // [-0.5, +0.5] inside circle
+        if (abs(pbpr.x) <= 0.5f && abs(pbpr.y) <= 0.5f) {
+            int cx = clamp(int((pbpr.x + 0.5f) * 127.0f + 0.5f), 0, 127);
+            int cy = clamp(int((pbpr.y + 0.5f) * 127.0f + 0.5f), 0, 127);
+            uint maxCount = 0u;
+            for (int dy = -1; dy <= 1; ++dy) {
+                for (int dx = -1; dx <= 1; ++dx) {
+                    int sx = clamp(cx + dx, 0, 127);
+                    int sy = clamp(cy + dy, 0, 127);
+                    uint count = vectorBins[uint(sy) * 128u + uint(sx)];
+                    maxCount = max(maxCount, count);
+                }
+            }
+            if (maxCount > 0u) {
+                float intensity = waveformTraceIntensity(maxCount, max(u.samplesPerColumn, 1.0f), u.traceGain * 1.35f);
+                // Rec.709 inverse chroma display color centered around Y=0.65
+                float3 chromaTint = clamp(float3(
+                    0.65f + 1.5748f * pbpr.y,
+                    0.65f - 0.1873f * pbpr.x - 0.4681f * pbpr.y,
+                    0.65f + 1.8556f * pbpr.x
+                ), 0.15f, 1.0f);
+                color = mix(color, chromaTint, intensity);
             }
         }
 

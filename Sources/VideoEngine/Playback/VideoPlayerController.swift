@@ -88,6 +88,7 @@ public final class VideoPlayerController: ObservableObject {
     private var compositionBuildTask: Task<Void, Never>?
 
     private var compositionSegments: [CompositionSegment] = []
+    private var loadedExtraAudioTracks: [TimelineAudioTrackInput] = []
     private var segmentOrientations: [UUID: VideoDisplayOrientation] = [:]
     private var lastPresentedSegmentID: UUID?
 
@@ -271,9 +272,13 @@ public final class VideoPlayerController: ObservableObject {
         loadTrackOrientationAndRate(from: asset, generation: gen)
     }
 
-    /// Builds a zero-copy `AVMutableComposition` spanning multiple trimmed timeline segments (`V1` + `A1`)
+    /// Builds a zero-copy `AVMutableComposition` spanning multiple trimmed timeline segments (`V1` + `A1` + `A2+`)
     /// and routes decoded 10-bit `CVPixelBuffer`s directly through `AVPlayerItemVideoOutput` -> `VideoMetalRenderer`.
-    public func loadComposition(segments: [CompositionSegment], preserveTimeSeconds: Double? = nil) {
+    public func loadComposition(
+        segments: [CompositionSegment],
+        extraAudioTracks: [TimelineAudioTrackInput] = [],
+        preserveTimeSeconds: Double? = nil
+    ) {
         guard !segments.isEmpty else {
             unload()
             return
@@ -284,10 +289,18 @@ public final class VideoPlayerController: ObservableObject {
         tearDownCurrentItem(replaceWithNil: false)
 
         compositionSegments = segments
+        loadedExtraAudioTracks = extraAudioTracks
         segmentOrientations = [:]
         lastPresentedSegmentID = nil
 
-        let totalDuration = segments.reduce(0.0) { $0 + $1.durationSeconds }
+        let totalVideoDuration = segments.reduce(0.0) { $0 + $1.durationSeconds }
+        let maxExtraAudioEnd = extraAudioTracks
+            .filter { !$0.isMuted }
+            .flatMap { $0.clips }
+            .filter { !$0.isMuted }
+            .map { $0.startTimeSeconds + $0.durationSeconds }
+            .max() ?? 0
+        let totalDuration = max(totalVideoDuration, maxExtraAudioEnd)
         let initialFPS = segments.first?.metadata?.nominalFrameRate ?? Self.defaultFrameRate
         let safeFPS = (initialFPS.isFinite && initialFPS > 0) ? initialFPS : Self.defaultFrameRate
         let clampedPreserve = preserveTimeSeconds.map { min(max(0, $0), max(0, totalDuration)) } ?? 0
@@ -307,10 +320,15 @@ public final class VideoPlayerController: ObservableObject {
         compositionBuildTask = Task { [weak self] in
             let buildResult: (
                 composition: AVMutableComposition,
+                audioMix: AVAudioMix?,
                 orientations: [UUID: VideoDisplayOrientation],
                 fps: Double,
                 actualDuration: Double
-            )? = await Self.buildComposition(from: segments, fallbackFPS: safeFPS)
+            )? = await Self.buildComposition(
+                from: segments,
+                extraAudioTracks: extraAudioTracks,
+                fallbackFPS: safeFPS
+            )
 
             guard !Task.isCancelled, let buildResult else { return }
 
@@ -323,6 +341,7 @@ public final class VideoPlayerController: ObservableObject {
                 self.transport.updateDuration(buildResult.actualDuration)
 
                 let item = AVPlayerItem(asset: buildResult.composition)
+                item.audioMix = buildResult.audioMix
                 let outputAttributes: [String: Any] = [
                     kCVPixelBufferPixelFormatTypeKey as String: preferredFormats,
                     kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -372,9 +391,11 @@ public final class VideoPlayerController: ObservableObject {
 
     private nonisolated static func buildComposition(
         from segments: [CompositionSegment],
+        extraAudioTracks: [TimelineAudioTrackInput],
         fallbackFPS: Double
     ) async -> (
         composition: AVMutableComposition,
+        audioMix: AVAudioMix?,
         orientations: [UUID: VideoDisplayOrientation],
         fps: Double,
         actualDuration: Double
@@ -387,8 +408,8 @@ public final class VideoPlayerController: ObservableObject {
             return nil
         }
 
-        let needsAudio = segments.contains { $0.hasAudio && !$0.isAudioMuted }
-        let a1Track = needsAudio
+        let needsA1 = segments.contains { $0.hasAudio && !$0.isAudioMuted }
+        let a1Track = needsA1
             ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             : nil
 
@@ -439,8 +460,14 @@ public final class VideoPlayerController: ObservableObject {
             cursor = CMTimeAdd(cursor, rangeDuration)
         }
 
-        let totalSeconds = cursor.seconds.isFinite ? max(0, cursor.seconds) : 0
-        return (composition, orientations, firstFPS, totalSeconds)
+        let builtAudio = await TimelineAudioCompositionBuilder.appendExtraAudioTracks(
+            a1Track: a1Track,
+            extraTracks: extraAudioTracks,
+            into: composition
+        )
+        let videoSeconds = cursor.seconds.isFinite ? max(0, cursor.seconds) : 0
+        let totalSeconds = max(videoSeconds, builtAudio.maxAudioEndSeconds)
+        return (composition, builtAudio.audioMix, orientations, firstFPS, totalSeconds)
     }
 
     private func syncSegmentForTime(_ seconds: Double) {
@@ -462,6 +489,7 @@ public final class VideoPlayerController: ObservableObject {
         loadGeneration &+= 1
         tearDownCurrentItem(replaceWithNil: true)
         compositionSegments = []
+        loadedExtraAudioTracks = []
         segmentOrientations = [:]
         lastPresentedSegmentID = nil
 

@@ -7,7 +7,8 @@ public enum ClippingOverlayRenderer {
     public static func apply(
         to image: CIImage,
         showHighlights: Bool,
-        showShadows: Bool
+        showShadows: Bool,
+        displayColorSpace: CGColorSpace = RenderContext.shared.displayColorSpace
     ) -> CIImage {
         guard showHighlights || showShadows,
               !image.extent.isEmpty,
@@ -16,12 +17,13 @@ public enum ClippingOverlayRenderer {
         }
 
         let extent = image.extent
-        let srgb = image.applyingFilter("CILinearToSRGBToneCurve")
+        let displayEncoded = image.matchedFromWorkingSpace(to: displayColorSpace)
+            ?? image.applyingFilter("CILinearToSRGBToneCurve")
         var current = image
 
         if showShadows {
             if let shadowOverlay = makeThresholdOverlay(
-                from: srgb,
+                from: displayEncoded,
                 componentFilter: "CIMinimumComponent",
                 slope: -1000.0,
                 bias: 4.0,
@@ -34,7 +36,7 @@ public enum ClippingOverlayRenderer {
 
         if showHighlights {
             if let highlightOverlay = makeThresholdOverlay(
-                from: srgb,
+                from: displayEncoded,
                 componentFilter: "CIMaximumComponent",
                 slope: 1000.0,
                 bias: -992.0,
@@ -56,8 +58,13 @@ public enum ClippingOverlayRenderer {
     ) -> CGImage? {
         guard showHighlights || showShadows else { return cgImage }
         let input = CIImage(cgImage: cgImage)
-        let output = apply(to: input, showHighlights: showHighlights, showShadows: showShadows)
-        let colorSpace = cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+        let output = apply(
+            to: input,
+            showHighlights: showHighlights,
+            showShadows: showShadows,
+            displayColorSpace: context.displayColorSpace
+        )
+        let colorSpace = cgImage.colorSpace ?? context.displayColorSpace
         return context.makeCGImage(output, from: output.extent, colorSpace: colorSpace)
     }
 

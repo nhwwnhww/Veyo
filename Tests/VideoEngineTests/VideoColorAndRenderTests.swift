@@ -62,7 +62,7 @@ final class VideoColorAndRenderTests: XCTestCase {
     }
 
     func testUniformStructsAre16ByteAligned() {
-        XCTAssertEqual(MemoryLayout<GradingUniforms>.stride, 272)
+        XCTAssertEqual(MemoryLayout<GradingUniforms>.stride, 416)
         XCTAssertEqual(MemoryLayout<GradingUniforms>.stride % 16, 0)
         XCTAssertEqual(MemoryLayout<ViewportDisplayUniforms>.stride % 16, 0)
         XCTAssertEqual(MemoryLayout<WaveformAccumulateUniforms>.stride, 32)

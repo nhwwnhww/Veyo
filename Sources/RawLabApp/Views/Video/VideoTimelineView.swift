@@ -1,6 +1,7 @@
 import AppKit
 import DevelopPanels
 import EditEngine
+import os
 import SwiftUI
 import UniformTypeIdentifiers
 import VideoEngine
@@ -31,10 +32,12 @@ struct VideoTimelineView: View {
 private struct VideoTimelineContent: View {
     private enum Layout {
         static let transportHeight: CGFloat = 32
-        static let trackHeaderWidth: CGFloat = 56
+        static let trackHeaderWidth: CGFloat = 76
         static let rulerHeight: CGFloat = 22
         static let minV1Height: CGFloat = 48
-        static let minA1Height: CGFloat = 32
+        static let minA1Height: CGFloat = 34
+        static let extraAudioHeight: CGFloat = 38
+        static let footerRowHeight: CGFloat = 24
         static let trackSpacing: CGFloat = 4
         static let buttonCornerRadius: CGFloat = 4
         static let trimHandleWidth: CGFloat = 8
@@ -249,6 +252,20 @@ private struct VideoTimelineContent: View {
             .buttonStyle(.plain)
             .help("Loop Range")
 
+            Button {
+                workspace.splitTimelineClipAtPlayhead()
+            } label: {
+                Image(systemName: "scissors")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(workspace.canSplitAtPlayhead ? DevelopTheme.labelPrimary : DevelopTheme.labelMuted)
+                    .frame(width: 20, height: 20)
+                    .background(DevelopTheme.sectionHeaderBackground)
+                    .cornerRadius(Layout.buttonCornerRadius)
+            }
+            .buttonStyle(.plain)
+            .disabled(!workspace.canSplitAtPlayhead)
+            .help("Split Clip at Playhead (⌘B)")
+
             Divider().frame(height: 14).background(DevelopTheme.border).padding(.horizontal, 2)
 
             Image(systemName: "magnifyingglass")
@@ -285,42 +302,83 @@ private struct VideoTimelineContent: View {
             .controlSize(.mini)
             .opacity(player.isMuted ? 0.45 : 1.0)
 
+            let extraAudioIDs = Set(workspace.timeline.allExtraAudioClips.map(\.id))
+            let hasDeletableSelection = !workspace.selectedTimelineClipIDs.isEmpty ||
+                !workspace.selectedAudioClipIDs.intersection(extraAudioIDs).isEmpty
+
             Button {
-                workspace.removeTimelineClips(workspace.selectedTimelineClipIDs)
+                workspace.toggleMuteSelectedAudioClips()
             } label: {
-                Image(systemName: "trash")
-                    .font(.system(size: 10))
-                    .foregroundStyle(workspace.selectedTimelineClipIDs.isEmpty ? DevelopTheme.labelMuted : DevelopTheme.labelSecondary)
+                Image(systemName: "speaker.slash")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(workspace.canMuteSelectedAudio ? DevelopTheme.labelPrimary : DevelopTheme.labelMuted)
                     .frame(width: 20, height: 20)
                     .background(DevelopTheme.sectionHeaderBackground)
                     .cornerRadius(Layout.buttonCornerRadius)
             }
             .buttonStyle(.plain)
-            .disabled(workspace.selectedTimelineClipIDs.isEmpty)
+            .disabled(!workspace.canMuteSelectedAudio)
+            .help("Mute / Unmute Selected Audio (⌘M)")
+
+            Button {
+                workspace.removeSelectedTimelineClips()
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 10))
+                    .foregroundStyle(hasDeletableSelection ? DevelopTheme.labelSecondary : DevelopTheme.labelMuted)
+                    .frame(width: 20, height: 20)
+                    .background(DevelopTheme.sectionHeaderBackground)
+                    .cornerRadius(Layout.buttonCornerRadius)
+            }
+            .buttonStyle(.plain)
+            .disabled(!hasDeletableSelection)
             .help("Remove Selected Clip(s) from Timeline")
         }
     }
 
-    // MARK: - Dual-Track Body (V1 + A1)
+    // MARK: - Multi-Track Body (V1 + A1 + A2+)
 
     private var dualTrackBody: some View {
         GeometryReader { bodyGeo in
+            let extraTracks = workspace.timeline.extraAudioTracks
             let availableTracksHeight = max(
                 Layout.minV1Height + Layout.minA1Height,
-                bodyGeo.size.height - Layout.rulerHeight - Layout.trackSpacing * 2 - 12
+                bodyGeo.size.height - Layout.rulerHeight - Layout.footerRowHeight - Layout.trackSpacing * 3 - 6
             )
-            let v1H = max(Layout.minV1Height, floor(availableTracksHeight * 0.60))
-            let a1H = max(Layout.minA1Height, floor(availableTracksHeight * 0.40))
+            let v1H: CGFloat = extraTracks.isEmpty
+                ? max(Layout.minV1Height, floor(availableTracksHeight * 0.58))
+                : 56
+            let a1H: CGFloat = extraTracks.isEmpty
+                ? max(Layout.minA1Height, floor(availableTracksHeight * 0.42))
+                : 38
+            let extraH = Layout.extraAudioHeight
 
-            HStack(spacing: 0) {
-                trackHeadersColumn(v1Height: v1H, a1Height: a1H)
-                Divider().background(DevelopTheme.divider)
-                scrollableTracksArea(v1Height: v1H, a1Height: a1H)
+            ScrollView(.vertical, showsIndicators: true) {
+                HStack(alignment: .top, spacing: 0) {
+                    trackHeadersColumn(
+                        v1Height: v1H,
+                        a1Height: a1H,
+                        extraHeight: extraH,
+                        extraTracks: extraTracks
+                    )
+                    Divider().background(DevelopTheme.divider)
+                    scrollableTracksArea(
+                        v1Height: v1H,
+                        a1Height: a1H,
+                        extraHeight: extraH,
+                        extraTracks: extraTracks
+                    )
+                }
             }
         }
     }
 
-    private func trackHeadersColumn(v1Height: CGFloat, a1Height: CGFloat) -> some View {
+    private func trackHeadersColumn(
+        v1Height: CGFloat,
+        a1Height: CGFloat,
+        extraHeight: CGFloat,
+        extraTracks: [TimelineTrack]
+    ) -> some View {
         VStack(spacing: Layout.trackSpacing) {
             Color(white: 0.12)
                 .frame(height: Layout.rulerHeight)
@@ -368,13 +426,94 @@ private struct VideoTimelineContent: View {
             .frame(height: a1Height)
             .background(Color(white: 0.14))
 
-            Spacer(minLength: 0)
+            ForEach(extraTracks) { track in
+                HStack(spacing: 3) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color(red: 0.32, green: 0.78, blue: 0.52))
+                        .frame(width: 3, height: 18)
+                    Text(track.name)
+                        .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                        .foregroundStyle(track.isMuted ? DevelopTheme.labelMuted : DevelopTheme.labelPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Button {
+                        workspace.importAudioViaPanel(intoTrackID: track.id)
+                    } label: {
+                        Image(systemName: "music.note")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .frame(width: 15, height: 16)
+                            .background(Color(white: 0.22))
+                            .cornerRadius(3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Import Audio / BGM to \(track.name)")
+
+                    Button {
+                        workspace.toggleAudioTrackMute(trackID: track.id)
+                    } label: {
+                        Text("M")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundStyle(track.isMuted ? .black : DevelopTheme.labelSecondary)
+                            .frame(width: 16, height: 16)
+                            .background(track.isMuted ? Color.orange : Color(white: 0.22))
+                            .cornerRadius(3)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Mute \(track.name) Audio Track")
+                }
+                .padding(.horizontal, 6)
+                .frame(height: extraHeight)
+                .background(Color(white: 0.135))
+            }
+
+            HStack(spacing: 4) {
+                Button {
+                    workspace.addExtraAudioTrack()
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(DevelopTheme.labelPrimary)
+                        .frame(width: 20, height: 18)
+                        .background(Color(white: 0.20))
+                        .cornerRadius(3)
+                }
+                .buttonStyle(.plain)
+                .help("Add Audio Track (A2+)")
+
+                Button {
+                    workspace.importAudioViaPanel()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "waveform")
+                            .font(.system(size: 8.5, weight: .semibold))
+                        Text("BGM")
+                            .font(.system(size: 9, weight: .semibold))
+                    }
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 18)
+                    .background(Color(white: 0.18))
+                    .cornerRadius(3)
+                }
+                .buttonStyle(.plain)
+                .help("Import BGM (.mp3 / .wav / .m4a / .aac)")
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 6)
+            .frame(height: Layout.footerRowHeight)
+            .background(Color(white: 0.115))
         }
         .frame(width: Layout.trackHeaderWidth)
         .background(Color(white: 0.11))
     }
 
-    private func scrollableTracksArea(v1Height: CGFloat, a1Height: CGFloat) -> some View {
+    private func scrollableTracksArea(
+        v1Height: CGFloat,
+        a1Height: CGFloat,
+        extraHeight: CGFloat,
+        extraTracks: [TimelineTrack]
+    ) -> some View {
         GeometryReader { viewportGeo in
             let clips = workspace.timeline.v1Clips
             let contentWidth = max(
@@ -382,14 +521,45 @@ private struct VideoTimelineContent: View {
                 CGFloat(effectiveDuration) * pixelsPerSecond + 160
             )
             let playheadX = CGFloat(displaySeconds) * pixelsPerSecond
+            let extraTracksTotalHeight = CGFloat(extraTracks.count) * (extraHeight + Layout.trackSpacing)
+            let playheadHeight = Layout.rulerHeight + v1Height + a1Height + Layout.trackSpacing * 2 + extraTracksTotalHeight
 
             ScrollView(.horizontal, showsIndicators: true) {
                 ZStack(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: Layout.trackSpacing) {
                         rulerStrip(contentWidth: contentWidth)
-                        v1TrackStrip(clips: clips, contentWidth: contentWidth, trackHeight: v1Height)
-                        a1TrackStrip(clips: clips, contentWidth: contentWidth, trackHeight: a1Height)
-                        Spacer(minLength: 0)
+                        v1TrackStrip(
+                            clips: clips,
+                            contentWidth: contentWidth,
+                            trackHeight: v1Height,
+                            v1Height: v1Height,
+                            a1Height: a1Height,
+                            extraHeight: extraHeight,
+                            extraTracks: extraTracks
+                        )
+                        a1TrackStrip(
+                            clips: clips,
+                            contentWidth: contentWidth,
+                            trackHeight: a1Height,
+                            v1Height: v1Height,
+                            a1Height: a1Height,
+                            extraHeight: extraHeight,
+                            extraTracks: extraTracks
+                        )
+                        ForEach(extraTracks) { track in
+                            extraAudioTrackStrip(
+                                track: track,
+                                clips: clips,
+                                contentWidth: contentWidth,
+                                trackHeight: extraHeight,
+                                v1Height: v1Height,
+                                a1Height: a1Height,
+                                extraHeight: extraHeight,
+                                extraTracks: extraTracks
+                            )
+                        }
+                        Color(white: 0.095)
+                            .frame(width: contentWidth, height: Layout.footerRowHeight)
                     }
                     .frame(width: contentWidth, alignment: .topLeading)
 
@@ -405,7 +575,7 @@ private struct VideoTimelineContent: View {
                             .allowsHitTesting(false)
                     }
 
-                    // Unified vertical playhead across Ruler + V1 + A1
+                    // Unified vertical playhead across Ruler + V1 + A1 + A2+
                     VStack(spacing: 0) {
                         TrianglePlayheadCap()
                             .fill(Color.orange)
@@ -414,7 +584,7 @@ private struct VideoTimelineContent: View {
                             .fill(Color.orange)
                             .frame(width: 1.5)
                     }
-                    .frame(height: Layout.rulerHeight + v1Height + a1Height + Layout.trackSpacing * 2)
+                    .frame(height: playheadHeight)
                     .offset(x: playheadX - 5.5)
                     .allowsHitTesting(false)
                 }
@@ -422,10 +592,11 @@ private struct VideoTimelineContent: View {
                 .frame(width: contentWidth)
             }
             .background(Color(white: 0.095))
-            .onDrop(of: [.plainText], isTargeted: $isDropTargeted) { providers, location in
+            .onDrop(of: [.plainText, .fileURL], isTargeted: $isDropTargeted) { providers, location in
                 handleDrop(providers: providers, dropX: location.x, clips: clips)
             }
         }
+        .frame(height: Layout.rulerHeight + v1Height + a1Height + Layout.footerRowHeight + Layout.trackSpacing * 3 + CGFloat(extraTracks.count) * (extraHeight + Layout.trackSpacing))
     }
 
     private var marqueeRect: CGRect? {
@@ -481,11 +652,27 @@ private struct VideoTimelineContent: View {
         )
     }
 
-    private func v1TrackStrip(clips: [TimelineClip], contentWidth: CGFloat, trackHeight: CGFloat) -> some View {
+    private func v1TrackStrip(
+        clips: [TimelineClip],
+        contentWidth: CGFloat,
+        trackHeight: CGFloat,
+        v1Height: CGFloat,
+        a1Height: CGFloat,
+        extraHeight: CGFloat,
+        extraTracks: [TimelineTrack]
+    ) -> some View {
         ZStack(alignment: .leading) {
             Color(white: 0.115)
                 .contentShape(Rectangle())
-                .gesture(marqueeDragGesture(clips: clips))
+                .gesture(
+                    marqueeDragGesture(
+                        clips: clips,
+                        v1Height: v1Height,
+                        a1Height: a1Height,
+                        extraHeight: extraHeight,
+                        extraTracks: extraTracks
+                    )
+                )
 
             if clips.isEmpty {
                 HStack(spacing: 6) {
@@ -537,6 +724,9 @@ private struct VideoTimelineContent: View {
                         workspace.moveTimelineClip(id: clip.id, toIndex: adjustedIdx)
                     }
                 )
+                .contextMenu {
+                    clipContextMenu(for: clip)
+                }
                 .offset(x: x)
             }
 
@@ -556,36 +746,66 @@ private struct VideoTimelineContent: View {
         )
     }
 
-    private func a1TrackStrip(clips: [TimelineClip], contentWidth: CGFloat, trackHeight: CGFloat) -> some View {
-        let isMuted = workspace.timeline.isAudioTrackMuted
+    private func a1TrackStrip(
+        clips: [TimelineClip],
+        contentWidth: CGFloat,
+        trackHeight: CGFloat,
+        v1Height: CGFloat,
+        a1Height: CGFloat,
+        extraHeight: CGFloat,
+        extraTracks: [TimelineTrack]
+    ) -> some View {
+        let isTrackMuted = workspace.timeline.isAudioTrackMuted
 
         return ZStack(alignment: .leading) {
             Color(white: 0.105)
                 .contentShape(Rectangle())
-                .gesture(marqueeDragGesture(clips: clips))
+                .gesture(
+                    marqueeDragGesture(
+                        clips: clips,
+                        v1Height: v1Height,
+                        a1Height: a1Height,
+                        extraHeight: extraHeight,
+                        extraTracks: extraTracks
+                    )
+                )
 
             ForEach(clips) { clip in
                 if clip.hasAudio {
                     let x = CGFloat(clip.timelineStartSeconds) * pixelsPerSecond
                     let w = max(Layout.minClipWidth, CGFloat(clip.durationSeconds) * pixelsPerSecond)
-                    let isSelected = workspace.selectedTimelineClipIDs.contains(clip.id)
+                    let isAudioIndependent = workspace.selectedAudioClipIDs.contains(clip.id)
+                    let isVideoSelected = workspace.selectedTimelineClipIDs.contains(clip.id)
+                    let isClipMuted = isTrackMuted || clip.isAudioMuted
                     let sourceName = workspace.sourceVideo(for: clip)?.filename ?? "Audio"
 
                     TimelineAudioClipView(
                         title: sourceName,
                         width: w,
                         height: trackHeight - 4,
-                        isSelected: isSelected,
-                        isMuted: isMuted
+                        isSelected: isAudioIndependent || isVideoSelected,
+                        isAudioOnlySelected: isAudioIndependent && !isVideoSelected,
+                        isMuted: isClipMuted
                     )
                     .offset(x: x)
                     .onTapGesture {
                         let flags = NSEvent.modifierFlags
-                        workspace.selectTimelineClip(
-                            clip.id,
-                            commandDown: flags.contains(.command),
-                            shiftDown: flags.contains(.shift)
-                        )
+                        if flags.contains(.option) {
+                            workspace.selectA1AudioOnly(
+                                clip.id,
+                                shiftDown: flags.contains(.shift),
+                                commandDown: flags.contains(.command)
+                            )
+                        } else {
+                            workspace.selectTimelineClip(
+                                clip.id,
+                                commandDown: flags.contains(.command),
+                                shiftDown: flags.contains(.shift)
+                            )
+                        }
+                    }
+                    .contextMenu {
+                        audioContextMenu(forClipID: clip.id, isExtraAudio: false, isMuted: clip.isAudioMuted)
                     }
                 }
             }
@@ -593,21 +813,149 @@ private struct VideoTimelineContent: View {
         .frame(width: contentWidth, height: trackHeight, alignment: .leading)
     }
 
-    private func marqueeDragGesture(clips: [TimelineClip]) -> some Gesture {
+    private func extraAudioTrackStrip(
+        track: TimelineTrack,
+        clips: [TimelineClip],
+        contentWidth: CGFloat,
+        trackHeight: CGFloat,
+        v1Height: CGFloat,
+        a1Height: CGFloat,
+        extraHeight: CGFloat,
+        extraTracks: [TimelineTrack]
+    ) -> some View {
+        ZStack(alignment: .leading) {
+            Color(white: 0.095)
+                .contentShape(Rectangle())
+                .gesture(
+                    marqueeDragGesture(
+                        clips: clips,
+                        v1Height: v1Height,
+                        a1Height: a1Height,
+                        extraHeight: extraHeight,
+                        extraTracks: extraTracks
+                    )
+                )
+
+            if track.audioClips.isEmpty {
+                Text("Drop audio (.mp3 / .wav / .m4a / .aac) or BGM onto \(track.name)")
+                    .font(.system(size: 10))
+                    .foregroundStyle(DevelopTheme.labelMuted)
+                    .padding(.horizontal, 12)
+                    .allowsHitTesting(false)
+            }
+
+            ForEach(track.audioClips) { audioClip in
+                let x = CGFloat(audioClip.startTime) * pixelsPerSecond
+                let w = max(Layout.minClipWidth, CGFloat(audioClip.durationSeconds) * pixelsPerSecond)
+                let peaks = workspace.audioWaveformPeaks[audioClip.sourcePath] ?? []
+
+                TimelineIndependentAudioClipView(
+                    clip: audioClip,
+                    waveformPeaks: peaks,
+                    width: w,
+                    height: trackHeight - 4,
+                    pixelsPerSecond: pixelsPerSecond,
+                    isSelected: workspace.selectedAudioClipIDs.contains(audioClip.id),
+                    isTrackMuted: track.isMuted,
+                    onSelect: { cmd, shift in
+                        workspace.selectExtraAudioClip(
+                            audioClip.id,
+                            onTrack: track.id,
+                            shiftDown: shift,
+                            commandDown: cmd
+                        )
+                    },
+                    onMove: { newStart, commit in
+                        workspace.moveAudioClip(
+                            id: audioClip.id,
+                            toTrackID: nil,
+                            newStartTime: newStart,
+                            commitUndo: commit
+                        )
+                    },
+                    onTrim: { newTrimStart, newTrimEnd, newStartTime, commit in
+                        workspace.trimAudioClip(
+                            id: audioClip.id,
+                            trimStart: newTrimStart,
+                            trimEnd: newTrimEnd,
+                            newStartTime: newStartTime,
+                            commitComposition: commit
+                        )
+                    }
+                )
+                .contextMenu {
+                    audioContextMenu(forClipID: audioClip.id, isExtraAudio: true, isMuted: audioClip.isMuted)
+                }
+                .offset(x: x)
+            }
+        }
+        .frame(width: contentWidth, height: trackHeight, alignment: .leading)
+        .onDrop(of: [.fileURL, .plainText], isTargeted: nil) { providers, location in
+            handleExtraAudioTrackDrop(providers: providers, dropX: location.x, trackID: track.id)
+        }
+    }
+
+    private func marqueeDragGesture(
+        clips: [TimelineClip],
+        v1Height: CGFloat,
+        a1Height: CGFloat,
+        extraHeight: CGFloat,
+        extraTracks: [TimelineTrack]
+    ) -> some Gesture {
         DragGesture(minimumDistance: 4, coordinateSpace: .named(Layout.tracksCoordinateSpace))
             .onChanged { value in
                 marqueeOrigin = value.startLocation
                 marqueeCurrent = value.location
                 let minX = min(value.startLocation.x, value.location.x)
                 let maxX = max(value.startLocation.x, value.location.x)
-                let matched = clips.filter { clip in
-                    let cx0 = CGFloat(clip.timelineStartSeconds) * pixelsPerSecond
-                    let cx1 = cx0 + max(Layout.minClipWidth, CGFloat(clip.durationSeconds) * pixelsPerSecond)
-                    return cx1 >= minX && cx0 <= maxX
+                let minY = min(value.startLocation.y, value.location.y)
+                let maxY = max(value.startLocation.y, value.location.y)
+
+                let v1Y0 = Layout.rulerHeight + Layout.trackSpacing
+                let v1Y1 = v1Y0 + v1Height
+                let a1Y0 = v1Y1 + Layout.trackSpacing
+                let a1Y1 = a1Y0 + a1Height
+
+                var matchedVideoIDs: Set<UUID> = []
+                var matchedAudioIDs: Set<UUID> = []
+
+                if maxY >= v1Y0 && minY <= v1Y1 {
+                    for clip in clips {
+                        let cx0 = CGFloat(clip.timelineStartSeconds) * pixelsPerSecond
+                        let cx1 = cx0 + max(Layout.minClipWidth, CGFloat(clip.durationSeconds) * pixelsPerSecond)
+                        if cx1 >= minX && cx0 <= maxX {
+                            matchedVideoIDs.insert(clip.id)
+                        }
+                    }
                 }
-                if !matched.isEmpty {
-                    workspace.selectTimelineClipsInMarquee(Set(matched.map(\.id)))
+
+                if maxY >= a1Y0 && minY <= a1Y1 {
+                    for clip in clips where clip.hasAudio {
+                        let cx0 = CGFloat(clip.timelineStartSeconds) * pixelsPerSecond
+                        let cx1 = cx0 + max(Layout.minClipWidth, CGFloat(clip.durationSeconds) * pixelsPerSecond)
+                        if cx1 >= minX && cx0 <= maxX {
+                            matchedAudioIDs.insert(clip.id)
+                        }
+                    }
                 }
+
+                var cursorY = a1Y1 + Layout.trackSpacing
+                for track in extraTracks {
+                    let ty0 = cursorY
+                    let ty1 = ty0 + extraHeight
+                    if maxY >= ty0 && minY <= ty1 {
+                        for audioClip in track.audioClips {
+                            let cx0 = CGFloat(audioClip.startTime) * pixelsPerSecond
+                            let cx1 = cx0 + max(Layout.minClipWidth, CGFloat(audioClip.durationSeconds) * pixelsPerSecond)
+                            if cx1 >= minX && cx0 <= maxX {
+                                matchedAudioIDs.insert(audioClip.id)
+                            }
+                        }
+                    }
+                    cursorY = ty1 + Layout.trackSpacing
+                }
+
+                workspace.selectByMarquee(videoClipIDs: matchedVideoIDs, audioClipIDs: matchedAudioIDs)
             }
             .onEnded { _ in
                 marqueeOrigin = nil
@@ -637,6 +985,16 @@ private struct VideoTimelineContent: View {
     }
 
     private func handleDrop(providers: [NSItemProvider], dropX: CGFloat, clips: [TimelineClip]) -> Bool {
+        if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) {
+            let dropSec = max(0, Double(dropX / max(pixelsPerSecond, 1)))
+            loadDroppedFileURLs(from: providers) { urls in
+                let audioURLs = urls.filter { VideoSupportedFormats.isSupportedAudio($0) }
+                if !audioURLs.isEmpty {
+                    workspace.importAudioFiles(audioURLs, intoTrackID: nil, atSeconds: dropSec)
+                }
+            }
+            return true
+        }
         guard let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else {
             return false
         }
@@ -655,6 +1013,97 @@ private struct VideoTimelineContent: View {
         return true
     }
 
+    private func handleExtraAudioTrackDrop(
+        providers: [NSItemProvider],
+        dropX: CGFloat,
+        trackID: UUID
+    ) -> Bool {
+        let dropSec = max(0, Double(dropX / max(pixelsPerSecond, 1)))
+        if providers.contains(where: { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }) {
+            loadDroppedFileURLs(from: providers) { urls in
+                let mediaURLs = urls.filter {
+                    VideoSupportedFormats.isSupportedAudio($0) || VideoSupportedFormats.isSupportedVideo($0)
+                }
+                if !mediaURLs.isEmpty {
+                    workspace.importAudioFiles(mediaURLs, intoTrackID: trackID, atSeconds: dropSec)
+                }
+            }
+            return true
+        }
+        if let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
+            provider.loadObject(ofClass: NSString.self) { item, _ in
+                guard let idString = item as? String,
+                      let uuid = UUID(uuidString: idString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                    return
+                }
+                Task { @MainActor in
+                    if let video = workspace.videos.first(where: { $0.id == uuid }) {
+                        workspace.appendVideoAudioToExtraTrack(video, trackID: trackID, atSeconds: dropSec)
+                    }
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    private func loadDroppedFileURLs(
+        from providers: [NSItemProvider],
+        completion: @escaping @MainActor ([URL]) -> Void
+    ) {
+        let urlProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) }
+        guard !urlProviders.isEmpty else { return }
+        let collector = OSAllocatedUnfairLock<[URL]>(initialState: [])
+        let group = DispatchGroup()
+        for provider in urlProviders {
+            group.enter()
+            provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
+                defer { group.leave() }
+                let resolved: URL?
+                if let url = item as? URL {
+                    resolved = url
+                } else if let data = item as? Data {
+                    resolved = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let str = item as? String {
+                    resolved = URL(string: str)
+                } else {
+                    resolved = nil
+                }
+                if let resolved {
+                    collector.withLock { $0.append(resolved.standardizedFileURL) }
+                }
+            }
+        }
+        group.notify(queue: .main) {
+            let urls = collector.withLock { $0 }
+            Task { @MainActor in
+                completion(urls)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func audioContextMenu(forClipID clipID: UUID, isExtraAudio: Bool, isMuted: Bool) -> some View {
+        Button(isMuted ? "Unmute Audio Clip (⌘M)" : "Mute Audio Clip (⌘M)") {
+            workspace.toggleMuteSelectedAudioClips(explicitClipID: clipID)
+        }
+
+        if isExtraAudio {
+            Divider()
+            Button("Split at Playhead (⌘B)") {
+                workspace.splitTimelineClipAtPlayhead()
+            }
+            .disabled(!workspace.canSplitAtPlayhead)
+
+            Button("Remove from Timeline") {
+                let targets = workspace.selectedAudioClipIDs.contains(clipID)
+                    ? workspace.selectedAudioClipIDs
+                    : [clipID]
+                workspace.removeAudioClips(targets)
+            }
+        }
+    }
+
     private func transportIconButton(
         systemName: String,
         isActive: Bool,
@@ -671,6 +1120,31 @@ private struct VideoTimelineContent: View {
         }
         .buttonStyle(.plain)
         .help(helpText)
+    }
+
+    @ViewBuilder
+    private func clipContextMenu(for clip: TimelineClip) -> some View {
+        Button("Copy Grade") {
+            workspace.copySelectedClipGrade(from: clip.id)
+        }
+        Button("Paste Grade") {
+            workspace.pasteGradeToSelectedClips(targetClipID: clip.id)
+        }
+        .disabled(workspace.copiedGrade == nil)
+
+        Divider()
+
+        Button("Split at Playhead") {
+            workspace.splitTimelineClipAtPlayhead()
+        }
+        .disabled(!workspace.canSplitAtPlayhead)
+
+        Button("Remove from Timeline") {
+            let targets = workspace.selectedTimelineClipIDs.contains(clip.id)
+                ? workspace.selectedTimelineClipIDs
+                : [clip.id]
+            workspace.removeTimelineClips(targets)
+        }
     }
 
     private func formattedRate(_ rate: Float) -> String {
@@ -839,6 +1313,7 @@ private struct TimelineAudioClipView: View {
     let width: CGFloat
     let height: CGFloat
     let isSelected: Bool
+    let isAudioOnlySelected: Bool
     let isMuted: Bool
 
     var body: some View {
@@ -848,30 +1323,206 @@ private struct TimelineAudioClipView: View {
                 ForEach(0..<barCount, id: \.self) { idx in
                     let hFrac = 0.25 + 0.55 * abs(sin(Double(idx) * 0.72 + 0.4))
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(Color(red: 0.35, green: 0.88, blue: 0.80).opacity(isMuted ? 0.25 : 0.65))
+                        .fill(
+                            isMuted
+                                ? Color.gray.opacity(0.32)
+                                : Color(red: 0.35, green: 0.88, blue: 0.80).opacity(0.68)
+                        )
                         .frame(width: 2, height: height * CGFloat(hFrac))
                 }
             }
             .padding(.horizontal, 4)
 
-            Text(title)
-                .font(.system(size: 8.5, weight: .medium))
-                .foregroundStyle(Color.white.opacity(isMuted ? 0.4 : 0.85))
-                .lineLimit(1)
-                .padding(.horizontal, 6)
+            HStack(spacing: 4) {
+                if isMuted {
+                    Image(systemName: "speaker.slash.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Color.orange.opacity(0.9))
+                }
+                Text(title)
+                    .font(.system(size: 8.5, weight: .medium))
+                    .foregroundStyle(Color.white.opacity(isMuted ? 0.45 : 0.88))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 6)
         }
         .frame(width: max(1, width - 2), height: height, alignment: .leading)
         .background(
-            Color(red: 0.08, green: 0.34, blue: 0.32).opacity(isMuted ? 0.35 : 0.9)
+            (isMuted ? Color(white: 0.22).opacity(0.55) : Color(red: 0.08, green: 0.34, blue: 0.32).opacity(0.9))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 3)
                 .strokeBorder(
-                    isSelected ? Color.white : Color(red: 0.18, green: 0.72, blue: 0.65).opacity(0.55),
-                    lineWidth: isSelected ? 1.5 : 1
+                    isAudioOnlySelected
+                        ? Color.cyan
+                        : (isSelected ? Color.white : Color(red: 0.18, green: 0.72, blue: 0.65).opacity(0.55)),
+                    lineWidth: (isSelected || isAudioOnlySelected) ? 1.5 : 1
                 )
         )
         .cornerRadius(3)
+    }
+}
+
+// MARK: - A2+ Independent Audio / BGM Block
+
+private struct TimelineIndependentAudioClipView: View {
+    private enum Layout {
+        static let trimHandleWidth: CGFloat = 8
+        static let cornerRadius: CGFloat = 3
+    }
+
+    let clip: AudioClip
+    let waveformPeaks: [Float]
+    let width: CGFloat
+    let height: CGFloat
+    let pixelsPerSecond: CGFloat
+    let isSelected: Bool
+    let isTrackMuted: Bool
+    let onSelect: (Bool, Bool) -> Void
+    let onMove: (Double, Bool) -> Void
+    let onTrim: (Double, Double, Double?, Bool) -> Void
+
+    @State private var dragOriginStartTime: Double?
+    @State private var trimAnchorStartTime: Double?
+    @State private var trimAnchorTrimStart: Double?
+    @State private var trimAnchorTrimEnd: Double?
+
+    private var effectivelyMuted: Bool {
+        isTrackMuted || clip.isMuted
+    }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            HStack(spacing: 2) {
+                let barCount = max(4, min(64, Int((width - 12) / 4)))
+                ForEach(0..<barCount, id: \.self) { idx in
+                    let hFrac: CGFloat = {
+                        if !waveformPeaks.isEmpty {
+                            let peakIdx = min(waveformPeaks.count - 1, idx * waveformPeaks.count / max(1, barCount))
+                            return CGFloat(max(0.14, min(0.92, waveformPeaks[peakIdx])))
+                        }
+                        return CGFloat(0.22 + 0.58 * abs(sin(Double(idx) * 0.61 + 0.8)))
+                    }()
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(
+                            effectivelyMuted
+                                ? Color.gray.opacity(0.30)
+                                : Color(red: 0.45, green: 0.90, blue: 0.62).opacity(0.68)
+                        )
+                        .frame(width: 2, height: height * hFrac)
+                }
+            }
+            .padding(.horizontal, Layout.trimHandleWidth)
+
+            HStack(spacing: 4) {
+                if effectivelyMuted {
+                    Image(systemName: "speaker.slash.fill")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundStyle(Color.orange.opacity(0.9))
+                }
+                Text(clip.filename)
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(effectivelyMuted ? 0.48 : 0.92))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 2)
+                Text(VideoMetadataDisplay.shortDuration(clip.durationSeconds))
+                    .font(.system(size: 8.5, design: .monospaced))
+                    .foregroundStyle(Color.white.opacity(effectivelyMuted ? 0.35 : 0.7))
+            }
+            .padding(.horizontal, Layout.trimHandleWidth + 2)
+            .frame(width: max(1, width - 2), height: height)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                let flags = NSEvent.modifierFlags
+                onSelect(flags.contains(.command), flags.contains(.shift))
+            }
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        if dragOriginStartTime == nil {
+                            dragOriginStartTime = clip.startTime
+                        }
+                        let baseStart = dragOriginStartTime ?? clip.startTime
+                        let deltaSec = Double(value.translation.width / max(pixelsPerSecond, 1))
+                        onMove(max(0, baseStart + deltaSec), false)
+                    }
+                    .onEnded { value in
+                        let baseStart = dragOriginStartTime ?? clip.startTime
+                        dragOriginStartTime = nil
+                        let deltaSec = Double(value.translation.width / max(pixelsPerSecond, 1))
+                        onMove(max(0, baseStart + deltaSec), true)
+                    }
+            )
+
+            trimHandle(isLeft: true)
+                .offset(x: 0)
+            trimHandle(isLeft: false)
+                .offset(x: max(0, width - 2 - Layout.trimHandleWidth))
+        }
+        .frame(width: max(1, width - 2), height: height, alignment: .leading)
+        .background(
+            effectivelyMuted
+                ? Color(white: 0.22).opacity(0.55)
+                : Color(red: 0.11, green: 0.38, blue: 0.24).opacity(0.92)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Layout.cornerRadius)
+                .strokeBorder(
+                    isSelected ? Color.white : Color(red: 0.32, green: 0.78, blue: 0.52).opacity(0.65),
+                    lineWidth: isSelected ? 1.5 : 1
+                )
+        )
+        .cornerRadius(Layout.cornerRadius)
+    }
+
+    private func trimHandle(isLeft: Bool) -> some View {
+        Rectangle()
+            .fill(Color.white.opacity(0.001))
+            .overlay(
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(Color.white.opacity(0.55))
+                    .frame(width: 2, height: height * 0.45)
+            )
+            .frame(width: Layout.trimHandleWidth, height: height)
+            .contentShape(Rectangle())
+            .highPriorityGesture(
+                DragGesture(minimumDistance: 1)
+                    .onChanged { value in
+                        if trimAnchorTrimStart == nil {
+                            trimAnchorStartTime = clip.startTime
+                            trimAnchorTrimStart = clip.trimStart
+                            trimAnchorTrimEnd = clip.trimEnd
+                        }
+                        applyTrim(translationX: value.translation.width, isLeft: isLeft, commit: false)
+                    }
+                    .onEnded { value in
+                        applyTrim(translationX: value.translation.width, isLeft: isLeft, commit: true)
+                        trimAnchorStartTime = nil
+                        trimAnchorTrimStart = nil
+                        trimAnchorTrimEnd = nil
+                    }
+            )
+    }
+
+    private func applyTrim(translationX: CGFloat, isLeft: Bool, commit: Bool) {
+        let baseTimelineStart = trimAnchorStartTime ?? clip.startTime
+        let baseTrimStart = trimAnchorTrimStart ?? clip.trimStart
+        let baseTrimEnd = trimAnchorTrimEnd ?? clip.trimEnd
+        let rawDelta = Double(translationX / max(pixelsPerSecond, 1))
+        if isLeft {
+            let maxDelta = baseTrimEnd - AudioClip.minimumDurationSeconds - baseTrimStart
+            let minDelta = max(-baseTrimStart, -baseTimelineStart)
+            let clampedDelta = min(max(rawDelta, minDelta), maxDelta)
+            onTrim(
+                baseTrimStart + clampedDelta,
+                baseTrimEnd,
+                baseTimelineStart + clampedDelta,
+                commit
+            )
+        } else {
+            onTrim(baseTrimStart, baseTrimEnd + rawDelta, nil, commit)
+        }
     }
 }
 

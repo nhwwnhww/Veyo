@@ -16,10 +16,13 @@ struct LibraryView: View {
                 filteredCount: appState.filteredPhotos.count,
                 selectedCount: appState.selectedPhotoIDs.count,
                 rejectedCount: appState.rejectedPhotos.count,
+                missingCount: appState.missingPhotoCount,
+                isRelinking: appState.isRelinkingMissingMedia,
                 itemNounPlural: "Photos",
                 sizeIconSystemName: "photo",
                 onDeleteSelected: { appState.requestDeleteSelectedPhotos() },
-                onDeleteRejected: { appState.requestDeleteRejectedPhotos() }
+                onDeleteRejected: { appState.requestDeleteRejectedPhotos() },
+                onRelinkMissing: { appState.presentBatchRelinkPanel(forMode: .photo) }
             )
             Divider().background(Color(white: 0.1))
 
@@ -161,14 +164,19 @@ struct LibraryThumbnailCell: View {
                         Spacer()
 
                         if photo.isMissing {
-                            Label("Missing", systemImage: "exclamationmark.triangle.fill")
-                                .font(.system(size: 8, weight: .semibold))
-                                .foregroundColor(.black)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(Color.orange)
-                                .cornerRadius(4)
-                                .help("Original file missing at \(photo.url.path)")
+                            Button {
+                                onLocateOriginal(photo)
+                            } label: {
+                                Label("Missing", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange)
+                                    .cornerRadius(4)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Click to relink missing file (\(photo.url.path))")
                         }
                         if photo.isEdited {
                             Image(systemName: "slider.horizontal.3")

@@ -3,7 +3,7 @@ import EditEngine
 import Foundation
 import XCTest
 
-/// Backward-compatible legacy `RawLab Data` catalog loading, `Moving Data` defaults,
+/// Backward-compatible legacy `Moving Data` / `RawLab Data` catalog loading, `Veyo Data` defaults,
 /// UserDefaults key fallback invariants, and video catalog persistence tests.
 final class VideoCatalogAndBrandTests: XCTestCase {
     private func makeTempDir(_ name: String) throws -> URL {
@@ -17,37 +17,49 @@ final class VideoCatalogAndBrandTests: XCTestCase {
     }
 
     func testBrandIdentityConstantsAndLegacyRawLabDataDetection() throws {
-        XCTAssertEqual(BrandIdentity.displayName, "Moving")
+        XCTAssertEqual(BrandIdentity.displayName, "Veyo")
+        XCTAssertEqual(BrandIdentity.chineseDisplayName, "微影")
         XCTAssertEqual(BrandIdentity.legacyDisplayName, "RawLab")
-        XCTAssertEqual(BrandIdentity.defaultDataFolderName, "Moving Data")
-        XCTAssertEqual(BrandIdentity.legacyDataFolderNames, ["RawLab Data"])
+        XCTAssertEqual(BrandIdentity.defaultDataFolderName, "Veyo Data")
+        XCTAssertEqual(BrandIdentity.legacyDataFolderNames, ["Moving Data", "RawLab Data"])
+        XCTAssertEqual(BrandIdentity.presetStorageFolderName, "Moving")
+        XCTAssertTrue(VideoLookPresetStore.defaultDirectoryURL().path.hasSuffix("/Moving/VideoPresets"))
 
         let parent = try makeTempDir("brand-compat")
-        // Fresh parent defaults to "Moving Data"
+        // Fresh parent defaults to "Veyo Data"
         XCTAssertEqual(
             BrandIdentity.preferredDataFolder(in: parent).lastPathComponent,
-            "Moving Data"
+            "Veyo Data"
         )
         XCTAssertFalse(
-            BrandIdentity.isRecognizedDataFolder(parent.appendingPathComponent("Moving Data", isDirectory: true))
+            BrandIdentity.isRecognizedDataFolder(parent.appendingPathComponent("Veyo Data", isDirectory: true))
         )
 
         // Existing legacy "RawLab Data/catalog.json" is discovered seamlessly
-        let legacyDir = parent.appendingPathComponent("RawLab Data", isDirectory: true)
-        try CatalogStore.save(CatalogDocument(), to: legacyDir)
-        XCTAssertTrue(BrandIdentity.isRecognizedDataFolder(legacyDir))
+        let legacyRawLabDir = parent.appendingPathComponent("RawLab Data", isDirectory: true)
+        try CatalogStore.save(CatalogDocument(), to: legacyRawLabDir)
+        XCTAssertTrue(BrandIdentity.isRecognizedDataFolder(legacyRawLabDir))
         XCTAssertEqual(
             BrandIdentity.preferredDataFolder(in: parent).lastPathComponent,
             "RawLab Data"
         )
 
-        // If "Moving Data/catalog.json" also exists, it takes precedence
-        let movingDir = parent.appendingPathComponent("Moving Data", isDirectory: true)
-        try CatalogStore.save(CatalogDocument(), to: movingDir)
-        XCTAssertTrue(BrandIdentity.isRecognizedDataFolder(movingDir))
+        // Existing legacy "Moving Data/catalog.json" takes precedence over "RawLab Data"
+        let legacyMovingDir = parent.appendingPathComponent("Moving Data", isDirectory: true)
+        try CatalogStore.save(CatalogDocument(), to: legacyMovingDir)
+        XCTAssertTrue(BrandIdentity.isRecognizedDataFolder(legacyMovingDir))
         XCTAssertEqual(
             BrandIdentity.preferredDataFolder(in: parent).lastPathComponent,
             "Moving Data"
+        )
+
+        // If "Veyo Data/catalog.json" also exists, it takes top precedence
+        let veyoDir = parent.appendingPathComponent("Veyo Data", isDirectory: true)
+        try CatalogStore.save(CatalogDocument(), to: veyoDir)
+        XCTAssertTrue(BrandIdentity.isRecognizedDataFolder(veyoDir))
+        XCTAssertEqual(
+            BrandIdentity.preferredDataFolder(in: parent).lastPathComponent,
+            "Veyo Data"
         )
     }
 

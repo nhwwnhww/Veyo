@@ -10,6 +10,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
     let id: UUID
     @Published var url: URL
     var bookmarkData: Data?
+    var fileSizeBytes: Int64?
     let importedAt: Date
     private var securityScopedURL: URL?
     private var lutSecurityScopedURL: URL?
@@ -32,11 +33,13 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         id: UUID = UUID(),
         url: URL,
         bookmarkData: Data? = nil,
+        fileSizeBytes: Int64? = nil,
         importedAt: Date = Date()
     ) {
         self.id = id
         self.url = url.standardizedFileURL
         self.bookmarkData = bookmarkData
+        self.fileSizeBytes = fileSizeBytes
         self.importedAt = importedAt
         self.grade = .default
         self.range = .full
@@ -53,6 +56,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         self.id = record.id
         self.url = resolvedURL.standardizedFileURL
         self.bookmarkData = record.bookmarkData
+        self.fileSizeBytes = record.metadata?.fileSizeBytes
         self.importedAt = record.importedAt
         self.securityScopedURL = securityScopedURL
         self.isMissing = isMissing
@@ -115,7 +119,8 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
     func updateOriginalLocation(
         url newURL: URL,
         bookmarkData newBookmark: Data?,
-        securityScopedURL newScoped: URL?
+        securityScopedURL newScoped: URL?,
+        fileSizeBytes newFileSizeBytes: Int64? = nil
     ) {
         if let oldScoped = securityScopedURL, oldScoped != newScoped {
             oldScoped.stopAccessingSecurityScopedResource()
@@ -123,7 +128,20 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         self.url = newURL.standardizedFileURL
         self.bookmarkData = newBookmark
         self.securityScopedURL = newScoped
+        if let newFileSizeBytes {
+            self.fileSizeBytes = newFileSizeBytes
+            if self.metadata != nil && self.metadata?.fileSizeBytes == nil {
+                self.metadata?.fileSizeBytes = newFileSizeBytes
+            }
+        }
         self.isMissing = false
+        self.loadError = nil
+    }
+
+    func markMissing() {
+        securityScopedURL?.stopAccessingSecurityScopedResource()
+        securityScopedURL = nil
+        self.isMissing = true
         self.loadError = nil
     }
 

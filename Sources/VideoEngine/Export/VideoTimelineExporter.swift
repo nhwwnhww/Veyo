@@ -164,6 +164,7 @@ public struct VideoExportSegment: Sendable {
 
 public struct VideoExportRequest: Sendable {
     public let segments: [VideoExportSegment]
+    public let extraAudioTracks: [TimelineAudioTrackInput]
     public let preset: VideoExportPreset
     public let resolution: VideoExportResolution
     public let frameRate: VideoExportFrameRate
@@ -175,6 +176,7 @@ public struct VideoExportRequest: Sendable {
 
     public init(
         segments: [VideoExportSegment],
+        extraAudioTracks: [TimelineAudioTrackInput] = [],
         preset: VideoExportPreset,
         resolution: VideoExportResolution = .matchSource,
         frameRate: VideoExportFrameRate = .matchSource,
@@ -185,6 +187,7 @@ public struct VideoExportRequest: Sendable {
         outputURL: URL
     ) {
         self.segments = segments
+        self.extraAudioTracks = extraAudioTracks
         self.preset = preset
         self.resolution = resolution
         self.frameRate = frameRate
@@ -263,7 +266,8 @@ public final class VideoTimelineExporter: @unchecked Sendable {
     private struct BuiltComposition {
         let composition: AVMutableComposition
         let videoTrack: AVAssetTrack
-        let audioTrack: AVAssetTrack?
+        let audioTracks: [AVAssetTrack]
+        let audioMix: AVAudioMix?
         let orientations: [UUID: VideoDisplayOrientation]
         let segmentSpans: [(segment: VideoExportSegment, start: Double, end: Double)]
         let width: Int
@@ -286,7 +290,7 @@ public final class VideoTimelineExporter: @unchecked Sendable {
             throw VideoExportError.emptyTimeline
         }
 
-        let built = try await buildComposition(from: request.segments)
+        let built = try await buildComposition(from: request.segments, extraAudioTracks: request.extraAudioTracks)
         let targetDims = request.resolution.resolvedDimensions(sourceWidth: built.width, sourceHeight: built.height)
         let targetFPS = request.frameRate.resolvedFPS(sourceFPS: built.nominalFPS)
         let minFrameIntervalSec: Double? = targetFPS < (built.nominalFPS - 0.5) ? (0.85 / targetFPS) : nil
@@ -322,8 +326,8 @@ public final class VideoTimelineExporter: @unchecked Sendable {
         }
         reader.add(videoOutput)
 
-        var audioOutput: AVAssetReaderTrackOutput?
-        if let audioTrack = built.audioTrack {
+        var audioOutput: AVAssetReaderOutput?
+        if !built.audioTracks.isEmpty {
             let audioReadSettings: [String: Any] = [
                 AVFormatIDKey: kAudioFormatLinearPCM,
                 AVSampleRateKey: Self.audioSampleRate,
@@ -333,7 +337,11 @@ public final class VideoTimelineExporter: @unchecked Sendable {
                 AVLinearPCMIsFloatKey: false,
                 AVLinearPCMIsNonInterleaved: false,
             ]
-            let aOut = AVAssetReaderTrackOutput(track: audioTrack, outputSettings: audioReadSettings)
+            let aOut = AVAssetReaderAudioMixOutput(
+                audioTracks: built.audioTracks,
+                audioSettings: audioReadSettings
+            )
+            aOut.audioMix = built.audioMix
             aOut.alwaysCopiesSampleData = false
             if reader.canAdd(aOut) {
                 reader.add(aOut)
@@ -491,7 +499,10 @@ public final class VideoTimelineExporter: @unchecked Sendable {
 
     // MARK: - Composition & Range Resolution
 
-    private func buildComposition(from segments: [VideoExportSegment]) async throws -> BuiltComposition {
+    private func buildComposition(
+        from segments: [VideoExportSegment],
+        extraAudioTracks: [TimelineAudioTrackInput]
+    ) async throws -> BuiltComposition {
         let composition = AVMutableComposition()
         guard let v1 = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             throw VideoExportError.compositionFailed("Unable to create video composition track.")
@@ -576,10 +587,18 @@ public final class VideoTimelineExporter: @unchecked Sendable {
             throw VideoExportError.emptyTimeline
         }
 
+        let builtAudio = await TimelineAudioCompositionBuilder.appendExtraAudioTracks(
+            a1Track: a1,
+            extraTracks: extraAudioTracks,
+            into: composition,
+            maxDurationSeconds: totalDuration
+        )
+
         return BuiltComposition(
             composition: composition,
             videoTrack: v1,
-            audioTrack: (a1?.segments.isEmpty == false) ? a1 : nil,
+            audioTracks: builtAudio.tracks,
+            audioMix: builtAudio.audioMix,
             orientations: orientations,
             segmentSpans: spans,
             width: outWidth,
@@ -739,7 +758,7 @@ public final class VideoTimelineExporter: @unchecked Sendable {
 
     private func pumpAudioSamples(
         reader: AVAssetReader,
-        audioOutput: AVAssetReaderTrackOutput,
+        audioOutput: AVAssetReaderOutput,
         audioInput: AVAssetWriterInput,
         rangeStartCM: CMTime,
         cancelFlag: OSAllocatedUnfairLock<Bool>

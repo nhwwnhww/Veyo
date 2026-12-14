@@ -19,6 +19,13 @@ public enum VideoGradingShaderSource {
     constant uint FLAG_LUT_AT_CAMERA_INPUT = 1u << 6;
     constant uint FLAG_LUT_TETRAHEDRAL     = 1u << 7;
     constant uint FLAG_HAS_PRIMARY_GRADE   = 1u << 8;
+    constant uint FLAG_HAS_CURVES          = 1u << 9;
+    constant uint FLAG_HAS_HSL             = 1u << 10;
+
+    constant uint BYPASS_PRIMARY = 1u << 0;
+    constant uint BYPASS_CURVES  = 1u << 1;
+    constant uint BYPASS_HSL     = 1u << 2;
+    constant uint BYPASS_LUT     = 1u << 4;
 
     struct GradingUniforms {
         float3x3 ycbcrToRGB;
@@ -30,13 +37,18 @@ public enum VideoGradingShaderSource {
         uint flags;
         uint rotationQuarterTurns;
         uint isMirrored;
-        uint pad0;
+        uint bypassGrading;
+        uint pipelineBypassFlags;
+        uint pad1;
+        uint pad2;
+        uint pad3;
         float4 primaryBasic0;       // (exposureEV, contrastNorm, highlightsNorm, shadowsNorm)
         float4 primaryBasic1;       // (tempNorm, tintNorm, saturationScale, unused)
         float4 primaryLift;         // (r, g, b, master)
         float4 primaryGamma;        // (r, g, b, master)
         float4 primaryGain;         // (r, g, b, master)
         float4 cropRect;            // (minX, minY, width, height)
+        float4 hslBands[8];         // R, O, Y, G, A, B, P, M: (hueNorm, satNorm, lumNorm, 0)
     };
 
     struct ViewportDisplayUniforms {
@@ -158,6 +170,135 @@ public enum VideoGradingShaderSource {
         return max(c, float3(0.0f));
     }
 
+    inline float sampleCurveChannel(
+        texture2d<float, access::sample> curvesTex,
+        float x,
+        uint channel
+    ) {
+        constexpr sampler curveSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+        float u = (clamp(x, 0.0f, 1.0f) * 255.0f + 0.5f) / 256.0f;
+        float4 s = curvesTex.sample(curveSampler, float2(u, 0.5f));
+        if (channel == 0u) return s.r;
+        if (channel == 1u) return s.g;
+        if (channel == 2u) return s.b;
+        return s.a;
+    }
+
+    inline float3 applyCurves(
+        float3 linearRGB,
+        texture2d<float, access::sample> curvesTex
+    ) {
+        float3 clamped = clamp(linearRGB, 0.0f, 1.0f);
+        float3 over = max(linearRGB - 1.0f, float3(0.0f));
+        float3 p = pow(clamped, float3(1.0f / 2.2f));
+
+        // Master Luma curve preserving chromatic ratios
+        const float3 lumaW = float3(0.2126f, 0.7152f, 0.0722f);
+        float lum = clamp(dot(p, lumaW), 0.0f, 1.0f);
+        float mappedLum = sampleCurveChannel(curvesTex, lum, 3u);
+        if (lum > 1e-4f) {
+            p = clamp(p * (mappedLum / lum), 0.0f, 1.0f);
+        } else {
+            p = float3(mappedLum);
+        }
+
+        // Per-channel R / G / B curves
+        p.r = sampleCurveChannel(curvesTex, p.r, 0u);
+        p.g = sampleCurveChannel(curvesTex, p.g, 1u);
+        p.b = sampleCurveChannel(curvesTex, p.b, 2u);
+
+        return pow(clamp(p, 0.0f, 1.0f), float3(2.2f)) + over;
+    }
+
+    inline float3 rgbToHSL(float3 c) {
+        float cMax = max(c.r, max(c.g, c.b));
+        float cMin = min(c.r, min(c.g, c.b));
+        float delta = cMax - cMin;
+        float l = 0.5f * (cMax + cMin);
+        float s = 0.0f;
+        float h = 0.0f;
+        if (delta > 1e-5f) {
+            s = (l < 0.5f) ? (delta / max(cMax + cMin, 1e-5f)) : (delta / max(2.0f - cMax - cMin, 1e-5f));
+            if (cMax == c.r) {
+                h = (c.g - c.b) / delta + ((c.g < c.b) ? 6.0f : 0.0f);
+            } else if (cMax == c.g) {
+                h = (c.b - c.r) / delta + 2.0f;
+            } else {
+                h = (c.r - c.g) / delta + 4.0f;
+            }
+            h /= 6.0f;
+        }
+        return float3(h, clamp(s, 0.0f, 1.0f), clamp(l, 0.0f, 1.0f));
+    }
+
+    inline float hueToRGBChannel(float p, float q, float t) {
+        float tt = t - floor(t);
+        if (tt < (1.0f / 6.0f)) return p + (q - p) * 6.0f * tt;
+        if (tt < 0.5f) return q;
+        if (tt < (2.0f / 3.0f)) return p + (q - p) * ((2.0f / 3.0f) - tt) * 6.0f;
+        return p;
+    }
+
+    inline float3 hslToRGB(float3 hsl) {
+        float h = hsl.x - floor(hsl.x);
+        float s = clamp(hsl.y, 0.0f, 1.0f);
+        float l = clamp(hsl.z, 0.0f, 1.0f);
+        if (s <= 1e-5f) {
+            return float3(l);
+        }
+        float q = (l < 0.5f) ? (l * (1.0f + s)) : (l + s - l * s);
+        float p = 2.0f * l - q;
+        return float3(
+            hueToRGBChannel(p, q, h + (1.0f / 3.0f)),
+            hueToRGBChannel(p, q, h),
+            hueToRGBChannel(p, q, h - (1.0f / 3.0f))
+        );
+    }
+
+    inline float3 applyHSL8Band(float3 linearRGB, constant GradingUniforms& u) {
+        float3 clamped = clamp(linearRGB, 0.0f, 1.0f);
+        float3 over = max(linearRGB - 1.0f, float3(0.0f));
+        float3 perceptual = pow(clamped, float3(1.0f / 2.2f));
+        float3 hsl = rgbToHSL(perceptual);
+
+        float satMask = smoothstep(0.015f, 0.12f, hsl.y);
+        if (satMask <= 1e-5f) {
+            return linearRGB;
+        }
+
+        const float centers[8] = { 0.0f, 30.0f, 60.0f, 120.0f, 180.0f, 240.0f, 275.0f, 315.0f };
+        const float radii[8]   = { 35.0f, 30.0f, 45.0f, 60.0f, 60.0f, 45.0f, 40.0f, 45.0f };
+        float hDeg = hsl.x * 360.0f;
+
+        float weightSum = 0.0f;
+        float hueDelta = 0.0f;
+        float satDelta = 0.0f;
+        float lumDelta = 0.0f;
+
+        for (int i = 0; i < 8; ++i) {
+            float d = abs(hDeg - centers[i]);
+            d = min(d, 360.0f - d);
+            float w = smoothstep(radii[i], 0.0f, d);
+            weightSum += w;
+            float4 adj = u.hslBands[i];
+            hueDelta += w * adj.x;
+            satDelta += w * adj.y;
+            lumDelta += w * adj.z;
+        }
+
+        float norm = max(weightSum, 1.0f);
+        hueDelta = (hueDelta / norm) * satMask;
+        satDelta = (satDelta / norm) * satMask;
+        lumDelta = (lumDelta / norm) * satMask;
+
+        hsl.x = fract(hsl.x + hueDelta * (30.0f / 360.0f) + 1.0f);
+        hsl.y = clamp(hsl.y * max(0.0f, 1.0f + satDelta), 0.0f, 1.0f);
+        hsl.z = clamp(hsl.z + lumDelta * 0.35f, 0.0f, 1.0f);
+
+        float3 outPerceptual = hslToRGB(hsl);
+        return pow(clamp(outPerceptual, 0.0f, 1.0f), float3(2.2f)) + over;
+    }
+
     inline float3 sampleLUTTetrahedral(
         texture3d<float, access::sample> lutTex,
         float3 uvw,
@@ -223,6 +364,7 @@ public enum VideoGradingShaderSource {
         texture2d<float, access::sample> chromaTex [[texture(1)]],
         texture2d<float, access::write> outTex [[texture(2)]],
         texture3d<float, access::sample> lutTex [[texture(3)]],
+        texture2d<float, access::sample> curvesTex [[texture(4)]],
         constant GradingUniforms& u [[buffer(0)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
@@ -284,15 +426,27 @@ public enum VideoGradingShaderSource {
             rgb = u.ycbcrToRGB * float3(yNorm, cbNorm, crNorm);
         }
 
-        bool hasLUT = (u.flags & FLAG_HAS_LUT) != 0u;
+        bool bypassAll = (u.bypassGrading != 0u);
+        bool hasLUT = !bypassAll && ((u.pipelineBypassFlags & BYPASS_LUT) == 0u) && ((u.flags & FLAG_HAS_LUT) != 0u);
         bool lutAtCameraInput = (u.flags & FLAG_LUT_AT_CAMERA_INPUT) != 0u;
-        bool hasPrimary = (u.flags & FLAG_HAS_PRIMARY_GRADE) != 0u;
+        bool hasPrimary = !bypassAll && ((u.pipelineBypassFlags & BYPASS_PRIMARY) == 0u) && ((u.flags & FLAG_HAS_PRIMARY_GRADE) != 0u);
+        bool hasCurves = !bypassAll && ((u.pipelineBypassFlags & BYPASS_CURVES) == 0u) && ((u.flags & FLAG_HAS_CURVES) != 0u);
+        bool hasHSL = !bypassAll && ((u.pipelineBypassFlags & BYPASS_HSL) == 0u) && ((u.flags & FLAG_HAS_HSL) != 0u);
 
         if (hasLUT && lutAtCameraInput) {
             float3 lutRGB = sampleLUT(lutTex, rgb, u);
             rgb = mix(rgb, lutRGB, clamp(u.ycbcrParams1.w, 0.0f, 1.0f));
-            if (hasPrimary) {
-                float3 linearPost = applyPrimaryGrade(rec709InverseOETF(rgb), u);
+            if (hasPrimary || hasCurves || hasHSL) {
+                float3 linearPost = rec709InverseOETF(rgb);
+                if (hasPrimary) {
+                    linearPost = applyPrimaryGrade(linearPost, u);
+                }
+                if (hasCurves) {
+                    linearPost = applyCurves(linearPost, curvesTex);
+                }
+                if (hasHSL) {
+                    linearPost = applyHSL8Band(linearPost, u);
+                }
                 if ((u.flags & FLAG_OUTPUT_IS_P3) != 0u) {
                     rgb = srgbEncode(linearPost);
                 } else {
@@ -312,6 +466,12 @@ public enum VideoGradingShaderSource {
                 float3 linearOutput = max(u.gamutMatrix * linearInput, float3(0.0f));
                 if (hasPrimary) {
                     linearOutput = applyPrimaryGrade(linearOutput, u);
+                }
+                if (hasCurves) {
+                    linearOutput = applyCurves(linearOutput, curvesTex);
+                }
+                if (hasHSL) {
+                    linearOutput = applyHSL8Band(linearOutput, u);
                 }
                 if ((u.flags & FLAG_INPUT_IS_CLOG3) != 0u && (u.flags & FLAG_SOFT_ROLLOFF) != 0u) {
                     linearOutput = softRollOff(linearOutput);

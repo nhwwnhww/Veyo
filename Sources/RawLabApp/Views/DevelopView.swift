@@ -82,7 +82,7 @@ struct DevelopView: View {
                                         .multilineTextAlignment(.center)
                                         .lineLimit(2)
                                         .padding(.horizontal, 24)
-                                    Button("Locate Original…") {
+                                    Button("Relink Media…") {
                                         appState.relocateMissingPhoto(photo)
                                     }
                                     .buttonStyle(.borderedProminent)

@@ -68,7 +68,6 @@ public enum HistogramCalculator {
             return .empty
         }
 
-        let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         context.histogramCIContext.render(
             sampledImage,
@@ -76,7 +75,7 @@ public enum HistogramCalculator {
             rowBytes: width * 4,
             bounds: bounds,
             format: .RGBA8,
-            colorSpace: sRGB
+            colorSpace: context.displayColorSpace
         )
 
         var rBins = [Int](repeating: 0, count: 256)
@@ -98,7 +97,8 @@ public enum HistogramCalculator {
             gBins[g] += 1
             bBins[b] += 1
 
-            let lum = Int((0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b) + 0.5))
+            // Display P3 luminance coefficients
+            let lum = Int((0.2290 * Double(r) + 0.6917 * Double(g) + 0.0793 * Double(b) + 0.5))
             let clampedLum = min(255, max(0, lum))
             lBins[clampedLum] += 1
 

@@ -31,6 +31,9 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
 
     private let dummyChromaTexture: MTLTexture
     private let dummyLUTTexture: MTLTexture
+    private let dummyCurvesTexture: MTLTexture
+    private let cachedCurvesTexture: MTLTexture
+    private let curvesCacheLock = OSAllocatedUnfairLock<VideoCurvesSettings?>(initialState: nil)
 
     /// Owned exclusively by `renderQueue` for live playback frames.
     private var gradedTexture: MTLTexture?
@@ -44,6 +47,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         var grade: VideoGradeSettings = .default
         var crop: VideoCropSettings = .full
         var isEditingCrop: Bool = false
+        var isBypassingGrading: Bool = false
         var lutURL: URL?
         var waveformMode: WaveformDisplayMode = .luma
         var isWaveformVisible: Bool = true
@@ -62,6 +66,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         let grade: VideoGradeSettings
         let crop: VideoCropSettings
         let isEditingCrop: Bool
+        let isBypassingGrading: Bool
         let lutURL: URL?
         let waveformMode: WaveformDisplayMode
         let isWaveformVisible: Bool
@@ -87,6 +92,8 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
 
         self.dummyChromaTexture = try Self.makeDummyChromaTexture(device: device)
         self.dummyLUTTexture = try Self.makeDummyLUTTexture(device: device)
+        self.dummyCurvesTexture = try Self.makeCurvesLUTTexture(device: device, lutData: VideoCurvesSettings.identity.bake256LUT())
+        self.cachedCurvesTexture = try Self.makeCurvesLUTTexture(device: device, lutData: VideoCurvesSettings.identity.bake256LUT())
 
         var cache: CVMetalTextureCache?
         let status = CVMetalTextureCacheCreate(kCFAllocatorDefault, nil, device, nil, &cache)
@@ -179,6 +186,18 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             state.isDirty = true
         }
         triggerRenderIfAvailable()
+    }
+
+    public func updateBypassGrading(_ bypass: Bool) {
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard state.isBypassingGrading != bypass else { return false }
+            state.isBypassingGrading = bypass
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
     }
 
     public func updateCrop(_ crop: VideoCropSettings, isEditingCrop: Bool) {
@@ -314,12 +333,14 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 cachedLUT: cachedLUT
             )
 
+            let curvesTex = ensureCurvesTexture(for: grade.curves)
             encodeGradingPass(
                 commandBuffer: commandBuffer,
                 lumaTexture: bound.lumaTexture,
                 chromaTexture: bound.chromaTexture,
                 outputTexture: outTexture,
                 lutTexture: cachedLUT?.texture ?? dummyLUTTexture,
+                curvesTexture: curvesTex,
                 uniforms: &uniforms
             )
 
@@ -398,12 +419,14 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 cachedLUT: cachedLUT
             )
 
+            let curvesTex = self.ensureCurvesTexture(for: grade.curves)
             self.encodeGradingPass(
                 commandBuffer: commandBuffer,
                 lumaTexture: bound.lumaTexture,
                 chromaTexture: bound.chromaTexture,
                 outputTexture: outMTL,
                 lutTexture: cachedLUT?.texture ?? self.dummyLUTTexture,
+                curvesTexture: curvesTex,
                 uniforms: &uniforms
             )
 
@@ -465,6 +488,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 grade: state.grade,
                 crop: state.crop,
                 isEditingCrop: state.isEditingCrop,
+                isBypassingGrading: state.isBypassingGrading,
                 lutURL: state.lutURL,
                 waveformMode: state.waveformMode,
                 isWaveformVisible: state.isWaveformVisible,
@@ -541,15 +565,18 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                     grade: snapshot.grade,
                     crop: effectiveCrop,
                     orientation: snapshot.orientation,
-                    cachedLUT: cachedLUT
+                    cachedLUT: cachedLUT,
+                    bypassGrading: snapshot.isBypassingGrading
                 )
 
+                let curvesTex = ensureCurvesTexture(for: snapshot.grade.curves)
                 encodeGradingPass(
                     commandBuffer: commandBuffer,
                     lumaTexture: bound.lumaTexture,
                     chromaTexture: bound.chromaTexture,
                     outputTexture: graded,
                     lutTexture: cachedLUT?.texture ?? dummyLUTTexture,
+                    curvesTexture: curvesTex,
                     uniforms: &uniforms
                 )
 
@@ -557,7 +584,8 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                     let samplesPerColumn = waveformEngine.encodeAccumulate(
                         commandBuffer: commandBuffer,
                         gradedTexture: graded,
-                        outputColorSpace: snapshot.grade.outputSpace
+                        outputColorSpace: snapshot.grade.outputSpace,
+                        mode: snapshot.waveformMode
                     )
                     waveformEngine.encodeDisplay(
                         commandBuffer: commandBuffer,
@@ -722,18 +750,31 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         grade: VideoGradeSettings,
         crop: VideoCropSettings = .full,
         orientation: VideoDisplayOrientation,
-        cachedLUT: CubeLUTTextureCache.CachedLUT?
+        cachedLUT: CubeLUTTextureCache.CachedLUT?,
+        bypassGrading: Bool = false
     ) -> GradingUniforms {
         let hasPrimary = !grade.primary.isDefault
+        let hasCurves = !grade.curves.isIdentity
+        let hasHSL = !grade.hsl.isDefault
+        let hasAnyInlineGrade =
+            (hasPrimary && !grade.pipelineBypass.contains(.primary)) ||
+            (hasCurves && !grade.pipelineBypass.contains(.curves)) ||
+            (hasHSL && !grade.pipelineBypass.contains(.hsl))
         var flags: GradingFlags = []
         if descriptor.isRGBA {
             flags.insert(.inputIsRGBA)
         }
-        if ColorScience.isIdentityCST(input: grade.inputSpace, output: grade.outputSpace) && !hasPrimary {
+        if ColorScience.isIdentityCST(input: grade.inputSpace, output: grade.outputSpace) && (!hasAnyInlineGrade || bypassGrading) {
             flags.insert(.bypassCST)
         }
         if hasPrimary {
             flags.insert(.hasPrimaryGrade)
+        }
+        if hasCurves {
+            flags.insert(.hasCurves)
+        }
+        if hasHSL {
+            flags.insert(.hasHSL)
         }
         if grade.inputSpace.isLog {
             flags.insert(.inputIsCanonLog3)
@@ -838,6 +879,8 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             flags: flags.rawValue,
             rotationQuarterTurns: UInt32(orientation.quarterTurns),
             isMirrored: orientation.isMirrored ? 1 : 0,
+            bypassGrading: bypassGrading ? 1 : 0,
+            pipelineBypassFlags: grade.pipelineBypass.rawValue,
             primaryBasic0: primaryBasic0,
             primaryBasic1: primaryBasic1,
             primaryLift: primaryLift,
@@ -848,8 +891,42 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 Float(crop.minY),
                 Float(crop.width),
                 Float(crop.height)
-            )
+            ),
+            hslRed: Self.hslVector(grade.hsl.red),
+            hslOrange: Self.hslVector(grade.hsl.orange),
+            hslYellow: Self.hslVector(grade.hsl.yellow),
+            hslGreen: Self.hslVector(grade.hsl.green),
+            hslAqua: Self.hslVector(grade.hsl.aqua),
+            hslBlue: Self.hslVector(grade.hsl.blue),
+            hslPurple: Self.hslVector(grade.hsl.purple),
+            hslMagenta: Self.hslVector(grade.hsl.magenta)
         )
+    }
+
+    private static func hslVector(_ adj: VideoHSLChannelAdjustment) -> SIMD4<Float> {
+        SIMD4<Float>(
+            Float(adj.hue / 100.0),
+            Float(adj.saturation / 100.0),
+            Float(adj.luminance / 100.0),
+            0
+        )
+    }
+
+    private func ensureCurvesTexture(for curves: VideoCurvesSettings) -> MTLTexture {
+        guard !curves.isIdentity else {
+            return dummyCurvesTexture
+        }
+        let needsUpload = curvesCacheLock.withLock { cached in
+            if cached == curves {
+                return false
+            }
+            cached = curves
+            return true
+        }
+        if needsUpload {
+            Self.uploadCurvesLUT(curves.bake256LUT(), into: cachedCurvesTexture)
+        }
+        return cachedCurvesTexture
     }
 
     private func encodeGradingPass(
@@ -858,6 +935,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         chromaTexture: MTLTexture,
         outputTexture: MTLTexture,
         lutTexture: MTLTexture,
+        curvesTexture: MTLTexture,
         uniforms: inout GradingUniforms
     ) {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
@@ -867,6 +945,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         encoder.setTexture(chromaTexture, index: 1)
         encoder.setTexture(outputTexture, index: 2)
         encoder.setTexture(lutTexture, index: 3)
+        encoder.setTexture(curvesTexture, index: 4)
         encoder.setBytes(&uniforms, length: MemoryLayout<GradingUniforms>.stride, index: 0)
 
         let threadsPerGroup = MTLSize(
@@ -1022,5 +1101,36 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             bytesPerImage: MemoryLayout<UInt16>.stride * 4
         )
         return texture
+    }
+
+    private static func makeCurvesLUTTexture(device: MTLDevice, lutData: [Float]) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: VideoCurvesSettings.lutSampleCount,
+            height: 1,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead]
+        desc.storageMode = .shared
+        guard let texture = device.makeTexture(descriptor: desc) else {
+            throw VideoEngineError.pipelineCreationFailed("Unable to allocate 1D curves LUT texture.")
+        }
+        texture.label = "Moving.Curves1DLUT"
+        uploadCurvesLUT(lutData, into: texture)
+        return texture
+    }
+
+    private static func uploadCurvesLUT(_ lutData: [Float], into texture: MTLTexture) {
+        var halfData = [UInt16](repeating: 0, count: VideoCurvesSettings.lutSampleCount * 4)
+        let count = min(halfData.count, lutData.count)
+        for i in 0..<count {
+            halfData[i] = CubeLUTParser.floatToHalf(lutData[i])
+        }
+        texture.replace(
+            region: MTLRegionMake2D(0, 0, VideoCurvesSettings.lutSampleCount, 1),
+            mipmapLevel: 0,
+            withBytes: &halfData,
+            bytesPerRow: VideoCurvesSettings.lutSampleCount * 4 * MemoryLayout<UInt16>.stride
+        )
     }
 }

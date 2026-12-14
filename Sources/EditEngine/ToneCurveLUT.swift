@@ -1,5 +1,8 @@
+import CoreGraphics
 import CoreImage
 import Foundation
+import Metal
+import simd
 
 enum ToneCurveLUT {
     /// Evaluates monotone cubic Hermite interpolation (Fritsch-Carlson) for sorted points in [0, 1].
@@ -123,23 +126,24 @@ enum ToneCurveLUT {
         return deduped.count >= 2 ? deduped : ToneCurve.linear.points
     }
 
-    /// Builds a combined 256-entry RGB curve data buffer for CIColorCurves in sRGB space.
-    /// Returns nil when all tone controls are identity.
-    static func buildCombinedCurveData(settings: EditSettings, entries: Int = 256) -> Data? {
+    /// Builds a combined 256-entry 1D Float LUT buffer (`entries * MemoryLayout<Float>.size` bytes)
+    /// in perceptual Display P3 space for `WideGamutToneProcessor`.
+    /// Returns `nil` when all tone controls are identity.
+    static func buildCombined1DLUTData(settings: EditSettings, entries: Int = 256) -> Data? {
         let hasContrast = abs(settings.contrast) > 1e-6
         let hasWhites = abs(settings.whites) > 1e-6
         let hasBlacks = abs(settings.blacks) > 1e-6
-        let hasPositiveHighlights = settings.highlights > 1e-6
+        let hasHighlights = abs(settings.highlights) > 1e-6
         let hasUserCurve = !settings.toneCurve.isLinear
 
-        guard hasContrast || hasWhites || hasBlacks || hasPositiveHighlights || hasUserCurve else {
+        guard hasContrast || hasWhites || hasBlacks || hasHighlights || hasUserCurve else {
             return nil
         }
 
         let b = settings.blacks / 100.0
         let w = settings.whites / 100.0
         let c = settings.contrast / 100.0
-        let hPos = max(0.0, settings.highlights) / 100.0
+        let h = settings.highlights / 100.0
 
         var xs = [Double](repeating: 0, count: entries)
         for i in 0..<entries {
@@ -157,10 +161,15 @@ enum ToneCurveLUT {
                 v = min(1.0, max(0.0, v + w * 0.16 * weight))
             }
 
-            // Positive highlights (since CIHighlightShadowAdjust caps inputHighlightAmount at 1.0)
-            if hasPositiveHighlights {
-                let weight = v * v * (1.0 - 0.3 * v)
-                v = min(1.0, max(0.0, v + hPos * 0.18 * weight))
+            // Highlights (both positive boost & negative highlight recovery)
+            if hasHighlights {
+                if h > 0 {
+                    let weight = v * v * (1.0 - 0.3 * v)
+                    v = min(1.0, max(0.0, v + h * 0.18 * weight))
+                } else {
+                    let weight = v * v * (1.0 - 0.15 * v)
+                    v = min(1.0, max(0.0, v + h * 0.18 * weight))
+                }
             }
 
             // Contrast: symmetric S-curve around 0.5
@@ -184,15 +193,280 @@ enum ToneCurveLUT {
             finalValues = xs
         }
 
-        var rgbFloats = [Float]()
-        rgbFloats.reserveCapacity(entries * 3)
+        var floats = [Float]()
+        floats.reserveCapacity(entries)
         for val in finalValues {
-            let f = Float(min(1.0, max(0.0, val)))
+            floats.append(Float(min(1.0, max(0.0, val))))
+        }
+        return floats.withUnsafeBytes { Data($0) }
+    }
+
+    /// Builds a combined 256-entry RGB curve data buffer.
+    static func buildCombinedCurveData(settings: EditSettings, entries: Int = 256) -> Data? {
+        guard let lut = buildCombined1DLUTData(settings: settings, entries: entries) else {
+            return nil
+        }
+        let scalars: [Float] = lut.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        var rgbFloats = [Float]()
+        rgbFloats.reserveCapacity(scalars.count * 3)
+        for f in scalars {
             rgbFloats.append(f)
             rgbFloats.append(f)
             rgbFloats.append(f)
         }
-
         return rgbFloats.withUnsafeBytes { Data($0) }
     }
+}
+
+/// Non-clamping wide-gamut Metal `.RGBAh` 1D tone processor operating in `extendedLinearDisplayP3`.
+/// Evaluates the 256-entry perceptual Display P3 LUT over `[0, 1]` and smoothly continues negative
+/// out-of-gamut channels and `> 1.0` extended highlight headroom without hard clipping at `1.0`.
+internal enum WideGamutToneProcessor {
+    static let lutEntries = 256
+
+    static func prewarm(device: MTLDevice? = RenderContext.shared.metalDevice) {
+        guard let device else { return }
+        _ = try? WideGamutToneCIKernel.computePipeline(for: device)
+    }
+
+    static func apply(
+        to image: CIImage,
+        lutData: Data,
+        highlightRecovery: Double = 0.0
+    ) -> CIImage {
+        let extent = image.extent
+        guard !extent.isEmpty,
+              !extent.isInfinite,
+              lutData.count == lutEntries * MemoryLayout<Float>.size else {
+            return image
+        }
+
+        let clampedRecovery = max(0.0, min(1.0, highlightRecovery))
+        let args: [String: Any] = [
+            "fullExtent": CIVector(cgRect: extent),
+            "lutData": lutData,
+            "highlightRecovery": NSNumber(value: clampedRecovery),
+        ]
+        return ((try? WideGamutToneCIKernel.apply(
+            withExtent: extent,
+            inputs: [image],
+            arguments: args
+        )) ?? image).cropped(to: extent)
+    }
+}
+
+private struct WideGamutToneUniforms {
+    var fullOrigin: SIMD2<Float>
+    var fullSize: SIMD2<Float>
+    var outputOrigin: SIMD2<Float>
+    var outputSize: SIMD2<Float>
+    var topSlope: Float
+    var botSlope: Float
+    var highlightRecovery: Float
+    var pad: Float
+}
+
+private final class WideGamutToneCIKernel: CIImageProcessorKernel {
+    private static let lock = NSLock()
+    private static var pipelinesByDevice: [ObjectIdentifier: MTLComputePipelineState] = [:]
+
+    override class var outputFormat: CIFormat { .RGBAh }
+
+    override class func formatForInput(at input: Int32) -> CIFormat { .RGBAh }
+
+    override class func roi(
+        forInput input: Int32,
+        arguments: [String: Any]?,
+        outputRect: CGRect
+    ) -> CGRect {
+        outputRect
+    }
+
+    override class func process(
+        with inputs: [CIImageProcessorInput]?,
+        arguments: [String: Any]?,
+        output: CIImageProcessorOutput
+    ) throws {
+        guard let input = inputs?.first,
+              let inTex = input.metalTexture,
+              let outTex = output.metalTexture,
+              let cmdBuf = output.metalCommandBuffer,
+              let lutData = arguments?["lutData"] as? Data,
+              lutData.count == WideGamutToneProcessor.lutEntries * MemoryLayout<Float>.size else {
+            return
+        }
+
+        let pipeline = try computePipeline(for: cmdBuf.device)
+        let fullRect = (arguments?["fullExtent"] as? CIVector)?.cgRectValue ?? output.region
+        let highlightRecovery = Float((arguments?["highlightRecovery"] as? NSNumber)?.doubleValue ?? 0.0)
+
+        let (botSlope, topSlope) = lutData.withUnsafeBytes { raw -> (Float, Float) in
+            let ptr = raw.bindMemory(to: Float.self)
+            let count = ptr.count
+            let rawTop = (ptr[count - 1] - ptr[max(0, count - 9)]) / (8.0 / Float(max(1, count - 1)))
+            let rawBot = (ptr[min(count - 1, 5)] - ptr[0]) / (5.0 / Float(max(1, count - 1)))
+            return (
+                min(1.8, max(0.25, rawBot)),
+                min(1.8, max(0.25, rawTop))
+            )
+        }
+
+        var uniforms = WideGamutToneUniforms(
+            fullOrigin: SIMD2<Float>(Float(fullRect.origin.x), Float(fullRect.origin.y)),
+            fullSize: SIMD2<Float>(Float(max(1.0, fullRect.width)), Float(max(1.0, fullRect.height))),
+            outputOrigin: SIMD2<Float>(Float(output.region.origin.x), Float(output.region.origin.y)),
+            outputSize: SIMD2<Float>(Float(max(1.0, output.region.width)), Float(max(1.0, output.region.height))),
+            topSlope: topSlope,
+            botSlope: botSlope,
+            highlightRecovery: max(0.0, min(1.0, highlightRecovery)),
+            pad: 0.0
+        )
+
+        guard let encoder = cmdBuf.makeComputeCommandEncoder() else { return }
+        encoder.setComputePipelineState(pipeline)
+        encoder.setTexture(inTex, index: 0)
+        encoder.setTexture(outTex, index: 1)
+        encoder.setBytes(&uniforms, length: MemoryLayout<WideGamutToneUniforms>.stride, index: 0)
+        lutData.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                encoder.setBytes(base, length: lutData.count, index: 1)
+            }
+        }
+
+        let w = pipeline.threadExecutionWidth
+        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
+        encoder.dispatchThreads(
+            MTLSize(width: outTex.width, height: outTex.height, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1)
+        )
+        encoder.endEncoding()
+    }
+
+    fileprivate static func computePipeline(for device: MTLDevice) throws -> MTLComputePipelineState {
+        let key = ObjectIdentifier(device)
+        lock.lock()
+        if let cached = pipelinesByDevice[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let library = try device.makeLibrary(source: metalShaderSource, options: nil)
+        guard let fn = library.makeFunction(name: "wideGamutToneKernel") else {
+            throw NSError(domain: "RawLab.WideGamutTone", code: 1, userInfo: [
+                NSLocalizedDescriptionKey: "Missing Metal function wideGamutToneKernel"
+            ])
+        }
+        let state = try device.makeComputePipelineState(function: fn)
+
+        lock.lock()
+        pipelinesByDevice[key] = state
+        lock.unlock()
+        return state
+    }
+
+    private static let metalShaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct WideGamutToneUniforms {
+        float2 fullOrigin;
+        float2 fullSize;
+        float2 outputOrigin;
+        float2 outputSize;
+        float topSlope;
+        float botSlope;
+        float highlightRecovery;
+        float pad;
+    };
+
+    inline float sanitizeFinite(float x) {
+        return isfinite(x) ? x : 0.0f;
+    }
+
+    inline float linearToP3Perceptual(float x) {
+        float a = fabs(x);
+        float y = (a <= 0.0031308f) ? (12.92f * a) : (1.055f * pow(a, 1.0f / 2.4f) - 0.055f);
+        return (x < 0.0f) ? -y : y;
+    }
+
+    inline float p3PerceptualToLinear(float v) {
+        float a = fabs(v);
+        float y = (a <= 0.04045f) ? (a / 12.92f) : pow((a + 0.055f) / 1.055f, 2.4f);
+        return (v < 0.0f) ? -y : y;
+    }
+
+    inline float sampleExtendedLUT(float v, constant float *lut, constant WideGamutToneUniforms &u) {
+        if (v < 0.0f) {
+            return lut[0] + u.botSlope * v;
+        }
+        if (v > 1.0f) {
+            float d = v - 1.0f;
+            float baseExt = d + (u.topSlope - 1.0f) * (d / (1.0f + d));
+            float recExt = u.topSlope * (0.45f * d + 0.55f * log(1.0f + d));
+            return lut[255] + mix(baseExt, recExt, u.highlightRecovery);
+        }
+        float pos = v * 255.0f;
+        uint idx = min(uint(pos), 254u);
+        float frac = pos - float(idx);
+        return mix(lut[idx], lut[idx + 1u], frac);
+    }
+
+    kernel void wideGamutToneKernel(
+        texture2d<half, access::read> inTex [[texture(0)]],
+        texture2d<half, access::write> outTex [[texture(1)]],
+        constant WideGamutToneUniforms &u [[buffer(0)]],
+        constant float *lut [[buffer(1)]],
+        uint2 gid [[thread_position_in_grid]]
+    ) {
+        if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) {
+            return;
+        }
+
+        float px = u.outputOrigin.x + float(gid.x) + 0.5f;
+        float py = u.outputOrigin.y + u.outputSize.y - float(gid.y) - 0.5f;
+        if (px < u.fullOrigin.x || px >= u.fullOrigin.x + u.fullSize.x ||
+            py < u.fullOrigin.y || py >= u.fullOrigin.y + u.fullSize.y ||
+            gid.x >= inTex.get_width() || gid.y >= inTex.get_height()) {
+            outTex.write(half4(0.0h), gid);
+            return;
+        }
+
+        half4 src = inTex.read(gid);
+        float a = sanitizeFinite(float(src.a));
+        if (a <= 1e-5f) {
+            outTex.write(half4(0.0h), gid);
+            return;
+        }
+
+        float invA = 1.0f / a;
+        float3 lin = float3(
+            sanitizeFinite(float(src.r) * invA),
+            sanitizeFinite(float(src.g) * invA),
+            sanitizeFinite(float(src.b) * invA)
+        );
+
+        float3 p3 = float3(
+            linearToP3Perceptual(lin.r),
+            linearToP3Perceptual(lin.g),
+            linearToP3Perceptual(lin.b)
+        );
+        float3 graded = float3(
+            sampleExtendedLUT(p3.r, lut, u),
+            sampleExtendedLUT(p3.g, lut, u),
+            sampleExtendedLUT(p3.b, lut, u)
+        );
+        float3 outLin = clamp(
+            float3(
+                p3PerceptualToLinear(graded.r),
+                p3PerceptualToLinear(graded.g),
+                p3PerceptualToLinear(graded.b)
+            ),
+            float3(-32.0f),
+            float3(512.0f)
+        );
+
+        outTex.write(half4(half3(outLin * a), half(a)), gid);
+    }
+    """
 }

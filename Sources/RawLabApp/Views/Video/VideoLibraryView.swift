@@ -29,10 +29,13 @@ struct VideoLibraryView: View {
                 filteredCount: workspace.displayedVideos.count,
                 selectedCount: workspace.selectedVideoIDs.count,
                 rejectedCount: workspace.rejectedVideos.count,
+                missingCount: workspace.missingVideoCount,
+                isRelinking: workspace.isRelinkingMissingMedia,
                 itemNounPlural: "Clips",
                 sizeIconSystemName: "film",
                 onDeleteSelected: { workspace.requestDeleteSelectedVideos() },
-                onDeleteRejected: { workspace.requestDeleteRejectedVideos() }
+                onDeleteRejected: { workspace.requestDeleteRejectedVideos() },
+                onRelinkMissing: { workspace.requestBatchRelink() }
             )
 
             if !workspace.videos.isEmpty {
@@ -348,14 +351,19 @@ private struct VideoLibraryCard: View {
                         Spacer()
 
                         if clip.isMissing {
-                            Label("Missing", systemImage: "exclamationmark.triangle.fill")
-                                .font(.system(size: 8, weight: .semibold))
-                                .foregroundColor(.black)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(Color.orange)
-                                .cornerRadius(Layout.badgeCornerRadius)
-                                .help("Original file missing at \(clip.url.path)")
+                            Button {
+                                onLocateOriginal(clip)
+                            } label: {
+                                Label("Missing", systemImage: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 8, weight: .semibold))
+                                    .foregroundColor(.black)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(Color.orange)
+                                    .cornerRadius(Layout.badgeCornerRadius)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Click to relink missing clip (\(clip.url.path))")
                         }
                         if clip.isEdited {
                             Image(systemName: "slider.horizontal.3")

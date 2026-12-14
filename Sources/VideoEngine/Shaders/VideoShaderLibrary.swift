@@ -11,6 +11,8 @@ public final class VideoShaderLibrary: @unchecked Sendable {
     public let waveformAccumulatePipeline: MTLComputePipelineState
     public let waveformAccumulateFallbackPipeline: MTLComputePipelineState
     public let waveformDisplayPipeline: MTLRenderPipelineState
+    public let vectorscopeAccumulatePipeline: MTLComputePipelineState
+    public let vectorscopeDisplayPipeline: MTLRenderPipelineState
 
     private static let cacheLock = OSAllocatedUnfairLock<[UInt64: VideoShaderLibrary]>(initialState: [:])
 
@@ -56,8 +58,10 @@ public final class VideoShaderLibrary: @unchecked Sendable {
               let displayFrag = gradingLib.makeFunction(name: VideoGradingShaderSource.displayFragmentName),
               let waveAccumFn = waveformLib.makeFunction(name: VideoWaveformShaderSource.accumulateKernelName),
               let waveFallbackFn = waveformLib.makeFunction(name: VideoWaveformShaderSource.accumulateFallbackKernelName),
+              let vectorAccumFn = waveformLib.makeFunction(name: VideoWaveformShaderSource.vectorscopeAccumulateKernelName),
               let waveVert = waveformLib.makeFunction(name: VideoWaveformShaderSource.displayVertexName),
-              let waveFrag = waveformLib.makeFunction(name: VideoWaveformShaderSource.displayFragmentName) else {
+              let waveFrag = waveformLib.makeFunction(name: VideoWaveformShaderSource.displayFragmentName),
+              let vectorFrag = waveformLib.makeFunction(name: VideoWaveformShaderSource.vectorscopeDisplayFragmentName) else {
             throw VideoEngineError.pipelineCreationFailed("Missing shader entry point function.")
         }
 
@@ -65,6 +69,7 @@ public final class VideoShaderLibrary: @unchecked Sendable {
             self.gradingPipeline = try device.makeComputePipelineState(function: gradeFn)
             self.waveformAccumulatePipeline = try device.makeComputePipelineState(function: waveAccumFn)
             self.waveformAccumulateFallbackPipeline = try device.makeComputePipelineState(function: waveFallbackFn)
+            self.vectorscopeAccumulatePipeline = try device.makeComputePipelineState(function: vectorAccumFn)
 
             let displayDesc = MTLRenderPipelineDescriptor()
             displayDesc.vertexFunction = displayVert
@@ -77,6 +82,12 @@ public final class VideoShaderLibrary: @unchecked Sendable {
             waveDesc.fragmentFunction = waveFrag
             waveDesc.colorAttachments[0].pixelFormat = displayPixelFormat
             self.waveformDisplayPipeline = try device.makeRenderPipelineState(descriptor: waveDesc)
+
+            let vectorDesc = MTLRenderPipelineDescriptor()
+            vectorDesc.vertexFunction = waveVert
+            vectorDesc.fragmentFunction = vectorFrag
+            vectorDesc.colorAttachments[0].pixelFormat = displayPixelFormat
+            self.vectorscopeDisplayPipeline = try device.makeRenderPipelineState(descriptor: vectorDesc)
         } catch {
             throw VideoEngineError.pipelineCreationFailed(error.localizedDescription)
         }

@@ -157,10 +157,16 @@ struct RawLabApp: App {
                 .disabled(isVideoMode || appState.activeModule != .develop || appState.isCropToolActive)
 
                 Button("Toggle Before / After") {
-                    guard !isVideoMode else { return }
-                    appState.showBeforeAfter.toggle()
+                    if isVideoMode {
+                        appState.videoWorkspace.toggleBeforeAfter()
+                    } else {
+                        appState.showBeforeAfter.toggle()
+                    }
                 }
-                .disabled(isVideoMode || appState.activeModule != .develop)
+                .disabled(
+                    appState.activeModule != .develop ||
+                    (isVideoMode && appState.videoWorkspace.developTab == .export)
+                )
 
                 Button("Toggle Clipping Warnings (J)") {
                     guard !isVideoMode else { return }
@@ -216,6 +222,14 @@ struct RawLabApp: App {
                     appState.selectAllMedia()
                 }
                 .disabled(!appState.canSelectAllMedia)
+                if isVideoMode && appState.activeModule == .develop {
+                    Button("Mute / Unmute Audio Clip") {
+                        guard !shouldIgnoreKeyShortcut else { return }
+                        appState.videoWorkspace.toggleMuteSelectedAudioClips()
+                    }
+                    .keyboardShortcut("m", modifiers: [.command])
+                    .disabled(!appState.videoWorkspace.canMuteSelectedAudio)
+                }
                 Divider()
                 Button("Rotate Right (90° CW)") {
                     guard !isVideoMode else { return }

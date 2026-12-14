@@ -77,6 +77,7 @@ public enum WaveformDisplayMode: UInt32, CaseIterable, Identifiable, Sendable {
     case luma = 0
     case rgbOverlay = 1
     case rgbParade = 2
+    case vectorscope = 3
 
     public var id: UInt32 { rawValue }
 
@@ -85,6 +86,7 @@ public enum WaveformDisplayMode: UInt32, CaseIterable, Identifiable, Sendable {
         case .luma: "Luma"
         case .rgbOverlay: "RGB"
         case .rgbParade: "Parade"
+        case .vectorscope: "Vector"
         }
     }
 }
@@ -168,10 +170,12 @@ public struct GradingFlags: OptionSet, Sendable {
     public static let lutAtCameraInput    = GradingFlags(rawValue: 1 << 6)
     public static let lutTetrahedral      = GradingFlags(rawValue: 1 << 7)
     public static let hasPrimaryGrade     = GradingFlags(rawValue: 1 << 8)
+    public static let hasCurves           = GradingFlags(rawValue: 1 << 9)
+    public static let hasHSL              = GradingFlags(rawValue: 1 << 10)
 }
 
 /// GPU uniform buffer passed to the video grading compute/fragment pass.
-/// Stride is strictly 16-byte aligned (256 bytes) to match MSL layout.
+/// Stride is strictly 16-byte aligned (416 bytes) to match MSL layout.
 public struct GradingUniforms: Sendable {
     public var ycbcrToRGB: simd_float3x3
     public var gamutMatrix: simd_float3x3
@@ -188,7 +192,13 @@ public struct GradingUniforms: Sendable {
     public var rotationQuarterTurns: UInt32
     /// `1` if source requires horizontal flip prior to clockwise rotation, else `0`.
     public var isMirrored: UInt32
-    public var pad0: UInt32
+    /// Non-zero skips Primary, Curves, HSL, and 3D LUT passes for instant Before/After preview.
+    public var bypassGrading: UInt32
+    /// Bitmask of bypassed stages matching `VideoPipelineBypassFlags`.
+    public var pipelineBypassFlags: UInt32
+    public var pad1: UInt32
+    public var pad2: UInt32
+    public var pad3: UInt32
     /// (exposureEV, contrastNorm, highlightsNorm, shadowsNorm)
     public var primaryBasic0: SIMD4<Float>
     /// (tempNorm, tintNorm, saturationScale, unused)
@@ -201,6 +211,15 @@ public struct GradingUniforms: Sendable {
     public var primaryGain: SIMD4<Float>
     /// Normalized upright crop rect: (minX, minY, width, height)
     public var cropRect: SIMD4<Float>
+    /// 8-band HSL secondary adjustments: (hueNorm, satNorm, lumNorm, 0)
+    public var hslRed: SIMD4<Float>
+    public var hslOrange: SIMD4<Float>
+    public var hslYellow: SIMD4<Float>
+    public var hslGreen: SIMD4<Float>
+    public var hslAqua: SIMD4<Float>
+    public var hslBlue: SIMD4<Float>
+    public var hslPurple: SIMD4<Float>
+    public var hslMagenta: SIMD4<Float>
 
     public init(
         ycbcrToRGB: simd_float3x3 = matrix_identity_float3x3,
@@ -212,12 +231,22 @@ public struct GradingUniforms: Sendable {
         flags: UInt32 = 0,
         rotationQuarterTurns: UInt32 = 0,
         isMirrored: UInt32 = 0,
+        bypassGrading: UInt32 = 0,
+        pipelineBypassFlags: UInt32 = 0,
         primaryBasic0: SIMD4<Float> = .zero,
         primaryBasic1: SIMD4<Float> = SIMD4<Float>(0, 0, 1, 0),
         primaryLift: SIMD4<Float> = .zero,
         primaryGamma: SIMD4<Float> = .zero,
         primaryGain: SIMD4<Float> = .zero,
-        cropRect: SIMD4<Float> = SIMD4<Float>(0, 0, 1, 1)
+        cropRect: SIMD4<Float> = SIMD4<Float>(0, 0, 1, 1),
+        hslRed: SIMD4<Float> = .zero,
+        hslOrange: SIMD4<Float> = .zero,
+        hslYellow: SIMD4<Float> = .zero,
+        hslGreen: SIMD4<Float> = .zero,
+        hslAqua: SIMD4<Float> = .zero,
+        hslBlue: SIMD4<Float> = .zero,
+        hslPurple: SIMD4<Float> = .zero,
+        hslMagenta: SIMD4<Float> = .zero
     ) {
         self.ycbcrToRGB = ycbcrToRGB
         self.gamutMatrix = gamutMatrix
@@ -228,13 +257,25 @@ public struct GradingUniforms: Sendable {
         self.flags = flags
         self.rotationQuarterTurns = rotationQuarterTurns
         self.isMirrored = isMirrored
-        self.pad0 = 0
+        self.bypassGrading = bypassGrading
+        self.pipelineBypassFlags = pipelineBypassFlags
+        self.pad1 = 0
+        self.pad2 = 0
+        self.pad3 = 0
         self.primaryBasic0 = primaryBasic0
         self.primaryBasic1 = primaryBasic1
         self.primaryLift = primaryLift
         self.primaryGamma = primaryGamma
         self.primaryGain = primaryGain
         self.cropRect = cropRect
+        self.hslRed = hslRed
+        self.hslOrange = hslOrange
+        self.hslYellow = hslYellow
+        self.hslGreen = hslGreen
+        self.hslAqua = hslAqua
+        self.hslBlue = hslBlue
+        self.hslPurple = hslPurple
+        self.hslMagenta = hslMagenta
     }
 }
 
@@ -401,11 +442,16 @@ public protocol VideoFrameRendering: AnyObject, Sendable {
     func updateWaveformDrawableSize(_ size: CGSize)
     func updateVideoOrientation(_ orientation: VideoDisplayOrientation)
     func updateGrade(_ grade: VideoGradeSettings, lutURL: URL?)
+    func updateBypassGrading(_ bypass: Bool)
     func updateWaveformMode(_ mode: WaveformDisplayMode, isVisible: Bool)
     func updateBackgroundGray(_ gray: Float)
     func submitPixelBuffer(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime)
     func renderCurrentFrame()
     func clearFrameAndFlushCache()
+}
+
+public extension VideoFrameRendering {
+    func updateBypassGrading(_ bypass: Bool) {}
 }
 
 /// Contract implemented by `VideoMetadataExtractor` (`hydrogen-2`).

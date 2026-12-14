@@ -40,6 +40,7 @@ public final class RawImageSource: @unchecked Sendable {
 
     public static func prewarmMetalPipelines(device: MTLDevice? = RawMetalDeviceContext.shared.device) {
         LibRawDecoder.prewarmMetalPipeline(device: device)
+        CanonFilmicCurveProcessor.prewarm(device: device)
     }
 
     public var nativeSize: CGSize {
@@ -942,23 +943,7 @@ public final class RawImageSource: @unchecked Sendable {
     }
 
     public static func applyCanonStandardFilmicCurve(_ image: CIImage) -> CIImage {
-        // Apply Canon Standard S-curve in perceptual sRGB space, then return to linear working space.
-        guard let toSRGB = CIFilter(name: "CILinearToSRGBToneCurve") else { return image }
-        toSRGB.setValue(image, forKey: kCIInputImageKey)
-        guard let srgbImage = toSRGB.outputImage else { return image }
-
-        guard let curve = CIFilter(name: "CIToneCurve") else { return image }
-        curve.setValue(srgbImage, forKey: kCIInputImageKey)
-        curve.setValue(CIVector(x: 0.00, y: 0.00), forKey: "inputPoint0")
-        curve.setValue(CIVector(x: 0.22, y: 0.14), forKey: "inputPoint1")
-        curve.setValue(CIVector(x: 0.50, y: 0.50), forKey: "inputPoint2")
-        curve.setValue(CIVector(x: 0.78, y: 0.82), forKey: "inputPoint3")
-        curve.setValue(CIVector(x: 1.00, y: 1.00), forKey: "inputPoint4")
-        guard let curvedSRGB = curve.outputImage else { return image }
-
-        guard let toLinear = CIFilter(name: "CISRGBToneCurveToLinear") else { return image }
-        toLinear.setValue(curvedSRGB, forKey: kCIInputImageKey)
-        return toLinear.outputImage ?? image
+        CanonFilmicCurveProcessor.apply(to: image)
     }
 }
 

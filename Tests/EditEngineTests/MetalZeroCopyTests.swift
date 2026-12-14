@@ -106,7 +106,7 @@ final class MetalZeroCopyTests: XCTestCase {
         let ctx = RenderContext.shared
         XCTAssertNotNil(ctx.metalDevice, "Expected shared MTLDevice on macOS")
         XCTAssertNotNil(ctx.commandQueue, "Expected shared MTLCommandQueue on macOS")
-        XCTAssertEqual(ctx.workingColorSpace.name, CGColorSpace.extendedLinearSRGB)
+        XCTAssertEqual(ctx.workingColorSpace.name, CGColorSpace.extendedLinearDisplayP3)
         XCTAssertEqual(ctx.displayColorSpace.name, CGColorSpace.displayP3)
         XCTAssertEqual(ctx.ciContext.workingFormat, .RGBAh)
     }

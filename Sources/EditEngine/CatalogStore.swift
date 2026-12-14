@@ -91,6 +91,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
     public var bookmarkData: Data?
     public var filename: String
     public var importedAt: Date
+    public var fileSizeBytes: Int64?
     public var metadata: CatalogMetadata?
     public var rating: Int
     public var flag: PickFlag
@@ -102,6 +103,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         bookmarkData: Data? = nil,
         filename: String,
         importedAt: Date = Date(),
+        fileSizeBytes: Int64? = nil,
         metadata: CatalogMetadata? = nil,
         rating: Int = 0,
         flag: PickFlag = .none,
@@ -112,10 +114,25 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         self.bookmarkData = bookmarkData
         self.filename = filename
         self.importedAt = importedAt
+        self.fileSizeBytes = fileSizeBytes
         self.metadata = metadata
         self.rating = rating
         self.flag = flag
         self.settings = settings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(UUID.self, forKey: .id)
+        self.originalPath = try container.decode(String.self, forKey: .originalPath)
+        self.bookmarkData = try container.decodeIfPresent(Data.self, forKey: .bookmarkData)
+        self.filename = try container.decode(String.self, forKey: .filename)
+        self.importedAt = try container.decode(Date.self, forKey: .importedAt)
+        self.fileSizeBytes = try container.decodeIfPresent(Int64.self, forKey: .fileSizeBytes)
+        self.metadata = try container.decodeIfPresent(CatalogMetadata.self, forKey: .metadata)
+        self.rating = try container.decodeIfPresent(Int.self, forKey: .rating) ?? 0
+        self.flag = try container.decodeIfPresent(PickFlag.self, forKey: .flag) ?? .none
+        self.settings = try container.decodeIfPresent(EditSettings.self, forKey: .settings) ?? .default
     }
 }
 
@@ -268,18 +285,33 @@ public enum CatalogStore {
     }
 
     public static func createBookmark(for url: URL) -> Data? {
-        if let data = try? url.bookmarkData(
-            options: [.withSecurityScope],
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        ) {
-            return data
+        do {
+            return try url.bookmarkData(
+                options: [.withSecurityScope],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        } catch {
+            NSLog(
+                "CatalogStore.createBookmark security-scoped fallback for %@: %@",
+                url.path,
+                error.localizedDescription
+            )
         }
-        return try? url.bookmarkData(
-            options: [],
-            includingResourceValuesForKeys: nil,
-            relativeTo: nil
-        )
+        do {
+            return try url.bookmarkData(
+                options: [],
+                includingResourceValuesForKeys: nil,
+                relativeTo: nil
+            )
+        } catch {
+            NSLog(
+                "CatalogStore.createBookmark plain fallback failed for %@: %@",
+                url.path,
+                error.localizedDescription
+            )
+            return nil
+        }
     }
 
     public static func resolveBookmark(_ data: Data) -> (url: URL, isStale: Bool, isSecurityScoped: Bool)? {

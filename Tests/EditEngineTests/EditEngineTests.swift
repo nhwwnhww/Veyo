@@ -311,8 +311,9 @@ final class EditEngineTests: XCTestCase {
         XCTAssertTrue(whiteHist.highlightsClipped)
         XCTAssertEqual(whiteHist.luminance[255], 1.0, accuracy: 1e-4)
 
-        // Pure saturated red should NOT trigger shadow or highlight clipping
-        let redImg = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 1.0, colorSpace: srgb)!)
+        // Pure saturated Display P3 red should NOT trigger shadow or highlight clipping
+        let p3 = CGColorSpace(name: CGColorSpace.displayP3)!
+        let redImg = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 1.0, colorSpace: p3)!)
             .cropped(to: CGRect(x: 0, y: 0, width: 32, height: 32))
         let redHist = HistogramCalculator.compute(redImg)
         XCTAssertEqual(redHist.red[255], 1.0, accuracy: 1e-4)

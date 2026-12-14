@@ -159,6 +159,40 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 return true
             }
 
+            if mods == [.command] && !hasShift,
+               let chars = event.charactersIgnoringModifiers?.lowercased(),
+               appState.activeModule == .develop {
+                switch chars {
+                case "b":
+                    if !event.isARepeat {
+                        workspace.splitTimelineClipAtPlayhead()
+                    }
+                    return true
+                case "c":
+                    if !event.isARepeat {
+                        workspace.copySelectedClipGrade()
+                    }
+                    return true
+                case "m":
+                    if !event.isARepeat {
+                        workspace.toggleMuteSelectedAudioClips()
+                    }
+                    return true
+                default:
+                    break
+                }
+            }
+
+            if mods == [.command, .option] && !hasShift,
+               let chars = event.charactersIgnoringModifiers?.lowercased(),
+               chars == "v",
+               appState.activeModule == .develop {
+                if !event.isARepeat {
+                    workspace.pasteGradeToSelectedClips()
+                }
+                return true
+            }
+
             if mods == [.command] {
                 switch event.keyCode {
                 case 123: // Cmd+Left: previous clip
@@ -210,6 +244,14 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 if appState.isFullscreenPreview {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         appState.isFullscreenPreview = false
+                    }
+                    return true
+                }
+                return false
+            case 42: // Backslash (`\`): Before / After bypass toggle in Edit / Color
+                if appState.activeModule == .develop && workspace.developTab != .export {
+                    if !event.isARepeat {
+                        workspace.toggleBeforeAfter()
                     }
                     return true
                 }
@@ -317,6 +359,14 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
             case "u":
                 workspace.setFlag(.none)
                 return true
+            case "\\":
+                if appState.activeModule == .develop && workspace.developTab != .export {
+                    if !event.isARepeat {
+                        workspace.toggleBeforeAfter()
+                    }
+                    return true
+                }
+                return false
             default:
                 return false
             }

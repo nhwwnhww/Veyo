@@ -204,6 +204,7 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
     public var grade: VideoGradeSettings
     public var crop: VideoCropSettings
     public var hasAudio: Bool
+    public var isAudioMuted: Bool
 
     public var durationSeconds: Double {
         max(Self.minimumDurationSeconds, trimEndSeconds - trimStartSeconds)
@@ -221,7 +222,8 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
         trimEndSeconds: Double,
         grade: VideoGradeSettings = .default,
         crop: VideoCropSettings = .full,
-        hasAudio: Bool = true
+        hasAudio: Bool = true,
+        isAudioMuted: Bool = false
     ) {
         let safeStart = (trimStartSeconds.isFinite && trimStartSeconds >= 0) ? trimStartSeconds : 0
         let safeEnd = trimEndSeconds.isFinite
@@ -235,6 +237,7 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
         self.grade = grade
         self.crop = crop
         self.hasAudio = hasAudio
+        self.isAudioMuted = isAudioMuted
     }
 
     public init(from decoder: Decoder) throws {
@@ -250,6 +253,92 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
         self.grade = try container.decodeIfPresent(VideoGradeSettings.self, forKey: .grade) ?? .default
         self.crop = try container.decodeIfPresent(VideoCropSettings.self, forKey: .crop) ?? .full
         self.hasAudio = try container.decodeIfPresent(Bool.self, forKey: .hasAudio) ?? true
+        self.isAudioMuted = try container.decodeIfPresent(Bool.self, forKey: .isAudioMuted) ?? false
+    }
+}
+
+/// An independent audio / BGM clip placed at any timestamp on an extra audio track (`A2`, `A3`, ...).
+public struct AudioClip: Codable, Identifiable, Equatable, Sendable {
+    public static let minimumDurationSeconds: Double = 0.05
+
+    public var id: UUID
+    public var sourcePath: String
+    public var bookmarkData: Data?
+    public var filename: String
+    public var trackID: UUID
+    public var startTime: Double
+    public var trimStart: Double
+    public var trimEnd: Double
+    public var sourceDuration: Double
+    public var isMuted: Bool
+    public var volume: Double
+
+    public var sourceURL: URL {
+        URL(fileURLWithPath: sourcePath).standardizedFileURL
+    }
+
+    public var durationSeconds: Double {
+        max(Self.minimumDurationSeconds, trimEnd - trimStart)
+    }
+
+    public var endTime: Double {
+        startTime + durationSeconds
+    }
+
+    public init(
+        id: UUID = UUID(),
+        sourcePath: String,
+        bookmarkData: Data? = nil,
+        filename: String? = nil,
+        trackID: UUID,
+        startTime: Double = 0,
+        trimStart: Double = 0,
+        trimEnd: Double,
+        sourceDuration: Double? = nil,
+        isMuted: Bool = false,
+        volume: Double = 1.0
+    ) {
+        let safeTrimStart = (trimStart.isFinite && trimStart >= 0) ? trimStart : 0
+        let safeTrimEnd = trimEnd.isFinite
+            ? max(safeTrimStart + Self.minimumDurationSeconds, trimEnd)
+            : (safeTrimStart + Self.minimumDurationSeconds)
+        let resolvedSourceDuration = sourceDuration.flatMap { ($0.isFinite && $0 > 0) ? max($0, safeTrimEnd) : nil }
+            ?? max(safeTrimEnd, Self.minimumDurationSeconds)
+
+        self.id = id
+        self.sourcePath = sourcePath
+        self.bookmarkData = bookmarkData
+        self.filename = filename ?? URL(fileURLWithPath: sourcePath).lastPathComponent
+        self.trackID = trackID
+        self.startTime = (startTime.isFinite && startTime >= 0) ? startTime : 0
+        self.trimStart = safeTrimStart
+        self.trimEnd = safeTrimEnd
+        self.sourceDuration = resolvedSourceDuration
+        self.isMuted = isMuted
+        self.volume = (volume.isFinite) ? min(max(0.0, volume), 2.0) : 1.0
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        self.sourcePath = try container.decode(String.self, forKey: .sourcePath)
+        self.bookmarkData = try container.decodeIfPresent(Data.self, forKey: .bookmarkData)
+        self.filename = try container.decodeIfPresent(String.self, forKey: .filename)
+            ?? URL(fileURLWithPath: self.sourcePath).lastPathComponent
+        self.trackID = try container.decode(UUID.self, forKey: .trackID)
+        let rawStart = try container.decodeIfPresent(Double.self, forKey: .startTime) ?? 0
+        let rawTrimStart = try container.decodeIfPresent(Double.self, forKey: .trimStart) ?? 0
+        let rawTrimEnd = try container.decodeIfPresent(Double.self, forKey: .trimEnd) ?? (rawTrimStart + 5.0)
+        self.startTime = (rawStart.isFinite && rawStart >= 0) ? rawStart : 0
+        self.trimStart = (rawTrimStart.isFinite && rawTrimStart >= 0) ? rawTrimStart : 0
+        self.trimEnd = rawTrimEnd.isFinite
+            ? max(self.trimStart + Self.minimumDurationSeconds, rawTrimEnd)
+            : (self.trimStart + Self.minimumDurationSeconds)
+        let rawSrcDur = try container.decodeIfPresent(Double.self, forKey: .sourceDuration) ?? self.trimEnd
+        self.sourceDuration = (rawSrcDur.isFinite && rawSrcDur > 0) ? max(rawSrcDur, self.trimEnd) : self.trimEnd
+        self.isMuted = try container.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+        let rawVol = try container.decodeIfPresent(Double.self, forKey: .volume) ?? 1.0
+        self.volume = rawVol.isFinite ? min(max(0.0, rawVol), 2.0) : 1.0
     }
 }
 
@@ -260,6 +349,7 @@ public struct TimelineTrack: Codable, Identifiable, Equatable, Sendable {
     public var isMuted: Bool
     public var isLocked: Bool
     public var clips: [TimelineClip]
+    public var audioClips: [AudioClip]
 
     public init(
         id: UUID = UUID(),
@@ -267,7 +357,8 @@ public struct TimelineTrack: Codable, Identifiable, Equatable, Sendable {
         kind: TimelineTrackKind,
         isMuted: Bool = false,
         isLocked: Bool = false,
-        clips: [TimelineClip] = []
+        clips: [TimelineClip] = [],
+        audioClips: [AudioClip] = []
     ) {
         self.id = id
         self.name = name
@@ -275,6 +366,7 @@ public struct TimelineTrack: Codable, Identifiable, Equatable, Sendable {
         self.isMuted = isMuted
         self.isLocked = isLocked
         self.clips = clips
+        self.audioClips = audioClips
     }
 
     public init(from decoder: Decoder) throws {
@@ -285,6 +377,7 @@ public struct TimelineTrack: Codable, Identifiable, Equatable, Sendable {
         self.isMuted = try container.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
         self.isLocked = try container.decodeIfPresent(Bool.self, forKey: .isLocked) ?? false
         self.clips = try container.decodeIfPresent([TimelineClip].self, forKey: .clips) ?? []
+        self.audioClips = try container.decodeIfPresent([AudioClip].self, forKey: .audioClips) ?? []
     }
 }
 
@@ -326,6 +419,22 @@ public struct VideoTimelineSequence: Codable, Equatable, Sendable {
         }
     }
 
+    public var allAudioTracks: [TimelineTrack] {
+        tracks.filter { $0.kind == .audio }
+    }
+
+    public var a1Track: TimelineTrack? {
+        allAudioTracks.first
+    }
+
+    public var extraAudioTracks: [TimelineTrack] {
+        Array(allAudioTracks.dropFirst())
+    }
+
+    public var allExtraAudioClips: [AudioClip] {
+        extraAudioTracks.flatMap(\.audioClips)
+    }
+
     public var isAudioTrackMuted: Bool {
         get {
             tracks.first(where: { $0.kind == .audio })?.isMuted ?? false
@@ -339,7 +448,29 @@ public struct VideoTimelineSequence: Codable, Equatable, Sendable {
     }
 
     public var totalDurationSeconds: Double {
-        v1Clips.last?.timelineEndSeconds ?? 0
+        let videoEnd = v1Clips.last?.timelineEndSeconds ?? 0
+        let extraAudioEnd = allExtraAudioClips.map(\.endTime).max() ?? 0
+        return max(videoEnd, extraAudioEnd)
+    }
+
+    public func audioTrack(id: UUID) -> TimelineTrack? {
+        tracks.first(where: { $0.id == id && $0.kind == .audio })
+    }
+
+    @discardableResult
+    public mutating func addAudioTrack() -> TimelineTrack {
+        ensureDefaultTracks()
+        let nextNumber = allAudioTracks.count + 1
+        let newTrack = TimelineTrack(name: "A\(nextNumber)", kind: .audio)
+        tracks.append(newTrack)
+        return newTrack
+    }
+
+    public mutating func toggleAudioTrackMute(trackID: UUID) {
+        ensureDefaultTracks()
+        if let idx = tracks.firstIndex(where: { $0.id == trackID && $0.kind == .audio }) {
+            tracks[idx].isMuted.toggle()
+        }
     }
 
     public mutating func recomputeOffsets() {

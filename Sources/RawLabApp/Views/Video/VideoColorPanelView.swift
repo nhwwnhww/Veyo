@@ -78,20 +78,42 @@ private struct VideoColorInspectorContent: View {
     }
 
     var body: some View {
-        ScrollView(.vertical) {
-            LazyVStack(spacing: 0) {
-                switch mode {
-                case .edit:
-                    colorManagementSection
-                    lutSection
-                    cropSection
-                    clipInfoSection
-                case .color:
-                    colorTargetBanner
-                    primaryWheelsSection
-                    basicSection
-                case .export:
-                    EmptyView()
+        VStack(spacing: 0) {
+            if mode == .color {
+                colorTabBar
+            }
+
+            ScrollView(.vertical) {
+                VStack(spacing: 0) {
+                    switch mode {
+                    case .edit:
+                        colorManagementSection
+                        lutSection
+                        cropSection
+                        clipInfoSection
+                    case .color:
+                        switch workspace.activeColorTab {
+                        case .primary:
+                            primaryWheelsSection
+                            basicSection
+                        case .curves:
+                            VideoCurvesSectionView(
+                                workspace: workspace,
+                                curves: activeGrade.curves
+                            )
+                        case .hsl:
+                            VideoHSLSectionView(
+                                workspace: workspace,
+                                hsl: activeGrade.hsl
+                            )
+                        case .mask:
+                            colorMaskPlaceholderView
+                        case .presets:
+                            VideoLookPresetsSectionView(workspace: workspace)
+                        }
+                    case .export:
+                        EmptyView()
+                    }
                 }
             }
         }
@@ -101,33 +123,109 @@ private struct VideoColorInspectorContent: View {
         }
     }
 
-    @ViewBuilder
-    private var colorTargetBanner: some View {
-        let selectedCount = workspace.selectedTimelineClipIDs.count
-        HStack(spacing: 6) {
-            Image(systemName: selectedCount > 1 ? "square.stack.3d.up.fill" : "film")
-                .font(.system(size: 10.5))
-                .foregroundStyle(DevelopTheme.accent)
-            Text(
-                selectedCount > 1
-                    ? "Grading \(selectedCount) Selected Clips"
-                    : (sourceClip?.filename ?? "Active Clip")
-            )
-            .font(DevelopTheme.subheaderFont)
-            .foregroundStyle(DevelopTheme.labelPrimary)
-            .lineLimit(1)
-            .truncationMode(.middle)
-            Spacer()
+    private var colorTabBar: some View {
+        HStack(spacing: 3) {
+            ForEach(VideoColorTab.allCases) { tab in
+                colorTabPill(for: tab)
+            }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(DevelopTheme.sectionHeaderBackground)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity)
+        .background(Color(white: 0.115))
         .overlay(
             Rectangle()
                 .frame(height: 1)
                 .foregroundStyle(DevelopTheme.divider),
             alignment: .bottom
         )
+    }
+
+    private func colorTabPill(for tab: VideoColorTab) -> some View {
+        let isSelected = workspace.activeColorTab == tab
+        let bypassStage = tab.bypassStage
+        let isBypassed = bypassStage.map { activeGrade.pipelineBypass.contains($0) } ?? false
+
+        return HStack(spacing: 3) {
+            if let stage = bypassStage {
+                Button {
+                    workspace.togglePipelineStageBypass(stage)
+                } label: {
+                    Circle()
+                        .fill(
+                            isBypassed
+                                ? Color(white: 0.32)
+                                : (stage == .mask ? Color.gray.opacity(0.65) : Color.orange)
+                        )
+                        .frame(width: 6.5, height: 6.5)
+                        .frame(width: 11, height: 14)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(isBypassed ? "Enable \(tab.displayName)" : "Bypass \(tab.displayName)")
+            }
+
+            Button {
+                workspace.activeColorTab = tab
+            } label: {
+                Text(tab.displayName)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                    .foregroundStyle(
+                        isSelected
+                            ? .white
+                            : (isBypassed ? DevelopTheme.labelMuted : DevelopTheme.labelSecondary)
+                    )
+                    .strikethrough(isBypassed && !isSelected)
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 4)
+        .background(
+            isSelected
+                ? DevelopTheme.accent.opacity(0.28)
+                : Color(white: 0.15)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: Layout.badgeCornerRadius)
+                .stroke(
+                    isSelected ? DevelopTheme.accent : DevelopTheme.border.opacity(0.65),
+                    lineWidth: isSelected ? 1.1 : 0.8
+                )
+        )
+        .cornerRadius(Layout.badgeCornerRadius)
+    }
+
+    private var colorMaskPlaceholderView: some View {
+        let isMaskBypassed = activeGrade.pipelineBypass.contains(.mask)
+        return VStack(spacing: 10) {
+            Spacer(minLength: 36)
+            Image(systemName: "circle.dashed.inset.filled")
+                .font(.system(size: 28))
+                .foregroundStyle(DevelopTheme.labelMuted)
+            Text("Local Masking")
+                .font(DevelopTheme.sectionHeaderFont)
+                .foregroundStyle(DevelopTheme.labelPrimary)
+            Text("Power windows & AI subject masks are reserved for the next release.")
+                .font(.system(size: 11))
+                .foregroundStyle(DevelopTheme.labelSecondary)
+                .multilineTextAlignment(.center)
+                .padding(.horizontal, 24)
+            if isMaskBypassed {
+                Text("Mask Stage Bypassed")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.14))
+                    .cornerRadius(4)
+            }
+            Spacer(minLength: 36)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(16)
     }
 
     // MARK: - Color Management

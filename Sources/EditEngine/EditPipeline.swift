@@ -43,15 +43,14 @@ public final class EditPipeline: @unchecked Sendable {
         let contrastBits: UInt64
         let whitesBits: UInt64
         let blacksBits: UInt64
-        let positiveHighlightsBits: UInt64
+        let highlightsBits: UInt64
         let pointBits: [UInt64]
 
         init(settings: EditSettings) {
             self.contrastBits = settings.contrast.bitPattern
             self.whitesBits = settings.whites.bitPattern
             self.blacksBits = settings.blacks.bitPattern
-            let posHighlights = max(0.0, settings.highlights)
-            self.positiveHighlightsBits = posHighlights.bitPattern
+            self.highlightsBits = settings.highlights.bitPattern
             var pts: [UInt64] = []
             pts.reserveCapacity(settings.toneCurve.points.count * 2)
             for pt in settings.toneCurve.points {
@@ -75,7 +74,6 @@ public final class EditPipeline: @unchecked Sendable {
     private let cachedToneLUTs = LRUCache<ToneLUTKey, Data>(capacity: 8)
     private var cachedPreviewBase: BakedBaseTexture?
     private var cachedFullBase: BakedBaseTexture?
-    private var cachedHSL: (hsl: HSLAdjustments, cubeData: Data)?
     private var _baseTextureBakeCount: Int = 0
     private var _baseTextureBakeAttempts: Int = 0
     private var _toneLUTBuildCount: Int = 0
@@ -109,9 +107,6 @@ public final class EditPipeline: @unchecked Sendable {
         defer { lock.unlock() }
         return cachedFullBase != nil
     }
-
-    private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
-        ?? CGColorSpaceCreateDeviceRGB()
 
     public init(source: RawImageSource) {
         self.source = source
@@ -469,21 +464,17 @@ public final class EditPipeline: @unchecked Sendable {
 
     private func applyHighlightsAndShadows(_ image: CIImage, settings: EditSettings) -> CIImage {
         let needsShadow = abs(settings.shadows) > 1e-6
-        let needsHighlightRecovery = settings.highlights < -1e-6
-        guard needsShadow || needsHighlightRecovery else {
+        guard needsShadow,
+              let filter = CIFilter(name: "CIHighlightShadowAdjust") else {
             return image
         }
 
-        guard let filter = CIFilter(name: "CIHighlightShadowAdjust") else {
-            return image
-        }
-
+        // Negative highlights are handled smoothly in extendedLinearDisplayP3 by WideGamutToneProcessor
+        // so > 1.0 linear highlights are never magnified or clipped here.
         let shadowAmount = (settings.shadows / 100.0) * 0.85
-        let highlightAmount = 1.0 + (min(0.0, settings.highlights) / 100.0) * 0.70
-
         filter.setValue(image, forKey: kCIInputImageKey)
         filter.setValue(shadowAmount, forKey: "inputShadowAmount")
-        filter.setValue(highlightAmount, forKey: "inputHighlightAmount")
+        filter.setValue(1.0, forKey: "inputHighlightAmount")
         return filter.outputImage?.cropped(to: image.extent) ?? image
     }
 
@@ -491,7 +482,7 @@ public final class EditPipeline: @unchecked Sendable {
         let hasToneAdjustments = abs(settings.contrast) > 1e-6
             || abs(settings.whites) > 1e-6
             || abs(settings.blacks) > 1e-6
-            || settings.highlights > 1e-6
+            || abs(settings.highlights) > 1e-6
             || !settings.toneCurve.isLinear
         guard hasToneAdjustments else {
             return image
@@ -502,7 +493,7 @@ public final class EditPipeline: @unchecked Sendable {
         if let cached = cachedToneLUTs.get(key) {
             curveData = cached
         } else {
-            guard let built = ToneCurveLUT.buildCombinedCurveData(settings: settings) else {
+            guard let built = ToneCurveLUT.buildCombined1DLUTData(settings: settings) else {
                 return image
             }
             lock.lock()
@@ -512,14 +503,12 @@ public final class EditPipeline: @unchecked Sendable {
             curveData = built
         }
 
-        guard let filter = CIFilter(name: "CIColorCurves") else {
-            return image
-        }
-        filter.setValue(image, forKey: kCIInputImageKey)
-        filter.setValue(curveData, forKey: "inputCurvesData")
-        filter.setValue(CIVector(x: 0.0, y: 1.0), forKey: "inputCurvesDomain")
-        filter.setValue(Self.sRGBColorSpace, forKey: "inputColorSpace")
-        return filter.outputImage?.cropped(to: image.extent) ?? image
+        let highlightRecovery = max(0.0, -settings.highlights / 100.0)
+        return WideGamutToneProcessor.apply(
+            to: image,
+            lutData: curveData,
+            highlightRecovery: highlightRecovery
+        )
     }
 
     private func applyPresence(_ image: CIImage, settings: EditSettings, scaleFactor: Double) -> CIImage {
@@ -624,32 +613,7 @@ public final class EditPipeline: @unchecked Sendable {
     }
 
     private func applyHSL(_ image: CIImage, hsl: HSLAdjustments) -> CIImage {
-        guard !hsl.isIdentity else {
-            return image
-        }
-
-        let cubeData: Data
-        lock.lock()
-        if let cached = cachedHSL, cached.hsl == hsl {
-            cubeData = cached.cubeData
-            lock.unlock()
-        } else {
-            lock.unlock()
-            let built = HSLCubeLUT.buildCubeData(for: hsl)
-            lock.lock()
-            cachedHSL = (hsl, built)
-            lock.unlock()
-            cubeData = built
-        }
-
-        guard let filter = CIFilter(name: "CIColorCubeWithColorSpace") else {
-            return image
-        }
-        filter.setValue(image, forKey: kCIInputImageKey)
-        filter.setValue(HSLCubeLUT.dimension, forKey: "inputCubeDimension")
-        filter.setValue(cubeData, forKey: "inputCubeData")
-        filter.setValue(Self.sRGBColorSpace, forKey: "inputColorSpace")
-        return filter.outputImage?.cropped(to: image.extent) ?? image
+        AnalyticHSLProcessor.apply(to: image, hsl: hsl)
     }
 
     private func applyVignette(_ image: CIImage, amount: Double) -> CIImage {

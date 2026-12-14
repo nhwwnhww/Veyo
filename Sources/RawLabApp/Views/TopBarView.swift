@@ -7,7 +7,7 @@ struct TopBarView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            // Left: Moving Brand, Photo | Video Toggle, Counts & Toast
+            // Left: Veyo Brand, Photo | Video Toggle, Counts & Toast
             HStack(spacing: 10) {
                 HStack(spacing: 6) {
                     Image(systemName: "camera.aperture")
