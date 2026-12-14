@@ -24,13 +24,41 @@ public struct CanvasOverlayOptions: Sendable, Equatable {
 }
 
 public final class EditPipeline: @unchecked Sendable {
-    private struct BaseTextureKey: Equatable {
+    private struct BaseTextureKey: Hashable {
         let scaleFactorBits: UInt64
         let builtInLensCorrection: Bool
 
         init(scaleFactor: Double, builtInLensCorrection: Bool) {
             self.scaleFactorBits = scaleFactor.bitPattern
             self.builtInLensCorrection = builtInLensCorrection
+        }
+    }
+
+    private struct BaseFlightKey: Hashable {
+        let isFull: Bool
+        let baseKey: BaseTextureKey
+    }
+
+    private struct ToneLUTKey: Hashable {
+        let contrastBits: UInt64
+        let whitesBits: UInt64
+        let blacksBits: UInt64
+        let positiveHighlightsBits: UInt64
+        let pointBits: [UInt64]
+
+        init(settings: EditSettings) {
+            self.contrastBits = settings.contrast.bitPattern
+            self.whitesBits = settings.whites.bitPattern
+            self.blacksBits = settings.blacks.bitPattern
+            let posHighlights = max(0.0, settings.highlights)
+            self.positiveHighlightsBits = posHighlights.bitPattern
+            var pts: [UInt64] = []
+            pts.reserveCapacity(settings.toneCurve.points.count * 2)
+            for pt in settings.toneCurve.points {
+                pts.append(pt.x.bitPattern)
+                pts.append(pt.y.bitPattern)
+            }
+            self.pointBits = pts
         }
     }
 
@@ -43,15 +71,43 @@ public final class EditPipeline: @unchecked Sendable {
     public let source: RawImageSource
 
     private let lock = NSLock()
+    private let baseTextureSingleFlight = SingleFlight<BaseFlightKey, CIImage>()
+    private let cachedToneLUTs = LRUCache<ToneLUTKey, Data>(capacity: 8)
     private var cachedPreviewBase: BakedBaseTexture?
     private var cachedFullBase: BakedBaseTexture?
     private var cachedHSL: (hsl: HSLAdjustments, cubeData: Data)?
     private var _baseTextureBakeCount: Int = 0
+    private var _baseTextureBakeAttempts: Int = 0
+    private var _toneLUTBuildCount: Int = 0
 
     internal var baseTextureBakeCount: Int {
         lock.lock()
         defer { lock.unlock() }
         return _baseTextureBakeCount
+    }
+
+    internal var baseTextureBakeAttempts: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _baseTextureBakeAttempts
+    }
+
+    internal var toneLUTBuildCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _toneLUTBuildCount
+    }
+
+    public var hasCachedPreviewBase: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedPreviewBase != nil
+    }
+
+    public var hasCachedFullBase: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return cachedFullBase != nil
     }
 
     private static let sRGBColorSpace = CGColorSpace(name: CGColorSpace.sRGB)
@@ -112,6 +168,8 @@ public final class EditPipeline: @unchecked Sendable {
         if includeCrop {
             image = Self.applyCropRect(image, crop: settings.crop)
         }
+        image = Self.normalizedCroppedImage(image)
+        let targetExtent = image.extent
         if overlays.showHighlightClipping || overlays.showShadowClipping {
             image = ClippingOverlayRenderer.apply(
                 to: image,
@@ -135,6 +193,9 @@ public final class EditPipeline: @unchecked Sendable {
                 crop: overlayCrop,
                 baseDirectory: overlays.maskBaseDirectory
             )
+        }
+        if !targetExtent.isEmpty, !targetExtent.isInfinite {
+            image = image.cropped(to: targetExtent)
         }
         return image
     }
@@ -164,11 +225,12 @@ public final class EditPipeline: @unchecked Sendable {
 
         // Normalize origin to (0, 0) cleanly if needed
         let rawExtent = image.extent
-        if rawExtent.origin != .zero {
+        if !rawExtent.isEmpty, !rawExtent.isInfinite, rawExtent.origin != .zero {
             image = image.transformed(
                 by: CGAffineTransform(translationX: -rawExtent.origin.x, y: -rawExtent.origin.y)
             )
         }
+        let baseExtent = CGRect(origin: .zero, size: image.extent.size)
 
         // GPU WB + Exposure + (LibRaw) Canon Standard filmic base curve for ALL modes
         image = applyWBAndExposure(image, settings: settings)
@@ -218,10 +280,14 @@ public final class EditPipeline: @unchecked Sendable {
         // Local AI Masks (applied in upright pre-crop coordinates)
         image = applyMasks(image, masks: settings.masks, scaleFactor: scaleFactor)
 
+        if !baseExtent.isEmpty, !baseExtent.isInfinite {
+            image = image.cropped(to: baseExtent)
+        }
+
         // Geometry (quarterTurns, flip, straighten)
         image = Self.applyPreCropGeometry(image, crop: settings.crop)
 
-        return image
+        return Self.normalizedCroppedImage(image)
     }
 
     // MARK: - Decode & Persistent GPU Texture Cache
@@ -258,54 +324,80 @@ public final class EditPipeline: @unchecked Sendable {
             builtInLensCorrection: builtInLensCorrection
         )
 
-        lock.lock()
+        let isFull: Bool
         switch quality {
         case .preview:
-            if let cached = cachedPreviewBase, cached.key == key {
-                lock.unlock()
-                return cached.image
-            }
+            isFull = false
         case .full:
-            if let cached = cachedFullBase, cached.key == key {
-                lock.unlock()
-                return cached.image
+            isFull = true
+        }
+
+        func cachedImageLocked() -> CIImage? {
+            if isFull {
+                if let cached = cachedFullBase, cached.key == key {
+                    return cached.image
+                }
+            } else {
+                if let cached = cachedPreviewBase, cached.key == key {
+                    return cached.image
+                }
             }
+            return nil
+        }
+
+        lock.lock()
+        if let cached = cachedImageLocked() {
+            lock.unlock()
+            return cached
         }
         lock.unlock()
 
-        let rawBase = try source.makeBaseLinearImage(
-            scaleFactor: scaleFactor,
-            applyBuiltInLensCorrection: builtInLensCorrection
-        )
+        let flightKey = BaseFlightKey(isFull: isFull, baseKey: key)
+        return try baseTextureSingleFlight.run(for: flightKey) {
+            lock.lock()
+            if let existing = cachedImageLocked() {
+                lock.unlock()
+                return existing
+            }
+            _baseTextureBakeAttempts += 1
+            lock.unlock()
 
-        let entry: BakedBaseTexture
-        if let baked = RenderContext.shared.bakeToMTLTexture(rawBase) {
-            entry = BakedBaseTexture(key: key, texture: baked.texture, image: baked.image)
-        } else {
-            entry = BakedBaseTexture(
-                key: key,
-                texture: nil,
-                image: rawBase.insertingIntermediate(cache: true)
+            let rawBase = try source.makeBaseLinearImage(
+                scaleFactor: scaleFactor,
+                applyBuiltInLensCorrection: builtInLensCorrection
             )
-        }
 
-        lock.lock()
-        defer { lock.unlock() }
-        switch quality {
-        case .preview:
-            if let existing = cachedPreviewBase, existing.key == key {
-                return existing.image
+            let entry: BakedBaseTexture
+            if let baked = RenderContext.shared.bakeToMTLTexture(rawBase) {
+                entry = BakedBaseTexture(key: key, texture: baked.texture, image: baked.image)
+            } else {
+                entry = BakedBaseTexture(
+                    key: key,
+                    texture: nil,
+                    image: rawBase.insertingIntermediate(cache: true)
+                )
             }
-            cachedPreviewBase = entry
-            _baseTextureBakeCount += 1
-        case .full:
-            if let existing = cachedFullBase, existing.key == key {
-                return existing.image
+
+            lock.lock()
+            let shouldEvictSourceCache: Bool
+            if let existing = cachedImageLocked() {
+                lock.unlock()
+                return existing
             }
-            cachedFullBase = entry
+            if isFull {
+                cachedFullBase = entry
+            } else {
+                cachedPreviewBase = entry
+            }
             _baseTextureBakeCount += 1
+            shouldEvictSourceCache = (entry.texture != nil)
+            lock.unlock()
+
+            if shouldEvictSourceCache {
+                source.evictDecodedCache(forScaleFactor: scaleFactor)
+            }
+            return entry.image
         }
-        return entry.image
     }
 
     // MARK: - Pipeline Stages
@@ -396,9 +488,30 @@ public final class EditPipeline: @unchecked Sendable {
     }
 
     private func applyCombinedToneLUT(_ image: CIImage, settings: EditSettings) -> CIImage {
-        guard let curveData = ToneCurveLUT.buildCombinedCurveData(settings: settings) else {
+        let hasToneAdjustments = abs(settings.contrast) > 1e-6
+            || abs(settings.whites) > 1e-6
+            || abs(settings.blacks) > 1e-6
+            || settings.highlights > 1e-6
+            || !settings.toneCurve.isLinear
+        guard hasToneAdjustments else {
             return image
         }
+
+        let key = ToneLUTKey(settings: settings)
+        let curveData: Data
+        if let cached = cachedToneLUTs.get(key) {
+            curveData = cached
+        } else {
+            guard let built = ToneCurveLUT.buildCombinedCurveData(settings: settings) else {
+                return image
+            }
+            lock.lock()
+            _toneLUTBuildCount += 1
+            lock.unlock()
+            cachedToneLUTs.set(key, value: built)
+            curveData = built
+        }
+
         guard let filter = CIFilter(name: "CIColorCurves") else {
             return image
         }
@@ -785,5 +898,20 @@ public final class EditPipeline: @unchecked Sendable {
         return image
             .cropped(to: rect)
             .transformed(by: CGAffineTransform(translationX: -rect.origin.x, y: -rect.origin.y))
+            .cropped(to: CGRect(x: 0, y: 0, width: pxW, height: pxH))
+    }
+
+    private static func normalizedCroppedImage(_ image: CIImage) -> CIImage {
+        let extent = image.extent
+        guard !extent.isEmpty, !extent.isInfinite, !extent.isNull else {
+            return image
+        }
+        var current = image
+        if extent.origin != .zero {
+            current = current.transformed(
+                by: CGAffineTransform(translationX: -extent.origin.x, y: -extent.origin.y)
+            )
+        }
+        return current.cropped(to: CGRect(origin: .zero, size: extent.size))
     }
 }

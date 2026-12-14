@@ -2,8 +2,21 @@ import Foundation
 import CoreImage
 import CoreGraphics
 import CLibRaw
+import Metal
+
+private struct RGB16ConvertUniforms {
+    var width: UInt32
+    var height: UInt32
+}
 
 enum LibRawDecoder {
+    private static let pipelineLock = NSLock()
+    private static var pipelinesByDevice: [ObjectIdentifier: MTLComputePipelineState] = [:]
+
+    static func prewarmMetalPipeline(device: MTLDevice? = RawMetalDeviceContext.shared.device) {
+        guard let device else { return }
+        _ = try? computePipeline(for: device)
+    }
     struct ProbeResult: Sendable {
         let pixelWidth: Int
         let pixelHeight: Int
@@ -155,10 +168,47 @@ enum LibRawDecoder {
         }
 
         let srcBase = UnsafeRawPointer(memImage).advanced(by: dataOffset)
+        return try convertRGB16ToCIImage(
+            rgb16Pointer: srcBase,
+            width: width,
+            height: height,
+            useMetal: true
+        ).image
+    }
+
+    internal static func convertRGB16ToCIImage(
+        rgb16Pointer: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        useMetal: Bool = true
+    ) throws -> (image: CIImage, usedMetal: Bool, texture: MTLTexture?) {
+        guard width > 0, height > 0 else {
+            throw RawDecodeError.decodeFailed("Invalid LibRaw bitmap dimensions \(width)x\(height)")
+        }
+
+        let colorSpace = CGColorSpace(name: CGColorSpace.linearSRGB) ?? CGColorSpaceCreateDeviceRGB()
+
+        if useMetal,
+           let device = RawMetalDeviceContext.shared.device,
+           let queue = RawMetalDeviceContext.shared.commandQueue,
+           let pipeline = try? computePipeline(for: device),
+           let result = convertRGB16WithMetal(
+               rgb16Pointer: rgb16Pointer,
+               width: width,
+               height: height,
+               colorSpace: colorSpace,
+               device: device,
+               queue: queue,
+               pipeline: pipeline
+           ) {
+            return (result.image, true, result.texture)
+        }
+
+        let pixelCount = width * height
         var rgbaData = Data(count: pixelCount * 8)
         rgbaData.withUnsafeMutableBytes { dstRaw in
             guard let dstBase = dstRaw.baseAddress?.assumingMemoryBound(to: UInt16.self) else { return }
-            let src = srcBase.bindMemory(to: UInt16.self, capacity: pixelCount * 3)
+            let src = rgb16Pointer.bindMemory(to: UInt16.self, capacity: pixelCount * 3)
             var s = 0
             var d = 0
             for _ in 0..<pixelCount {
@@ -171,7 +221,6 @@ enum LibRawDecoder {
             }
         }
 
-        let colorSpace = CGColorSpace(name: CGColorSpace.linearSRGB) ?? CGColorSpaceCreateDeviceRGB()
         var image = CIImage(
             bitmapData: rgbaData,
             bytesPerRow: width * 8,
@@ -184,8 +233,125 @@ enum LibRawDecoder {
                 by: CGAffineTransform(translationX: -image.extent.origin.x, y: -image.extent.origin.y)
             )
         }
-        return image
+        return (image, false, nil)
     }
+
+    private static func convertRGB16WithMetal(
+        rgb16Pointer: UnsafeRawPointer,
+        width: Int,
+        height: Int,
+        colorSpace: CGColorSpace,
+        device: MTLDevice,
+        queue: MTLCommandQueue,
+        pipeline: MTLComputePipelineState
+    ) -> (image: CIImage, texture: MTLTexture)? {
+        let byteCount = width * height * 3 * MemoryLayout<UInt16>.size
+        guard let sharedBuffer = device.makeBuffer(
+            bytes: rgb16Pointer,
+            length: byteCount,
+            options: .storageModeShared
+        ) else {
+            return nil
+        }
+
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead, .shaderWrite]
+        descriptor.storageMode = .private
+
+        guard let texture = device.makeTexture(descriptor: descriptor),
+              let commandBuffer = queue.makeCommandBuffer(),
+              let encoder = commandBuffer.makeComputeCommandEncoder() else {
+            return nil
+        }
+
+        var uniforms = RGB16ConvertUniforms(width: UInt32(width), height: UInt32(height))
+        encoder.setComputePipelineState(pipeline)
+        encoder.setBuffer(sharedBuffer, offset: 0, index: 0)
+        encoder.setTexture(texture, index: 0)
+        encoder.setBytes(&uniforms, length: MemoryLayout<RGB16ConvertUniforms>.stride, index: 1)
+
+        let w = pipeline.threadExecutionWidth
+        let h = max(1, pipeline.maxTotalThreadsPerThreadgroup / w)
+        encoder.dispatchThreads(
+            MTLSize(width: width, height: height, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: w, height: h, depth: 1)
+        )
+        encoder.endEncoding()
+
+        commandBuffer.addCompletedHandler { [sharedBuffer] cb in
+            _ = sharedBuffer
+            if cb.status == .error, let err = cb.error {
+                NSLog("RawLab: rgb16ToRGBA16Float command buffer error: %@", err.localizedDescription)
+            }
+        }
+        commandBuffer.commit()
+
+        guard commandBuffer.status != .error,
+              var image = CIImage(mtlTexture: texture, options: [.colorSpace: colorSpace]) else {
+            return nil
+        }
+        if image.extent.origin != .zero {
+            image = image.transformed(
+                by: CGAffineTransform(translationX: -image.extent.origin.x, y: -image.extent.origin.y)
+            )
+        }
+        return (image, texture)
+    }
+
+    private static func computePipeline(for device: MTLDevice) throws -> MTLComputePipelineState {
+        let key = ObjectIdentifier(device)
+        pipelineLock.lock()
+        if let cached = pipelinesByDevice[key] {
+            pipelineLock.unlock()
+            return cached
+        }
+        pipelineLock.unlock()
+
+        let library = try device.makeLibrary(source: metalShaderSource, options: nil)
+        guard let fn = library.makeFunction(name: "rgb16ToRGBA16Float") else {
+            throw RawDecodeError.decodeFailed("Missing Metal function rgb16ToRGBA16Float")
+        }
+        let state = try device.makeComputePipelineState(function: fn)
+
+        pipelineLock.lock()
+        pipelinesByDevice[key] = state
+        pipelineLock.unlock()
+        return state
+    }
+
+    private static let metalShaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    struct RGB16ConvertUniforms {
+        uint width;
+        uint height;
+    };
+
+    kernel void rgb16ToRGBA16Float(
+        device const ushort *src [[buffer(0)]],
+        texture2d<half, access::write> dst [[texture(0)]],
+        constant RGB16ConvertUniforms &u [[buffer(1)]],
+        uint2 gid [[thread_position_in_grid]]
+    ) {
+        if (gid.x >= u.width || gid.y >= u.height) {
+            return;
+        }
+        uint srcIdx = (gid.y * u.width + gid.x) * 3u;
+        constexpr float inv65535 = 1.0f / 65535.0f;
+        half r = half(float(src[srcIdx]) * inv65535);
+        half g = half(float(src[srcIdx + 1u]) * inv65535);
+        half b = half(float(src[srcIdx + 2u]) * inv65535);
+        // LibRaw bitmap is top-down (row 0 = visual top); CIImage(mtlTexture:)
+        // reads row 0 as Core Image y = 0 (visual bottom), so flip Y on write.
+        dst.write(half4(r, g, b, half(1.0h)), uint2(gid.x, u.height - 1u - gid.y));
+    }
+    """
 
     @discardableResult
     private static func applyOpticalBlackCorrectionIfNeeded(_ raw: UnsafeMutablePointer<libraw_data_t>) -> Double? {

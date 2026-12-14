@@ -470,7 +470,11 @@ final class RawCoreTests: XCTestCase {
         XCTAssertLessThan(cachedTime, 0.05)
 
         // Render and verify non-black pixels, no purple/magenta cast, and proper shadow black floor
-        let ctx = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+        let ctx: CIContext = if let queue = RawMetalDeviceContext.shared.commandQueue {
+            CIContext(mtlCommandQueue: queue, options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+        } else {
+            CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+        }
         let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
         let cg = try XCTUnwrap(ctx.createCGImage(cachedCI, from: cachedCI.extent, format: .RGBA8, colorSpace: srgb))
         XCTAssertEqual(cg.width, Int(cachedCI.extent.width.rounded()))
@@ -904,5 +908,298 @@ final class RawCoreTests: XCTestCase {
 
         let empty = PhotoMetadata(cameraMake: " ", cameraModel: nil)
         XCTAssertNil(empty.displayCameraName)
+    }
+
+    func testLightweightMetadataParsesISOSpeedAndRecommendedExposureIndex() throws {
+        func writeJPEGWithExif(_ exif: [CFString: Any], name: String) throws -> URL {
+            let url = tempDir.appendingPathComponent(name)
+            let cgImage = makeTestCGImage(width: 64, height: 48, bitsPerComponent: 8)
+            let dest = try XCTUnwrap(CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil))
+            let props: [CFString: Any] = [
+                kCGImagePropertyExifDictionary: exif
+            ]
+            CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+            XCTAssertTrue(CGImageDestinationFinalize(dest))
+            return url
+        }
+
+        let isoSpeedURL = try writeJPEGWithExif(
+            [kCGImagePropertyExifISOSpeed: 320],
+            name: "iso_speed.jpg"
+        )
+        let meta1 = try XCTUnwrap(RawImageSource.extractLightweightMetadata(from: isoSpeedURL))
+        XCTAssertEqual(meta1.iso, 320)
+        XCTAssertEqual(meta1.pixelWidth, 64)
+        XCTAssertEqual(meta1.pixelHeight, 48)
+
+        let reiURL = try writeJPEGWithExif(
+            [kCGImagePropertyExifRecommendedExposureIndex: 640],
+            name: "rei_speed.jpg"
+        )
+        let meta2 = try XCTUnwrap(RawImageSource.extractLightweightMetadata(from: reiURL))
+        XCTAssertEqual(meta2.iso, 640)
+    }
+
+    func testSingleFlightDeduplicatesConcurrentCallsAndPropagatesErrors() throws {
+        enum SampleError: Error, Equatable {
+            case simulatedFailure
+        }
+
+        let sf = SingleFlight<String, Int>()
+        let countLock = NSLock()
+        var executionCount = 0
+
+        let group = DispatchGroup()
+        let resultsLock = NSLock()
+        var results: [Int] = []
+
+        for _ in 0..<8 {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                if let value = try? sf.run(for: "key-a", work: {
+                    Thread.sleep(forTimeInterval: 0.03)
+                    countLock.lock()
+                    executionCount += 1
+                    countLock.unlock()
+                    return 42
+                }) {
+                    resultsLock.lock()
+                    results.append(value)
+                    resultsLock.unlock()
+                }
+            }
+        }
+        group.wait()
+
+        XCTAssertEqual(executionCount, 1)
+        XCTAssertEqual(results.count, 8)
+        XCTAssertTrue(results.allSatisfy { $0 == 42 })
+
+        // Distinct key executes independently
+        let second = try sf.run(for: "key-b") {
+            countLock.lock()
+            executionCount += 1
+            countLock.unlock()
+            return 99
+        }
+        XCTAssertEqual(second, 99)
+        XCTAssertEqual(executionCount, 2)
+
+        // Errors propagate to all waiters and clean up in-flight state for retry
+        var failCount = 0
+        var caughtErrors = 0
+        let errGroup = DispatchGroup()
+        for _ in 0..<4 {
+            errGroup.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { errGroup.leave() }
+                do {
+                    _ = try sf.run(for: "key-err") {
+                        Thread.sleep(forTimeInterval: 0.03)
+                        countLock.lock()
+                        failCount += 1
+                        countLock.unlock()
+                        throw SampleError.simulatedFailure
+                    }
+                } catch SampleError.simulatedFailure {
+                    resultsLock.lock()
+                    caughtErrors += 1
+                    resultsLock.unlock()
+                } catch {
+                    XCTFail("Unexpected error: \(error)")
+                }
+            }
+        }
+        errGroup.wait()
+        XCTAssertEqual(failCount, 1)
+        XCTAssertEqual(caughtErrors, 4)
+
+        let retried = try sf.run(for: "key-err") { 777 }
+        XCTAssertEqual(retried, 777)
+    }
+
+    // MARK: - P1 Tests (UMA Metal RGB16 Conversion, Probe Deduplication, Selective Eviction, Bitmap Subsampling)
+
+    func testLibRawMetalComputeRGB16ConversionMatchesCPUReferenceAndPreservesOrientation() throws {
+        LibRawDecoder.prewarmMetalPipeline()
+        let queue = try XCTUnwrap(RawMetalDeviceContext.shared.commandQueue)
+        let linearSRGB = try XCTUnwrap(CGColorSpace(name: CGColorSpace.linearSRGB))
+        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let ciCtx = CIContext(
+            mtlCommandQueue: queue,
+            options: [
+                .workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!,
+                .workingFormat: CIFormat.RGBAh
+            ]
+        )
+
+        // Test both even (64x48) and odd (63x47) dimensions
+        for (width, height) in [(64, 48), (63, 47)] {
+            var packedRGB16 = [UInt16](repeating: 0, count: width * height * 3)
+            for y in 0..<height {
+                for x in 0..<width {
+                    let idx = (y * width + x) * 3
+                    let topHalf = y < height / 2
+                    let leftHalf = x < width / 2
+                    if topHalf && leftHalf {
+                        // Visual top-left: pure red
+                        packedRGB16[idx] = 65535
+                        packedRGB16[idx + 1] = 0
+                        packedRGB16[idx + 2] = 0
+                    } else if !topHalf && leftHalf {
+                        // Visual bottom-left: pure blue
+                        packedRGB16[idx] = 0
+                        packedRGB16[idx + 1] = 0
+                        packedRGB16[idx + 2] = 65535
+                    } else if topHalf && !leftHalf {
+                        // Visual top-right: mid-tone neutral gradient
+                        let v = UInt16((Double(x) / Double(max(1, width - 1))) * 45000.0)
+                        packedRGB16[idx] = v
+                        packedRGB16[idx + 1] = v
+                        packedRGB16[idx + 2] = v
+                    } else {
+                        // Visual bottom-right: 16-bit multi-channel ramp across 0...65535
+                        let rx = UInt16((Double(x) / Double(max(1, width - 1))) * 65535.0)
+                        let gy = UInt16((Double(y) / Double(max(1, height - 1))) * 65535.0)
+                        let bz = UInt16(((x + y) * 997) % 65536)
+                        packedRGB16[idx] = rx
+                        packedRGB16[idx + 1] = gy
+                        packedRGB16[idx + 2] = bz
+                    }
+                }
+            }
+
+            let metalOut: (image: CIImage, usedMetal: Bool, texture: MTLTexture?) = try packedRGB16.withUnsafeBytes { rawBuf in
+                let ptr = try XCTUnwrap(rawBuf.baseAddress)
+                return try LibRawDecoder.convertRGB16ToCIImage(
+                    rgb16Pointer: ptr,
+                    width: width,
+                    height: height,
+                    useMetal: true
+                )
+            }
+            let cpuOut: (image: CIImage, usedMetal: Bool, texture: MTLTexture?) = try packedRGB16.withUnsafeBytes { rawBuf in
+                let ptr = try XCTUnwrap(rawBuf.baseAddress)
+                return try LibRawDecoder.convertRGB16ToCIImage(
+                    rgb16Pointer: ptr,
+                    width: width,
+                    height: height,
+                    useMetal: false
+                )
+            }
+
+            XCTAssertTrue(metalOut.usedMetal)
+            XCTAssertFalse(cpuOut.usedMetal)
+            let tex = try XCTUnwrap(metalOut.texture)
+            XCTAssertEqual(tex.pixelFormat, .rgba16Float)
+            XCTAssertEqual(tex.storageMode, .private)
+            XCTAssertEqual(metalOut.image.extent, CGRect(x: 0, y: 0, width: width, height: height))
+
+            let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+
+            // Compare RGBAh linear float16 bitmaps (to within Float16 quantization <= 0.001)
+            var metalF16 = [UInt16](repeating: 0, count: width * height * 4)
+            var cpuF16 = [UInt16](repeating: 0, count: width * height * 4)
+            ciCtx.render(metalOut.image, toBitmap: &metalF16, rowBytes: width * 8, bounds: bounds, format: .RGBAh, colorSpace: linearSRGB)
+            ciCtx.render(cpuOut.image, toBitmap: &cpuF16, rowBytes: width * 8, bounds: bounds, format: .RGBAh, colorSpace: linearSRGB)
+            for i in 0..<metalF16.count {
+                let mf = Float(Float16(bitPattern: metalF16[i]))
+                let cf = Float(Float16(bitPattern: cpuF16[i]))
+                XCTAssertEqual(mf, cf, accuracy: 0.001, "RGBAh mismatch at \(width)x\(height) index \(i)")
+            }
+
+            // Compare 8-bit sRGB pixels and verify upright top-left RED / bottom-left BLUE (no Y-flip)
+            var metalRGBA8 = [UInt8](repeating: 0, count: width * height * 4)
+            var cpuRGBA8 = [UInt8](repeating: 0, count: width * height * 4)
+            ciCtx.render(metalOut.image, toBitmap: &metalRGBA8, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: srgb)
+            ciCtx.render(cpuOut.image, toBitmap: &cpuRGBA8, rowBytes: width * 4, bounds: bounds, format: .RGBA8, colorSpace: srgb)
+            for i in 0..<metalRGBA8.count {
+                XCTAssertLessThanOrEqual(abs(Int(metalRGBA8[i]) - Int(cpuRGBA8[i])), 1)
+            }
+
+            let topLeftIdx = (8 * width + 8) * 4
+            let botLeftIdx = ((height - 8) * width + 8) * 4
+            XCTAssertGreaterThan(metalRGBA8[topLeftIdx], 240)
+            XCTAssertLessThan(metalRGBA8[topLeftIdx + 2], 15)
+            XCTAssertGreaterThan(metalRGBA8[botLeftIdx + 2], 240)
+            XCTAssertLessThan(metalRGBA8[botLeftIdx], 15)
+        }
+    }
+
+    func testUnsupportedRAWProbesCIRAWFilterOnceAndFastEmbeddedPreviewWorks() throws {
+        let landscapeJPEG = makeSplitColorJPEGData(width: 60, height: 40)
+        let cr3Data = buildSyntheticCR3(
+            mdatPayloads: [landscapeJPEG],
+            prvwJPEG: nil,
+            useCo64: true,
+            cmt1Orientation: 6,
+            cmt1LittleEndian: true
+        )
+        let cr3URL = tempDir.appendingPathComponent("single_probe_portrait.cr3")
+        try cr3Data.write(to: cr3URL)
+
+        // Fast standalone embedded preview works without RawImageSource
+        let fastCG = try XCTUnwrap(RawImageSource.fastEmbeddedPreview(from: cr3URL, maxPixelSize: 60))
+        XCTAssertEqual(fastCG.width, 40)
+        XCTAssertEqual(fastCG.height, 60)
+        assertPixelIsReddish(fastCG, x: 20, y: 10)
+        assertPixelIsBluish(fastCG, x: 20, y: 50)
+
+        // RawImageSource.init probes CIRAWFilter at most once and opens CGImageSource once
+        let source = try RawImageSource(url: cr3URL)
+        XCTAssertEqual(source.mode, .embeddedPreview)
+        XCTAssertEqual(source.ciRawProbeCount, 1)
+        XCTAssertEqual(source.cgImageSourceOpenCount, 1)
+    }
+
+    func testRawImageSourceSelectiveLibRawCacheEviction() throws {
+        let jpegURL = tempDir.appendingPathComponent("cache_evict.jpg")
+        try writeTestImage(
+            to: jpegURL,
+            utType: UTType.jpeg.identifier as CFString,
+            width: 80,
+            height: 60,
+            bitsPerComponent: 8,
+            orientation: 1,
+            includeEXIF: false
+        )
+
+        let source = try RawImageSource(url: jpegURL)
+        let dummy = CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 40, height: 30))
+        source.seedLibRawCacheForTesting(halfImage: dummy, fullImage: dummy)
+        XCTAssertTrue(source.hasCachedHalfLibRaw)
+        XCTAssertTrue(source.hasCachedFullLibRaw)
+
+        source.evictDecodedCache(forScaleFactor: 0.25)
+        XCTAssertFalse(source.hasCachedHalfLibRaw)
+        XCTAssertTrue(source.hasCachedFullLibRaw)
+
+        source.evictDecodedCache(forScaleFactor: 1.0)
+        XCTAssertFalse(source.hasCachedFullLibRaw)
+        XCTAssertGreaterThanOrEqual(source.decodedCacheEvictionCount, 2)
+    }
+
+    func testBitmapSubsampledPreviewMatchesDimensionsAndOrientation() throws {
+        let jpegURL = tempDir.appendingPathComponent("oriented_subsample.jpg")
+        try writeTestImage(
+            to: jpegURL,
+            utType: UTType.jpeg.identifier as CFString,
+            width: 120,
+            height: 80,
+            bitsPerComponent: 8,
+            orientation: 6,
+            includeEXIF: false
+        )
+
+        let source = try RawImageSource(url: jpegURL)
+        XCTAssertEqual(source.nativeSize, CGSize(width: 80, height: 120))
+        XCTAssertEqual(source.ciRawProbeCount, 0)
+        XCTAssertEqual(source.cgImageSourceOpenCount, 1)
+
+        let half = try source.makeBaseLinearImage(scaleFactor: 0.5)
+        XCTAssertEqual(half.extent.origin, .zero)
+        XCTAssertEqual(half.extent.width, 40, accuracy: 1.0)
+        XCTAssertEqual(half.extent.height, 60, accuracy: 1.0)
     }
 }

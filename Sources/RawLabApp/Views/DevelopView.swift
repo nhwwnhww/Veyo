@@ -8,6 +8,7 @@ struct DevelopView: View {
     @ObservedObject var appState: AppState
 
     @State private var currentCanvasSize: CGSize = .zero
+    @State private var windowBackingScale: CGFloat = NSScreen.main?.backingScaleFactor ?? 2.0
 
     var body: some View {
         if let photo = appState.activePhoto {
@@ -24,39 +25,8 @@ struct DevelopView: View {
                 if !appState.areSidebarsHidden && !appState.isFullscreenPreview {
                     Divider().background(Color(white: 0.08))
 
-                    DevelopPanel(
-                        settings: Binding(
-                            get: { photo.settings },
-                            set: { appState.updateActiveSettings($0) }
-                        ),
-                        histogram: appState.histogram,
-                        asShotTemperature: photo.source?.asShotTemperature,
-                        asShotTint: photo.source?.asShotTint,
-                        isCropToolActive: $appState.isCropToolActive,
-                        showShadowClipping: $appState.showShadowClipping,
-                        showHighlightClipping: $appState.showHighlightClipping,
-                        isMaskingMode: $appState.isMaskingMode,
-                        selectedMaskID: $appState.selectedMaskID,
-                        hoveredMaskID: $appState.hoveredMaskID,
-                        showMaskOverlay: $appState.showMaskOverlay,
-                        isGeneratingMask: appState.isGeneratingMask,
-                        onCreateMask: { kind in
-                            appState.createMask(kind: kind)
-                        },
-                        onMasksMutated: { label in
-                            appState.commitMaskDiscreteChange(label: label)
-                        },
-                        availableLensProfiles: appState.lensProfiles,
-                        activeLensProfileSummary: appState.activeLensProfileSummary(for: photo),
-                        supportsBuiltInRAWProfile: photo.source?.usesAppleCIRAW ?? false,
-                        onImportLensProfile: {
-                            appState.importLensProfileViaPanel()
-                        },
-                        onEditingChanged: { editing in
-                            appState.onEditingChanged(editing)
-                        }
-                    )
-                    .frame(width: 312)
+                    DevelopPanelHost(appState: appState, photo: photo)
+                        .frame(width: 312)
                 }
             }
         } else {
@@ -86,7 +56,7 @@ struct DevelopView: View {
                 appState.isFullscreenPreview ? Color.black : Color(white: 0.08)
 
                 GeometryReader { geo in
-                    let scale = NSScreen.main?.backingScaleFactor ?? 2.0
+                    let scale = windowBackingScale
                     let canvasSize = geo.size
 
                     ZStack {
@@ -202,11 +172,17 @@ struct DevelopView: View {
                             },
                             onSmartMagnify: { localPt in
                                 handleSmartMagnify(at: localPt, canvasSize: canvasSize)
+                            },
+                            onBackingScaleChanged: { newScale in
+                                if abs(windowBackingScale - newScale) > 1e-4 {
+                                    windowBackingScale = newScale
+                                }
                             }
                         )
                     )
                     .onAppear {
                         currentCanvasSize = canvasSize
+                        appState.backingScaleFactor = scale
                         appState.canvasPointSize = canvasSize
                         appState.canvasPixelSize = CGSize(
                             width: canvasSize.width * scale,
@@ -215,11 +191,21 @@ struct DevelopView: View {
                     }
                     .onChange(of: canvasSize) { _, newSize in
                         currentCanvasSize = newSize
+                        appState.backingScaleFactor = scale
                         appState.canvasPointSize = newSize
                         appState.canvasPixelSize = CGSize(
                             width: newSize.width * scale,
                             height: newSize.height * scale
                         )
+                    }
+                    .onChange(of: windowBackingScale) { _, newScale in
+                        appState.backingScaleFactor = newScale
+                        if currentCanvasSize.width > 0 && currentCanvasSize.height > 0 {
+                            appState.canvasPixelSize = CGSize(
+                                width: currentCanvasSize.width * newScale,
+                                height: currentCanvasSize.height * newScale
+                            )
+                        }
                     }
                 }
 
@@ -302,28 +288,30 @@ struct DevelopView: View {
         let rawNewScale = oldScale * max(0.2, 1.0 + magnification)
         let clampedNewScale = max(1.0, min(8.0, rawNewScale))
 
-        appState.setZoomScaleFromPinch(clampedNewScale, phaseEnded: ended)
+        zoom.updateViewport { zoom in
+            appState.setZoomScaleFromPinch(clampedNewScale, phaseEnded: ended)
 
-        if clampedNewScale <= 1.005 {
-            zoom.panOffset = .zero
-            zoom.dragStartPan = .zero
-            return
+            if clampedNewScale <= 1.005 {
+                zoom.panOffset = .zero
+                zoom.dragStartPan = .zero
+                return
+            }
+
+            let fitted = fittedRect(
+                imageSize: imgSize,
+                in: canvasSize,
+                padding: appState.isFullscreenPreview ? 8 : 20
+            )
+            let ratio = clampedNewScale / oldScale
+            let dX = localPt.x - canvasSize.width / 2
+            let dY = localPt.y - canvasSize.height / 2
+            let nextX = dX - (dX - zoom.panOffset.width) * ratio
+            let nextY = dY - (dY - zoom.panOffset.height) * ratio
+            let nextDispSize = CGSize(width: fitted.width * clampedNewScale, height: fitted.height * clampedNewScale)
+            let clamped = clampedPan(CGSize(width: nextX, height: nextY), displaySize: nextDispSize, canvasSize: canvasSize)
+            zoom.panOffset = clamped
+            zoom.dragStartPan = clamped
         }
-
-        let fitted = fittedRect(
-            imageSize: imgSize,
-            in: canvasSize,
-            padding: appState.isFullscreenPreview ? 8 : 20
-        )
-        let ratio = clampedNewScale / oldScale
-        let dX = localPt.x - canvasSize.width / 2
-        let dY = localPt.y - canvasSize.height / 2
-        let nextX = dX - (dX - zoom.panOffset.width) * ratio
-        let nextY = dY - (dY - zoom.panOffset.height) * ratio
-        let nextDispSize = CGSize(width: fitted.width * clampedNewScale, height: fitted.height * clampedNewScale)
-        let clamped = clampedPan(CGSize(width: nextX, height: nextY), displaySize: nextDispSize, canvasSize: canvasSize)
-        zoom.panOffset = clamped
-        zoom.dragStartPan = clamped
     }
 
     private func handleTrackpadScroll(delta: CGSize, canvasSize: CGSize) {
@@ -363,27 +351,69 @@ struct DevelopView: View {
 
         let targetScale = appState.computed100PercentZoomScale()
         let imgSize = appState.renderedImageSize
-        if appState.hasRenderedCanvas,
-           imgSize.width > 0,
-           imgSize.height > 0,
-           canvasSize.width > 0,
-           canvasSize.height > 0 {
-            let fitted = fittedRect(
-                imageSize: imgSize,
-                in: canvasSize,
-                padding: appState.isFullscreenPreview ? 8 : 20
-            )
-            let dX = localPt.x - canvasSize.width / 2
-            let dY = localPt.y - canvasSize.height / 2
-            let nextX = dX - dX * targetScale
-            let nextY = dY - dY * targetScale
-            let nextDispSize = CGSize(width: fitted.width * targetScale, height: fitted.height * targetScale)
-            let clamped = clampedPan(CGSize(width: nextX, height: nextY), displaySize: nextDispSize, canvasSize: canvasSize)
-            zoom.panOffset = clamped
-            zoom.dragStartPan = clamped
+        zoom.updateViewport { zoom in
+            if appState.hasRenderedCanvas,
+               imgSize.width > 0,
+               imgSize.height > 0,
+               canvasSize.width > 0,
+               canvasSize.height > 0 {
+                let fitted = fittedRect(
+                    imageSize: imgSize,
+                    in: canvasSize,
+                    padding: appState.isFullscreenPreview ? 8 : 20
+                )
+                let dX = localPt.x - canvasSize.width / 2
+                let dY = localPt.y - canvasSize.height / 2
+                let nextX = dX - dX * targetScale
+                let nextY = dY - dY * targetScale
+                let nextDispSize = CGSize(width: fitted.width * targetScale, height: fitted.height * targetScale)
+                let clamped = clampedPan(CGSize(width: nextX, height: nextY), displaySize: nextDispSize, canvasSize: canvasSize)
+                zoom.panOffset = clamped
+                zoom.dragStartPan = clamped
+            }
+            zoom.zoomScale = targetScale
         }
-        zoom.zoomScale = targetScale
         appState.isZoomedTo100 = true
+    }
+}
+
+private struct DevelopPanelHost: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var photo: PhotoItem
+
+    var body: some View {
+        DevelopPanel(
+            settings: Binding(
+                get: { photo.settings },
+                set: { appState.updateActiveSettings($0) }
+            ),
+            histogram: appState.histogram,
+            asShotTemperature: photo.source?.asShotTemperature,
+            asShotTint: photo.source?.asShotTint,
+            isCropToolActive: $appState.isCropToolActive,
+            showShadowClipping: $appState.showShadowClipping,
+            showHighlightClipping: $appState.showHighlightClipping,
+            isMaskingMode: $appState.isMaskingMode,
+            selectedMaskID: $appState.selectedMaskID,
+            hoveredMaskID: $appState.hoveredMaskID,
+            showMaskOverlay: $appState.showMaskOverlay,
+            isGeneratingMask: appState.isGeneratingMask,
+            onCreateMask: { kind in
+                appState.createMask(kind: kind)
+            },
+            onMasksMutated: { label in
+                appState.commitMaskDiscreteChange(label: label)
+            },
+            availableLensProfiles: appState.lensProfiles,
+            activeLensProfileSummary: appState.activeLensProfileSummary(for: photo),
+            supportsBuiltInRAWProfile: photo.source?.usesAppleCIRAW ?? false,
+            onImportLensProfile: {
+                appState.importLensProfileViaPanel()
+            },
+            onEditingChanged: { editing in
+                appState.onEditingChanged(editing)
+            }
+        )
     }
 }
 
@@ -726,8 +756,31 @@ private struct NavigatorZoomControls: View {
 // MARK: - Trackpad Pinch / Scroll / Smart-Magnify Monitor
 
 private final class FlippedCanvasOverlayNSView: NSView {
+    var onBackingScaleChanged: ((CGFloat) -> Void)?
+    private var lastReportedScale: CGFloat = 0
+
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        reportBackingScaleIfNeeded()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        reportBackingScaleIfNeeded()
+    }
+
+    func reportBackingScaleIfNeeded() {
+        guard let scale = window?.backingScaleFactor, scale > 0 else { return }
+        if abs(scale - lastReportedScale) > 1e-4 {
+            lastReportedScale = scale
+            DispatchQueue.main.async { [weak self] in
+                self?.onBackingScaleChanged?(scale)
+            }
+        }
+    }
 }
 
 private struct CanvasTrackpadMonitor: NSViewRepresentable {
@@ -736,6 +789,7 @@ private struct CanvasTrackpadMonitor: NSViewRepresentable {
     let onMagnify: (CGFloat, CGPoint, Bool) -> Void
     let onScroll: (CGSize) -> Void
     let onSmartMagnify: (CGPoint) -> Void
+    let onBackingScaleChanged: (CGFloat) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -749,12 +803,17 @@ private struct CanvasTrackpadMonitor: NSViewRepresentable {
 
     func makeNSView(context: Context) -> NSView {
         let view = FlippedCanvasOverlayNSView(frame: .zero)
+        view.onBackingScaleChanged = onBackingScaleChanged
         context.coordinator.hostView = view
         context.coordinator.install()
         return view
     }
 
     func updateNSView(_ nsView: NSView, context: Context) {
+        if let overlayView = nsView as? FlippedCanvasOverlayNSView {
+            overlayView.onBackingScaleChanged = onBackingScaleChanged
+            overlayView.reportBackingScaleIfNeeded()
+        }
         context.coordinator.hostView = nsView
         context.coordinator.appState = appState
         context.coordinator.isEnabled = isEnabled

@@ -141,7 +141,7 @@ enum MediaFilterEngine {
 
 /// Shared security-scoped bookmark resolution for cataloged photo and video records.
 enum MediaBookmarkResolver {
-    struct ResolvedRecord {
+    struct ResolvedRecord: Sendable {
         let url: URL
         let refreshedBookmark: Data?
         let securityScopedURL: URL?

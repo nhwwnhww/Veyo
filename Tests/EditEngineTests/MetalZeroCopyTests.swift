@@ -394,4 +394,163 @@ final class MetalZeroCopyTests: XCTestCase {
         XCTAssertGreaterThan(r, 0.05)
         XCTAssertEqual(a, 1.0, accuracy: 0.02)
     }
+
+    // MARK: - 6. Dedicated Display & Histogram Contexts + LensCorrection Zero-Copy
+
+    func testDedicatedDisplayAndHistogramContextsAndConcurrentExecution() throws {
+        let ctx = RenderContext.shared
+        let device = try XCTUnwrap(ctx.metalDevice)
+        let displayQueue = try XCTUnwrap(ctx.displayCommandQueue)
+        XCTAssertEqual(ctx.displayCIContext.workingFormat, .RGBAh)
+        XCTAssertEqual(ctx.histogramCIContext.workingFormat, .RGBAh)
+
+        let dir = try makeTempDir()
+        let url = dir.appendingPathComponent("concurrent_ctx.png")
+        try writePNG(to: url, width: 128, height: 128) { cg, w, h in
+            cg.setFillColor(red: 0.35, green: 0.55, blue: 0.75, alpha: 1.0)
+            cg.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        }
+
+        let source = try RawImageSource(url: url)
+        let pipeline = EditPipeline(source: source)
+        var settings = EditSettings.default
+        settings.exposure = 0.25
+        settings.contrast = 15
+
+        let displayCI = try pipeline.renderForDisplay(settings, quality: .full)
+        let hist = HistogramCalculator.compute(displayCI, context: ctx)
+        XCTAssertEqual(hist.luminance.count, 256)
+        XCTAssertEqual(hist.luminance.max() ?? 0, 1.0, accuracy: 0.001)
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: 128,
+            height: 128,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        desc.storageMode = .private
+        let tex = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let cmdBuf = try XCTUnwrap(displayQueue.makeCommandBuffer())
+
+        let destination = CIRenderDestination(
+            width: 128,
+            height: 128,
+            pixelFormat: .rgba16Float,
+            commandBuffer: cmdBuf,
+            mtlTextureProvider: { tex }
+        )
+        destination.colorSpace = ctx.displayColorSpace
+        destination.alphaMode = .premultiplied
+        destination.isFlipped = true
+
+        let task = try ctx.displayCIContext.startTask(
+            toRender: displayCI,
+            from: displayCI.extent,
+            to: destination,
+            at: .zero
+        )
+        cmdBuf.commit()
+        _ = try task.waitUntilCompleted()
+        cmdBuf.waitUntilCompleted()
+        XCTAssertEqual(cmdBuf.status, .completed)
+    }
+
+    func testLensCorrectionWithZeroCopyCIRenderDestination() throws {
+        let ctx = RenderContext.shared
+        let device = try XCTUnwrap(ctx.metalDevice)
+        let displayQueue = try XCTUnwrap(ctx.displayCommandQueue)
+
+        let w = 96
+        let h = 96
+        let srgb = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let cgCtx = try XCTUnwrap(CGContext(
+            data: nil,
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bytesPerRow: w * 4,
+            space: srgb,
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ))
+        // Visual TOP half (y in 48..<96) = RED, BOTTOM half = BLUE
+        cgCtx.setFillColor(red: 0.9, green: 0.1, blue: 0.1, alpha: 1.0)
+        cgCtx.fill(CGRect(x: 0, y: h / 2, width: w, height: h / 2))
+        cgCtx.setFillColor(red: 0.1, green: 0.1, blue: 0.9, alpha: 1.0)
+        cgCtx.fill(CGRect(x: 0, y: 0, width: w, height: h / 2))
+        let inputCI = CIImage(cgImage: try XCTUnwrap(cgCtx.makeImage()))
+
+        let params = ResolvedLensParameters(
+            focalLengthX: 0.7,
+            focalLengthY: 0.7,
+            imageXCenter: 0.5,
+            imageYCenter: 0.5,
+            k1: -0.02,
+            k2: 0.005,
+            k3: 0.0,
+            v1: -0.25,
+            v2: 0.05,
+            v3: 0.0,
+            caRedScale: 1.0002,
+            caRedK1: 0,
+            caRedK2: 0,
+            caBlueScale: 0.9998,
+            caBlueK1: 0,
+            caBlueK2: 0
+        )
+
+        let corrected = LensCorrectionProcessor.apply(
+            to: inputCI,
+            parameters: params,
+            distortionAmount: 100.0,
+            vignettingAmount: 100.0,
+            removeChromaticAberration: true
+        )
+
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: w,
+            height: h,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        desc.storageMode = .shared
+        let destTex = try XCTUnwrap(device.makeTexture(descriptor: desc))
+        let cmdBuf = try XCTUnwrap(displayQueue.makeCommandBuffer())
+
+        let destination = CIRenderDestination(
+            width: w,
+            height: h,
+            pixelFormat: .rgba16Float,
+            commandBuffer: cmdBuf,
+            mtlTextureProvider: { destTex }
+        )
+        destination.colorSpace = ctx.displayColorSpace
+        destination.alphaMode = .premultiplied
+        destination.isFlipped = true
+
+        let task = try ctx.displayCIContext.startTask(
+            toRender: corrected,
+            from: corrected.extent,
+            to: destination,
+            at: .zero
+        )
+        cmdBuf.commit()
+        _ = try task.waitUntilCompleted()
+        cmdBuf.waitUntilCompleted()
+        XCTAssertEqual(cmdBuf.status, .completed)
+
+        // Row 12 (visual top with isFlipped = true) must remain red; row 84 (visual bottom) must remain blue
+        var topRGBA = [UInt16](repeating: 0, count: 4)
+        destTex.getBytes(&topRGBA, bytesPerRow: w * 8, from: MTLRegionMake2D(w / 2, 12, 1, 1), mipmapLevel: 0)
+        var botRGBA = [UInt16](repeating: 0, count: 4)
+        destTex.getBytes(&botRGBA, bytesPerRow: w * 8, from: MTLRegionMake2D(w / 2, h - 12, 1, 1), mipmapLevel: 0)
+
+        let topR = Float(Float16(bitPattern: topRGBA[0]))
+        let topB = Float(Float16(bitPattern: topRGBA[2]))
+        let botR = Float(Float16(bitPattern: botRGBA[0]))
+        let botB = Float(Float16(bitPattern: botRGBA[2]))
+        XCTAssertGreaterThan(topR, topB + 0.4)
+        XCTAssertGreaterThan(botB, botR + 0.4)
+    }
 }

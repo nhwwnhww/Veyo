@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import CoreGraphics
 import ImageIO
+import Metal
 
 public final class RawImageSource: @unchecked Sendable {
     private enum DecodeBackend {
@@ -22,10 +23,24 @@ public final class RawImageSource: @unchecked Sendable {
     private let backend: DecodeBackend
     private let libRawBaselineEV: Double
     private let embeddedJPEGData: Data?
+    internal let ciRawProbeCount: Int
+    internal let cgImageSourceOpenCount: Int
     private let libRawCacheLock = NSLock()
+    private let libRawSingleFlight = SingleFlight<Bool, CIImage>()
     private var cachedHalfLibRawImage: CIImage?
     private var cachedFullLibRawImage: CIImage?
     private var cachedLibRawScaledPreview: (halfSize: Bool, targetWidth: Int, image: CIImage)?
+    private var _decodedCacheEvictionCount: Int = 0
+
+    public var decodedCacheEvictionCount: Int {
+        libRawCacheLock.lock()
+        defer { libRawCacheLock.unlock() }
+        return _decodedCacheEvictionCount
+    }
+
+    public static func prewarmMetalPipelines(device: MTLDevice? = RawMetalDeviceContext.shared.device) {
+        LibRawDecoder.prewarmMetalPipeline(device: device)
+    }
 
     public var nativeSize: CGSize {
         CGSize(width: metadata.pixelWidth, height: metadata.pixelHeight)
@@ -53,9 +68,12 @@ public final class RawImageSource: @unchecked Sendable {
 
         self.url = url
         let ext = url.pathExtension.lowercased()
-        var extractedMeta = MetadataExtractor.extract(fromURL: url) ?? PhotoMetadata()
+        let cgSource = CGImageSourceCreateWithURL(url as CFURL, nil)
+        let cgOpenCount = (cgSource != nil) ? 1 : 0
+        let sourceProps = cgSource.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
 
-        let urlOrientation = MetadataExtractor.extractOrientation(fromURL: url)
+        var extractedMeta = sourceProps.flatMap(MetadataExtractor.extract(fromProperties:)) ?? PhotoMetadata()
+        let urlOrientation = sourceProps.flatMap(MetadataExtractor.extractOrientation(fromProperties:))
         let cr3Orientation = (ext == "cr3") ? CR3Container.orientation(from: url) : nil
         var resolvedOrientationInt: Int
         if ext == "cr3" {
@@ -73,12 +91,16 @@ public final class RawImageSource: @unchecked Sendable {
 
         if SupportedFormats.rawExtensions.contains(ext) {
             let rawFilter = CIRAWFilter(imageURL: url)
+            let probeCount = 1
+            rawFilter?.isDraftModeEnabled = true
+            rawFilter?.scaleFactor = 0.25
             let rawOutput = rawFilter?.outputImage
-            if let output = rawOutput,
+
+            if let rawFilter,
+               let output = rawOutput,
                !output.extent.isEmpty,
                output.extent.width.isFinite,
-               output.extent.height.isFinite,
-               let rawFilter {
+               output.extent.height.isFinite {
                 self.mode = .nativeRAW
                 self.backend = .appleCIRAW
                 self.libRawBaselineEV = 0.0
@@ -87,9 +109,24 @@ public final class RawImageSource: @unchecked Sendable {
                 self.asShotTint = Double(rawFilter.neutralTint)
                 self.nativeDecodeFailureReason = nil
                 self.embeddedJPEGData = nil
-                if output.extent.width > 0 && output.extent.height > 0 {
-                    extractedMeta.pixelWidth = Int(output.extent.width.rounded())
-                    extractedMeta.pixelHeight = Int(output.extent.height.rounded())
+                self.ciRawProbeCount = probeCount
+                self.cgImageSourceOpenCount = cgOpenCount
+
+                if extractedMeta.pixelWidth > 0 && extractedMeta.pixelHeight > 0 {
+                    if (urlOrientation ?? 1) == 1 &&
+                        (5...8).contains(resolvedOrientationInt) &&
+                        extractedMeta.pixelWidth > extractedMeta.pixelHeight {
+                        swap(&extractedMeta.pixelWidth, &extractedMeta.pixelHeight)
+                    }
+                } else {
+                    let native = rawFilter.nativeSize
+                    if native.width > 0 && native.height > 0 {
+                        extractedMeta.pixelWidth = Int(native.width.rounded())
+                        extractedMeta.pixelHeight = Int(native.height.rounded())
+                    } else if output.extent.width > 0 && output.extent.height > 0 {
+                        extractedMeta.pixelWidth = Int((output.extent.width / 0.25).rounded())
+                        extractedMeta.pixelHeight = Int((output.extent.height / 0.25).rounded())
+                    }
                 }
                 self.metadata = extractedMeta
                 return
@@ -103,6 +140,8 @@ public final class RawImageSource: @unchecked Sendable {
                     : resolvedOrientation
                 self.nativeDecodeFailureReason = nil
                 self.embeddedJPEGData = nil
+                self.ciRawProbeCount = probeCount
+                self.cgImageSourceOpenCount = cgOpenCount
 
                 if let rawFilter {
                     let filterTemp = Double(rawFilter.neutralTemperature)
@@ -218,14 +257,16 @@ public final class RawImageSource: @unchecked Sendable {
                 self.asShotTemperature = nil
                 self.asShotTint = nil
                 self.embeddedJPEGData = jpegData
+                self.ciRawProbeCount = probeCount
+                self.cgImageSourceOpenCount = cgOpenCount
                 self.metadata = extractedMeta
                 return
             }
 
-            if let cgSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+            if let cgSource,
                let previewImage = Self.createThumbnail(from: cgSource, maxPixelSize: nil),
                previewImage.width > 0 && previewImage.height > 0 {
-                let sourceOwnOrientation = MetadataExtractor.extractOrientation(fromSource: cgSource) ?? 1
+                let sourceOwnOrientation = urlOrientation ?? 1
                 if extractedMeta.pixelWidth == 0 || extractedMeta.pixelHeight == 0 {
                     var w = previewImage.width
                     var h = previewImage.height
@@ -248,6 +289,8 @@ public final class RawImageSource: @unchecked Sendable {
                 self.asShotTemperature = nil
                 self.asShotTint = nil
                 self.embeddedJPEGData = nil
+                self.ciRawProbeCount = probeCount
+                self.cgImageSourceOpenCount = cgOpenCount
                 self.metadata = extractedMeta
                 return
             }
@@ -263,12 +306,9 @@ public final class RawImageSource: @unchecked Sendable {
         }
 
         // Standard bitmap formats (jpg, jpeg, heic, tif, tiff, png)
-        guard let cgSource = CGImageSourceCreateWithURL(url as CFURL, nil),
+        guard let cgSource,
               CGImageSourceGetCount(cgSource) > 0 else {
             throw RawDecodeError.decodeFailed("Unable to open image file")
-        }
-        if let sourceMeta = MetadataExtractor.extract(fromSource: cgSource) {
-            extractedMeta = extractedMeta.mergingMissing(from: sourceMeta)
         }
         guard extractedMeta.pixelWidth > 0 && extractedMeta.pixelHeight > 0 else {
             throw RawDecodeError.decodeFailed("Image has invalid dimensions")
@@ -282,6 +322,8 @@ public final class RawImageSource: @unchecked Sendable {
         self.asShotTint = nil
         self.nativeDecodeFailureReason = nil
         self.embeddedJPEGData = nil
+        self.ciRawProbeCount = 0
+        self.cgImageSourceOpenCount = cgOpenCount
         self.metadata = extractedMeta
     }
 
@@ -302,6 +344,24 @@ public final class RawImageSource: @unchecked Sendable {
         return reason
     }
 
+    /// Extracts lightweight EXIF/TIFF/CR3 metadata without invoking `CIRAWFilter` or `LibRaw`.
+    public static func extractLightweightMetadata(from url: URL) -> PhotoMetadata? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              var meta = MetadataExtractor.extract(fromSource: source) else {
+            return nil
+        }
+        if url.pathExtension.lowercased() == "cr3" {
+            let urlOrientation = MetadataExtractor.extractOrientation(fromSource: source) ?? 1
+            if urlOrientation == 1,
+               let cr3Orientation = CR3Container.orientation(from: url),
+               (5...8).contains(cr3Orientation),
+               meta.pixelWidth > meta.pixelHeight {
+                swap(&meta.pixelWidth, &meta.pixelHeight)
+            }
+        }
+        return meta
+    }
+
     /// Decodes a slider-independent neutral linear base image at `scaleFactor`, suitable for
     /// one-time baking into a persistent GPU `MTLTexture` so WB/Exposure/NR/Sharpening run purely on GPU.
     public func makeBaseLinearImage(
@@ -312,35 +372,52 @@ public final class RawImageSource: @unchecked Sendable {
 
         switch backend {
         case .appleCIRAW:
-            guard let filter = CIRAWFilter(imageURL: url) else {
-                throw RawDecodeError.decodeFailed("CIRAWFilter failed to initialize")
-            }
-            filter.exposure = 0.0
-            filter.luminanceNoiseReductionAmount = 0.0
-            filter.colorNoiseReductionAmount = 0.0
-            filter.sharpnessAmount = 0.0
-            filter.isLensCorrectionEnabled = applyBuiltInLensCorrection
-            filter.scaleFactor = Float(clampedScale)
-            filter.isDraftModeEnabled = false
+            if let filter = CIRAWFilter(imageURL: url) {
+                filter.exposure = 0.0
+                filter.luminanceNoiseReductionAmount = 0.0
+                filter.colorNoiseReductionAmount = 0.0
+                filter.sharpnessAmount = 0.0
+                filter.isLensCorrectionEnabled = applyBuiltInLensCorrection
+                filter.scaleFactor = Float(clampedScale)
+                filter.isDraftModeEnabled = false
 
-            guard let output = filter.outputImage else {
-                throw RawDecodeError.decodeFailed("CIRAWFilter returned nil outputImage")
+                if let output = filter.outputImage,
+                   !output.extent.isEmpty,
+                   output.extent.width.isFinite,
+                   output.extent.height.isFinite {
+                    return Self.normalizedOrigin(output)
+                }
             }
-            return Self.normalizedOrigin(output)
+            NSLog("RawLab: appleCIRAW base decode failed for %@, falling back to LibRaw/preview", url.lastPathComponent)
+            if let libRawImage = try? cachedOrDecodeLibRawScaled(scaleFactor: clampedScale) {
+                return Self.normalizedOrigin(libRawImage)
+            }
+            return try scaledEmbeddedPreviewFallback(scaleFactor: clampedScale)
 
         case .libRaw:
-            let image = try cachedOrDecodeLibRawScaled(scaleFactor: clampedScale)
-            return Self.normalizedOrigin(image)
+            do {
+                let image = try cachedOrDecodeLibRawScaled(scaleFactor: clampedScale)
+                return Self.normalizedOrigin(image)
+            } catch {
+                NSLog("RawLab: LibRaw base decode failed for %@ (%@), falling back to embedded preview", url.lastPathComponent, error.localizedDescription)
+                return try scaledEmbeddedPreviewFallback(scaleFactor: clampedScale)
+            }
 
         case .embeddedPreview:
-            var image = try decodeEmbeddedPreviewCIImage()
-            image = Self.normalizedOrigin(image)
-            if clampedScale < 1.0 {
-                image = Self.scaled(image, by: clampedScale)
-            }
-            return image
+            return try scaledEmbeddedPreviewFallback(scaleFactor: clampedScale)
 
         case .bitmap:
+            let ext = url.pathExtension.lowercased()
+            if clampedScale < 0.999,
+               ext != "tif",
+               ext != "tiff",
+               max(nativeSize.width, nativeSize.height) > 0,
+               let cgSource = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                let targetLongEdge = max(1, Int((max(nativeSize.width, nativeSize.height) * clampedScale).rounded()))
+                if let thumb = Self.createThumbnail(from: cgSource, maxPixelSize: targetLongEdge, forceFromFullImage: true) {
+                    return Self.normalizedOrigin(CIImage(cgImage: thumb))
+                }
+            }
             guard var image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
                 throw RawDecodeError.decodeFailed("Failed to create CIImage from bitmap file")
             }
@@ -352,11 +429,28 @@ public final class RawImageSource: @unchecked Sendable {
         }
     }
 
+    private func scaledEmbeddedPreviewFallback(scaleFactor: Double) throws -> CIImage {
+        var image = try decodeEmbeddedPreviewCIImage()
+        image = Self.normalizedOrigin(image)
+        if scaleFactor < 1.0 {
+            image = Self.scaled(image, by: scaleFactor)
+        }
+        return image
+    }
+
     private func decodeEmbeddedPreviewCIImage() throws -> CIImage {
         if let jpegData = embeddedJPEGData {
             guard let decoded = CIImage(data: jpegData, options: [.applyOrientationProperty: true]) else {
                 throw RawDecodeError.decodeFailed("Failed to create CIImage from embedded preview")
             }
+            let jpegOwnOrientation = MetadataExtractor.extractOrientation(fromData: jpegData) ?? 1
+            if jpegOwnOrientation == 1 && orientation != .up {
+                return decoded.oriented(orientation)
+            }
+            return decoded
+        } else if url.pathExtension.lowercased() == "cr3",
+                  let jpegData = try? CR3Container.extractLargestJPEG(from: url),
+                  let decoded = CIImage(data: jpegData, options: [.applyOrientationProperty: true]) {
             let jpegOwnOrientation = MetadataExtractor.extractOrientation(fromData: jpegData) ?? 1
             if jpegOwnOrientation == 1 && orientation != .up {
                 return decoded.oriented(orientation)
@@ -384,114 +478,58 @@ public final class RawImageSource: @unchecked Sendable {
 
         switch backend {
         case .appleCIRAW:
-            guard let filter = CIRAWFilter(imageURL: url) else {
-                throw RawDecodeError.decodeFailed("CIRAWFilter failed to initialize")
-            }
-            if let temp = options.temperature {
-                filter.neutralTemperature = Float(temp)
-            }
-            if let tint = options.tint {
-                filter.neutralTint = Float(tint)
-            }
-            filter.exposure = Float(options.exposure)
-            if let lumNR = options.luminanceNoiseReduction {
-                filter.luminanceNoiseReductionAmount = Float(max(0.0, min(1.0, lumNR)))
-            }
-            if let colorNR = options.colorNoiseReduction {
-                filter.colorNoiseReductionAmount = Float(max(0.0, min(1.0, colorNR)))
-            }
-            if let sharp = options.sharpness {
-                filter.sharpnessAmount = Float(max(0.0, min(1.0, sharp)))
-            }
-            filter.isLensCorrectionEnabled = options.lensCorrection
-            filter.scaleFactor = Float(clampedScale)
-            filter.isDraftModeEnabled = options.draft
+            if let filter = CIRAWFilter(imageURL: url) {
+                if let temp = options.temperature {
+                    filter.neutralTemperature = Float(temp)
+                }
+                if let tint = options.tint {
+                    filter.neutralTint = Float(tint)
+                }
+                filter.exposure = Float(options.exposure)
+                if let lumNR = options.luminanceNoiseReduction {
+                    filter.luminanceNoiseReductionAmount = Float(max(0.0, min(1.0, lumNR)))
+                }
+                if let colorNR = options.colorNoiseReduction {
+                    filter.colorNoiseReductionAmount = Float(max(0.0, min(1.0, colorNR)))
+                }
+                if let sharp = options.sharpness {
+                    filter.sharpnessAmount = Float(max(0.0, min(1.0, sharp)))
+                }
+                filter.isLensCorrectionEnabled = options.lensCorrection
+                filter.scaleFactor = Float(clampedScale)
+                filter.isDraftModeEnabled = options.draft
 
-            guard let output = filter.outputImage else {
-                throw RawDecodeError.decodeFailed("CIRAWFilter returned nil outputImage")
+                if let output = filter.outputImage,
+                   !output.extent.isEmpty,
+                   output.extent.width.isFinite,
+                   output.extent.height.isFinite {
+                    return Self.normalizedOrigin(output)
+                }
             }
-            return Self.normalizedOrigin(output)
+            NSLog("RawLab: appleCIRAW makeImage failed for %@, falling back to LibRaw/preview", url.lastPathComponent)
+            if let libRawImage = try? renderLibRawImage(options: options, scaleFactor: clampedScale) {
+                return libRawImage
+            }
+            var fallback = try scaledEmbeddedPreviewFallback(scaleFactor: clampedScale)
+            if options.exposure != 0 {
+                fallback = Self.exposureAdjusted(fallback, ev: options.exposure)
+            }
+            return fallback
 
         case .libRaw:
-            var image = try cachedOrDecodeLibRawScaled(scaleFactor: clampedScale)
-
-            if options.temperature != nil || options.tint != nil {
-                let baseTemp = asShotTemperature ?? 5500.0
-                let baseTint = asShotTint ?? 0.0
-                let targetTemp = options.temperature ?? baseTemp
-                let targetTint = options.tint ?? baseTint
-                if abs(targetTemp - baseTemp) > 0.5 || abs(targetTint - baseTint) > 0.5,
-                   let wb = CIFilter(name: "CITemperatureAndTint") {
-                    wb.setValue(image, forKey: kCIInputImageKey)
-                    wb.setValue(CIVector(x: targetTemp, y: targetTint), forKey: "inputNeutral")
-                    wb.setValue(CIVector(x: baseTemp, y: baseTint), forKey: "inputTargetNeutral")
-                    if let out = wb.outputImage {
-                        image = out.cropped(to: image.extent)
-                    }
+            do {
+                return try renderLibRawImage(options: options, scaleFactor: clampedScale)
+            } catch {
+                NSLog("RawLab: LibRaw makeImage failed for %@ (%@), falling back to embedded preview", url.lastPathComponent, error.localizedDescription)
+                var fallback = try scaledEmbeddedPreviewFallback(scaleFactor: clampedScale)
+                if options.exposure != 0 {
+                    fallback = Self.exposureAdjusted(fallback, ev: options.exposure)
                 }
+                return fallback
             }
-
-            let totalEV = libRawBaselineEV + options.exposure
-            if abs(totalEV) > 1e-6 {
-                image = Self.exposureAdjusted(image, ev: totalEV)
-            }
-
-            image = Self.applyCanonStandardFilmicCurve(image)
-
-            if !options.draft,
-               let lumNR = options.luminanceNoiseReduction, lumNR > 0.001,
-               let nr = CIFilter(name: "CINoiseReduction") {
-                nr.setValue(image, forKey: kCIInputImageKey)
-                nr.setValue(min(0.08, max(0.0, lumNR) * 0.04), forKey: "inputNoiseLevel")
-                nr.setValue(0.4, forKey: "inputSharpness")
-                if let out = nr.outputImage {
-                    image = out.cropped(to: image.extent)
-                }
-            }
-
-            if let sharp = options.sharpness, sharp > 0.001,
-               let sharpen = CIFilter(name: "CISharpenLuminance") {
-                sharpen.setValue(image, forKey: kCIInputImageKey)
-                sharpen.setValue(min(1.0, max(0.0, sharp)) * 0.6, forKey: kCIInputSharpnessKey)
-                if let out = sharpen.outputImage {
-                    image = out.cropped(to: image.extent)
-                }
-            }
-
-            return Self.normalizedOrigin(image)
 
         case .embeddedPreview:
-            var image: CIImage
-            if let jpegData = embeddedJPEGData {
-                guard let decoded = CIImage(data: jpegData, options: [.applyOrientationProperty: true]) else {
-                    throw RawDecodeError.decodeFailed("Failed to create CIImage from embedded preview")
-                }
-                let jpegOwnOrientation = MetadataExtractor.extractOrientation(fromData: jpegData) ?? 1
-                if jpegOwnOrientation == 1 && orientation != .up {
-                    image = decoded.oriented(orientation)
-                } else {
-                    image = decoded
-                }
-            } else if let cgSource = CGImageSourceCreateWithURL(url as CFURL, nil),
-                      let result = Self.createThumbnailInfo(from: cgSource, maxPixelSize: nil) {
-                let sourceOwnOrientation = MetadataExtractor.extractOrientation(fromSource: cgSource) ?? 1
-                let decoded = CIImage(cgImage: result.image)
-                if sourceOwnOrientation == 1 && orientation != .up {
-                    image = decoded.oriented(orientation)
-                } else if !result.transformApplied && sourceOwnOrientation != 1,
-                          let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(sourceOwnOrientation)) {
-                    image = decoded.oriented(cgOrient)
-                } else {
-                    image = decoded
-                }
-            } else {
-                throw RawDecodeError.decodeFailed("No embedded preview available")
-            }
-
-            image = Self.normalizedOrigin(image)
-            if clampedScale < 1.0 {
-                image = Self.scaled(image, by: clampedScale)
-            }
+            var image = try scaledEmbeddedPreviewFallback(scaleFactor: clampedScale)
             if options.exposure != 0 {
                 image = Self.exposureAdjusted(image, ev: options.exposure)
             }
@@ -512,6 +550,55 @@ public final class RawImageSource: @unchecked Sendable {
         }
     }
 
+    private func renderLibRawImage(options: RawDecodeOptions, scaleFactor: Double) throws -> CIImage {
+        var image = try cachedOrDecodeLibRawScaled(scaleFactor: scaleFactor)
+
+        if options.temperature != nil || options.tint != nil {
+            let baseTemp = asShotTemperature ?? 5500.0
+            let baseTint = asShotTint ?? 0.0
+            let targetTemp = options.temperature ?? baseTemp
+            let targetTint = options.tint ?? baseTint
+            if abs(targetTemp - baseTemp) > 0.5 || abs(targetTint - baseTint) > 0.5,
+               let wb = CIFilter(name: "CITemperatureAndTint") {
+                wb.setValue(image, forKey: kCIInputImageKey)
+                wb.setValue(CIVector(x: targetTemp, y: targetTint), forKey: "inputNeutral")
+                wb.setValue(CIVector(x: baseTemp, y: baseTint), forKey: "inputTargetNeutral")
+                if let out = wb.outputImage {
+                    image = out.cropped(to: image.extent)
+                }
+            }
+        }
+
+        let totalEV = libRawBaselineEV + options.exposure
+        if abs(totalEV) > 1e-6 {
+            image = Self.exposureAdjusted(image, ev: totalEV)
+        }
+
+        image = Self.applyCanonStandardFilmicCurve(image)
+
+        if !options.draft,
+           let lumNR = options.luminanceNoiseReduction, lumNR > 0.001,
+           let nr = CIFilter(name: "CINoiseReduction") {
+            nr.setValue(image, forKey: kCIInputImageKey)
+            nr.setValue(min(0.08, max(0.0, lumNR) * 0.04), forKey: "inputNoiseLevel")
+            nr.setValue(0.4, forKey: "inputSharpness")
+            if let out = nr.outputImage {
+                image = out.cropped(to: image.extent)
+            }
+        }
+
+        if let sharp = options.sharpness, sharp > 0.001,
+           let sharpen = CIFilter(name: "CISharpenLuminance") {
+            sharpen.setValue(image, forKey: kCIInputImageKey)
+            sharpen.setValue(min(1.0, max(0.0, sharp)) * 0.6, forKey: kCIInputSharpnessKey)
+            if let out = sharpen.outputImage {
+                image = out.cropped(to: image.extent)
+            }
+        }
+
+        return Self.normalizedOrigin(image)
+    }
+
     public func embeddedPreview(maxPixelSize: Int?) -> CGImage? {
         if let jpegData = embeddedJPEGData,
            let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
@@ -527,23 +614,36 @@ public final class RawImageSource: @unchecked Sendable {
             return result.image
         }
 
+        let isCR3 = url.pathExtension.lowercased() == "cr3"
+        let wantsLargePreview = (maxPixelSize == nil) || ((maxPixelSize ?? 0) >= 1024)
+        var smallURLFallback: CGImage?
+
         if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
            let result = Self.createThumbnailInfo(from: source, maxPixelSize: maxPixelSize) {
             let sourceOwnOrientation = MetadataExtractor.extractOrientation(fromSource: source) ?? 1
+            let orientedImage: CGImage
             if sourceOwnOrientation == 1 && orientation != .up {
                 let needsAxisSwap = (5...8).contains(Int(orientation.rawValue))
                 if !needsAxisSwap || result.image.width >= result.image.height {
-                    return CGImageOrientationHelper.oriented(result.image, orientation: orientation)
+                    orientedImage = CGImageOrientationHelper.oriented(result.image, orientation: orientation)
+                } else {
+                    orientedImage = result.image
                 }
+            } else if !result.transformApplied && sourceOwnOrientation != 1,
+                      let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(sourceOwnOrientation)) {
+                orientedImage = CGImageOrientationHelper.oriented(result.image, orientation: cgOrient)
+            } else {
+                orientedImage = result.image
             }
-            if !result.transformApplied && sourceOwnOrientation != 1,
-               let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(sourceOwnOrientation)) {
-                return CGImageOrientationHelper.oriented(result.image, orientation: cgOrient)
+
+            if isCR3 && wantsLargePreview && max(orientedImage.width, orientedImage.height) < 800 {
+                smallURLFallback = orientedImage
+            } else {
+                return orientedImage
             }
-            return result.image
         }
 
-        if url.pathExtension.lowercased() == "cr3",
+        if isCR3,
            let jpegData = try? CR3Container.extractLargestJPEG(from: url),
            let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
            let result = Self.createThumbnailInfo(from: source, maxPixelSize: maxPixelSize) {
@@ -554,7 +654,71 @@ public final class RawImageSource: @unchecked Sendable {
             return result.image
         }
 
-        return nil
+        return smallURLFallback
+    }
+
+    /// Extracts an upright embedded preview `CGImage` directly from `url` without initializing
+    /// `RawImageSource`, `CIRAWFilter`, or `LibRaw` so photo switching stays instantaneous.
+    public static func fastEmbeddedPreview(from url: URL, maxPixelSize: Int = 2048) -> CGImage? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let ext = url.pathExtension.lowercased()
+        let isCR3 = (ext == "cr3")
+        let wantsLargePreview = maxPixelSize >= 1024
+        var smallURLFallback: CGImage?
+        let cr3Orient = isCR3 ? CR3Container.orientation(from: url) : nil
+
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let result = createThumbnailInfo(from: source, maxPixelSize: maxPixelSize) {
+            let sourceOwnOrientation = MetadataExtractor.extractOrientation(fromSource: source) ?? 1
+            let resolvedOrientInt: Int
+            if let cr3 = cr3Orient, cr3 != 1, sourceOwnOrientation == 1 {
+                resolvedOrientInt = cr3
+            } else {
+                resolvedOrientInt = sourceOwnOrientation
+            }
+
+            let orientedImage: CGImage
+            if sourceOwnOrientation == 1 && resolvedOrientInt != 1,
+               let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(resolvedOrientInt)) {
+                let needsAxisSwap = (5...8).contains(resolvedOrientInt)
+                if !needsAxisSwap || result.image.width >= result.image.height {
+                    orientedImage = CGImageOrientationHelper.oriented(result.image, orientation: cgOrient)
+                } else {
+                    orientedImage = result.image
+                }
+            } else if !result.transformApplied && sourceOwnOrientation != 1,
+                      let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(sourceOwnOrientation)) {
+                orientedImage = CGImageOrientationHelper.oriented(result.image, orientation: cgOrient)
+            } else {
+                orientedImage = result.image
+            }
+
+            if isCR3 && wantsLargePreview && max(orientedImage.width, orientedImage.height) < 800 {
+                smallURLFallback = orientedImage
+            } else {
+                return orientedImage
+            }
+        }
+
+        if isCR3,
+           let jpegData = try? CR3Container.extractLargestJPEG(from: url),
+           let source = CGImageSourceCreateWithData(jpegData as CFData, nil),
+           let result = createThumbnailInfo(from: source, maxPixelSize: maxPixelSize) {
+            let jpegOwnOrientation = MetadataExtractor.extractOrientation(fromSource: source) ?? 1
+            if jpegOwnOrientation == 1,
+               let cr3 = cr3Orient,
+               cr3 != 1,
+               let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(cr3)) {
+                return CGImageOrientationHelper.oriented(result.image, orientation: cgOrient)
+            }
+            if !result.transformApplied && jpegOwnOrientation != 1,
+               let cgOrient = CGImagePropertyOrientation(rawValue: UInt32(jpegOwnOrientation)) {
+                return CGImageOrientationHelper.oriented(result.image, orientation: cgOrient)
+            }
+            return result.image
+        }
+
+        return smallURLFallback
     }
 
     public func prewarmLibRaw(halfSize: Bool) throws {
@@ -574,12 +738,31 @@ public final class RawImageSource: @unchecked Sendable {
         return cachedHalfLibRawImage != nil
     }
 
+    public func evictHalfResolutionCache() {
+        libRawCacheLock.lock()
+        defer { libRawCacheLock.unlock() }
+        cachedHalfLibRawImage = nil
+        if cachedLibRawScaledPreview?.halfSize == true {
+            cachedLibRawScaledPreview = nil
+        }
+        _decodedCacheEvictionCount += 1
+    }
+
     public func evictFullResolutionCache() {
         libRawCacheLock.lock()
         defer { libRawCacheLock.unlock() }
         cachedFullLibRawImage = nil
         if cachedLibRawScaledPreview?.halfSize == false {
             cachedLibRawScaledPreview = nil
+        }
+        _decodedCacheEvictionCount += 1
+    }
+
+    public func evictDecodedCache(forScaleFactor scaleFactor: Double) {
+        if scaleFactor <= 0.5 {
+            evictHalfResolutionCache()
+        } else {
+            evictFullResolutionCache()
         }
     }
 
@@ -589,6 +772,14 @@ public final class RawImageSource: @unchecked Sendable {
         cachedFullLibRawImage = nil
         cachedHalfLibRawImage = nil
         cachedLibRawScaledPreview = nil
+        _decodedCacheEvictionCount += 1
+    }
+
+    internal func seedLibRawCacheForTesting(halfImage: CIImage?, fullImage: CIImage?) {
+        libRawCacheLock.lock()
+        defer { libRawCacheLock.unlock() }
+        cachedHalfLibRawImage = halfImage
+        cachedFullLibRawImage = fullImage
     }
 
     // MARK: - Helpers
@@ -634,41 +825,57 @@ public final class RawImageSource: @unchecked Sendable {
         }
         libRawCacheLock.unlock()
 
-        let decoded = try LibRawDecoder.decodeLinear16Bit(url: url, halfSize: halfSize)
+        return try libRawSingleFlight.run(for: halfSize) {
+            libRawCacheLock.lock()
+            if let existing = halfSize ? cachedHalfLibRawImage : cachedFullLibRawImage {
+                libRawCacheLock.unlock()
+                return existing
+            }
+            libRawCacheLock.unlock()
 
-        libRawCacheLock.lock()
-        defer { libRawCacheLock.unlock() }
-        if halfSize {
-            if let existing = cachedHalfLibRawImage {
-                return existing
+            let decoded = try LibRawDecoder.decodeLinear16Bit(url: url, halfSize: halfSize)
+
+            libRawCacheLock.lock()
+            defer { libRawCacheLock.unlock() }
+            if halfSize {
+                if let existing = cachedHalfLibRawImage {
+                    return existing
+                }
+                cachedHalfLibRawImage = decoded
+            } else {
+                if let existing = cachedFullLibRawImage {
+                    return existing
+                }
+                cachedFullLibRawImage = decoded
             }
-            cachedHalfLibRawImage = decoded
-        } else {
-            if let existing = cachedFullLibRawImage {
-                return existing
-            }
-            cachedFullLibRawImage = decoded
+            return decoded
         }
-        return decoded
     }
 
-    private static func createThumbnail(from source: CGImageSource, maxPixelSize: Int?) -> CGImage? {
-        createThumbnailInfo(from: source, maxPixelSize: maxPixelSize)?.image
+    private static func createThumbnail(
+        from source: CGImageSource,
+        maxPixelSize: Int?,
+        forceFromFullImage: Bool = false
+    ) -> CGImage? {
+        createThumbnailInfo(from: source, maxPixelSize: maxPixelSize, forceFromFullImage: forceFromFullImage)?.image
     }
 
     private static func createThumbnailInfo(
         from source: CGImageSource,
-        maxPixelSize: Int?
+        maxPixelSize: Int?,
+        forceFromFullImage: Bool = false
     ) -> (image: CGImage, transformApplied: Bool)? {
         if let maxPx = maxPixelSize, maxPx > 0 {
-            let options: [CFString: Any] = [
-                kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
-                kCGImageSourceThumbnailMaxPixelSize: maxPx,
-                kCGImageSourceCreateThumbnailWithTransform: true,
-                kCGImageSourceShouldCacheImmediately: true
-            ]
-            if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
-                return (thumb, true)
+            if !forceFromFullImage {
+                let options: [CFString: Any] = [
+                    kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+                    kCGImageSourceThumbnailMaxPixelSize: maxPx,
+                    kCGImageSourceCreateThumbnailWithTransform: true,
+                    kCGImageSourceShouldCacheImmediately: true
+                ]
+                if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                    return (thumb, true)
+                }
             }
             let fallbackOptions: [CFString: Any] = [
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
@@ -858,6 +1065,10 @@ enum MetadataExtractor {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
             return nil
         }
+        return extractOrientation(fromProperties: props)
+    }
+
+    static func extractOrientation(fromProperties props: [CFString: Any]) -> Int? {
         let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
         let value = (props[kCGImagePropertyOrientation] as? NSNumber)?.intValue
             ?? (tiff?[kCGImagePropertyTIFFOrientation] as? NSNumber)?.intValue
@@ -878,6 +1089,10 @@ enum MetadataExtractor {
         guard let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else {
             return nil
         }
+        return extract(fromProperties: props)
+    }
+
+    static func extract(fromProperties props: [CFString: Any]) -> PhotoMetadata? {
 
         let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any]
         let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any]
@@ -901,6 +1116,9 @@ enum MetadataExtractor {
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
         let iso = (exif?[kCGImagePropertyExifISOSpeedRatings] as? [NSNumber])?.first?.intValue
+            ?? (exif?[kCGImagePropertyExifISOSpeed] as? NSNumber)?.intValue
+            ?? (exif?[kCGImagePropertyExifRecommendedExposureIndex] as? NSNumber)?.intValue
+            ?? (exif?[kCGImagePropertyExifStandardOutputSensitivity] as? NSNumber)?.intValue
         let exposureTime = (exif?[kCGImagePropertyExifExposureTime] as? NSNumber)?.doubleValue
         let fNumber = (exif?[kCGImagePropertyExifFNumber] as? NSNumber)?.doubleValue
         let focalLength = (exif?[kCGImagePropertyExifFocalLength] as? NSNumber)?.doubleValue

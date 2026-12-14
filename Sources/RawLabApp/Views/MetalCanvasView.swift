@@ -14,6 +14,8 @@ struct CanvasRenderSnapshot {
     var showHighlightClipping: Bool = false
     var showShadowClipping: Bool = false
     var isCropToolActive: Bool = false
+    var isInteractiveDrag: Bool = false
+    var contentRevision: UInt64 = 0
     var canvasPointSize: CGSize = .zero
     var backingScale: CGFloat = 2.0
     var padding: CGFloat = 20.0
@@ -22,39 +24,34 @@ struct CanvasRenderSnapshot {
     var backgroundGray: Double = 0.08
 }
 
-/// Non-blocking, latest-frame-wins Metal renderer that writes CoreImage filter graphs
-/// directly into `CAMetalDrawable.texture` with zero GPU->CPU readback.
+/// On-demand, triple-buffered Metal renderer driven by `MTKView.setNeedsDisplay`.
+/// Bakes post-filter graded output into `GradedCanvasCache` so pure pan/zoom viewport updates
+/// composite from a `.private` `.rgba16Float` texture without re-evaluating Core Image filters.
 final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
-    private let stateLock = NSLock()
     private var latestSnapshot = CanvasRenderSnapshot()
     private var drawablePixelSize: CGSize = .zero
-    private var isDirty: Bool = false
-    private weak var metalLayer: CAMetalLayer?
+    private var consecutiveDrawableNilCount: Int = 0
+    private weak var mtkView: MTKView?
 
-    private let inFlightSemaphore = DispatchSemaphore(value: 1)
-    private let renderQueue = DispatchQueue(
-        label: "com.rawlab.metal.canvas",
-        qos: .userInteractive
+    private let frameGate = InFlightFrameGate(
+        maxInFlightFrames: MetalSurfaceHost.defaultMaximumDrawableCount
     )
-
+    private let gradedCache = GradedCanvasCache()
     private var cancellables: Set<AnyCancellable> = []
 
     func attach(to view: MTKView) {
+        mtkView = view
         view.delegate = self
-        stateLock.lock()
-        metalLayer = view.layer as? CAMetalLayer
         drawablePixelSize = view.drawableSize
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
+        consecutiveDrawableNilCount = 0
+        requestDisplay()
     }
 
     func detach() {
         cancellables.removeAll()
-        stateLock.lock()
-        metalLayer = nil
-        isDirty = false
-        stateLock.unlock()
+        mtkView = nil
+        gradedCache.invalidate()
+        frameGate.resetPendingRedraw()
     }
 
     @MainActor
@@ -70,21 +67,14 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             }
             .store(in: &cancellables)
 
-        zoomState.$zoomScale
-            .sink { [weak self] newScale in
-                self?.updateZoomScale(newScale)
-            }
-            .store(in: &cancellables)
-
-        zoomState.$panOffset
-            .sink { [weak self] newPan in
-                self?.updatePanOffset(newPan)
+        zoomState.viewportSubject
+            .sink { [weak self] viewport in
+                self?.updateViewport(zoomScale: viewport.zoomScale, panOffset: viewport.panOffset)
             }
             .store(in: &cancellables)
     }
 
     func applyFrameBusState(_ busState: CanvasFrameBus.State) {
-        stateLock.lock()
         latestSnapshot.ciImage = busState.ciImage
         latestSnapshot.rubylithMask = busState.rubylithMask
         latestSnapshot.cropSettings = busState.cropSettings
@@ -92,11 +82,15 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         latestSnapshot.showHighlightClipping = busState.showHighlightClipping
         latestSnapshot.showShadowClipping = busState.showShadowClipping
         latestSnapshot.isCropToolActive = busState.isCropToolActive
+        latestSnapshot.isInteractiveDrag = busState.isInteractiveDrag
+        latestSnapshot.contentRevision = busState.contentRevision
         latestSnapshot.padding = busState.isFullscreenPreview ? 8.0 : 20.0
         latestSnapshot.backgroundGray = busState.isFullscreenPreview ? 0.0 : 0.08
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
+        if busState.ciImage == nil {
+            gradedCache.invalidate()
+        }
+        consecutiveDrawableNilCount = 0
+        requestDisplay()
     }
 
     func updateLayout(
@@ -104,131 +98,114 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         backingScale: CGFloat,
         isCropToolActive: Bool,
         isFullscreenPreview: Bool,
-        drawableSize: CGSize,
-        metalLayer: CAMetalLayer?
+        drawableSize: CGSize
     ) {
-        stateLock.lock()
-        latestSnapshot.canvasPointSize = canvasPointSize
-        latestSnapshot.backingScale = max(1.0, backingScale)
-        latestSnapshot.isCropToolActive = isCropToolActive
-        latestSnapshot.padding = isFullscreenPreview ? 8.0 : 20.0
-        latestSnapshot.backgroundGray = isFullscreenPreview ? 0.0 : 0.08
-        if drawableSize.width >= 1, drawableSize.height >= 1 {
+        let clampedScale = max(1.0, backingScale)
+        let padding: CGFloat = isFullscreenPreview ? 8.0 : 20.0
+        let backgroundGray: Double = isFullscreenPreview ? 0.0 : 0.08
+
+        var changed = false
+        if latestSnapshot.canvasPointSize != canvasPointSize {
+            latestSnapshot.canvasPointSize = canvasPointSize
+            changed = true
+        }
+        if latestSnapshot.backingScale != clampedScale {
+            latestSnapshot.backingScale = clampedScale
+            changed = true
+        }
+        if latestSnapshot.isCropToolActive != isCropToolActive {
+            latestSnapshot.isCropToolActive = isCropToolActive
+            changed = true
+        }
+        if latestSnapshot.padding != padding {
+            latestSnapshot.padding = padding
+            changed = true
+        }
+        if latestSnapshot.backgroundGray != backgroundGray {
+            latestSnapshot.backgroundGray = backgroundGray
+            changed = true
+        }
+        if drawableSize.width >= 1, drawableSize.height >= 1, drawablePixelSize != drawableSize {
             drawablePixelSize = drawableSize
+            changed = true
         }
-        if let metalLayer {
-            self.metalLayer = metalLayer
+        if changed {
+            consecutiveDrawableNilCount = 0
+            requestDisplay()
         }
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
+    }
+
+    func updateDrawable(size: CGSize) {
+        guard size.width >= 1, size.height >= 1 else { return }
+        guard drawablePixelSize != size else { return }
+        drawablePixelSize = size
+        consecutiveDrawableNilCount = 0
+        requestDisplay()
     }
 
     func updateViewport(zoomScale: CGFloat, panOffset: CGSize) {
-        stateLock.lock()
+        guard latestSnapshot.zoomScale != zoomScale || latestSnapshot.panOffset != panOffset else {
+            return
+        }
         latestSnapshot.zoomScale = zoomScale
         latestSnapshot.panOffset = panOffset
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
-    }
-
-    private func updateZoomScale(_ zoomScale: CGFloat) {
-        stateLock.lock()
-        latestSnapshot.zoomScale = zoomScale
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
-    }
-
-    private func updatePanOffset(_ panOffset: CGSize) {
-        stateLock.lock()
-        latestSnapshot.panOffset = panOffset
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
+        consecutiveDrawableNilCount = 0
+        requestDisplay()
     }
 
     // MARK: - MTKViewDelegate
 
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {
-        stateLock.lock()
+        guard size.width >= 1, size.height >= 1 else { return }
         drawablePixelSize = size
-        metalLayer = view.layer as? CAMetalLayer
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
+        consecutiveDrawableNilCount = 0
+        requestDisplay()
     }
 
     func draw(in view: MTKView) {
-        stateLock.lock()
-        drawablePixelSize = view.drawableSize
-        metalLayer = view.layer as? CAMetalLayer
-        isDirty = true
-        stateLock.unlock()
-        triggerRenderIfIdle()
-    }
-
-    // MARK: - Latest-Frame-Wins Render Scheduling
-
-    private func triggerRenderIfIdle() {
-        let sem = inFlightSemaphore
-        guard sem.wait(timeout: .now()) == .success else {
-            return
-        }
-        renderQueue.async { [weak self, sem] in
-            guard let self else {
-                sem.signal()
-                return
-            }
-            self.executeRenderPass(semaphore: sem)
-        }
-    }
-
-    private func retriggerIfDirty() {
-        stateLock.lock()
-        let needsAnotherPass = isDirty
-        stateLock.unlock()
-        if needsAnotherPass {
-            triggerRenderIfIdle()
-        }
-    }
-
-    private func executeRenderPass(semaphore: DispatchSemaphore) {
-        stateLock.lock()
-        let snapshot = latestSnapshot
-        let size = drawablePixelSize
-        let layer = metalLayer
-        isDirty = false
-        stateLock.unlock()
-
+        let size = view.drawableSize
         guard size.width >= 1,
               size.height >= 1,
-              let layer,
-              let commandQueue = RenderContext.shared.commandQueue else {
-            semaphore.signal()
+              let commandQueue = RenderContext.shared.displayCommandQueue else {
+            return
+        }
+
+        guard frameGate.tryAcquire() else {
             return
         }
 
         autoreleasepool {
-            guard let drawable = layer.nextDrawable() else {
-                semaphore.signal()
+            guard let drawable = view.currentDrawable else {
+                let shouldRedraw = frameGate.release()
+                consecutiveDrawableNilCount += 1
+                if shouldRedraw || consecutiveDrawableNilCount <= 2 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(16)) { [weak self] in
+                        self?.requestDisplay()
+                    }
+                }
                 return
             }
+
+            consecutiveDrawableNilCount = 0
 
             let dw = drawable.texture.width
             let dh = drawable.texture.height
             guard dw >= 1, dh >= 1,
                   let commandBuffer = commandQueue.makeCommandBuffer() else {
-                semaphore.signal()
+                if frameGate.release() {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.requestDisplay()
+                    }
+                }
                 return
             }
 
             let drawableBounds = CGRect(x: 0, y: 0, width: dw, height: dh)
             let composed = composeImage(
-                snapshot: snapshot,
+                snapshot: latestSnapshot,
                 drawableWidth: dw,
-                drawableHeight: dh
+                drawableHeight: dh,
+                commandBuffer: commandBuffer
             )
 
             let destination = CIRenderDestination(
@@ -243,30 +220,58 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             destination.isFlipped = true
 
             do {
-                _ = try RenderContext.shared.ciContext.startTask(
+                _ = try RenderContext.shared.displayCIContext.startTask(
                     toRender: composed,
                     from: drawableBounds,
                     to: destination,
                     at: .zero
                 )
             } catch {
-                semaphore.signal()
+                NSLog("Moving: MetalCanvasRenderer startTask failed: %@", error.localizedDescription)
+                if frameGate.release() {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.requestDisplay()
+                    }
+                }
                 return
             }
 
+            let gate = frameGate
             commandBuffer.present(drawable)
-            commandBuffer.addCompletedHandler { [weak self, semaphore] _ in
-                semaphore.signal()
-                self?.retriggerIfDirty()
+            commandBuffer.addCompletedHandler { [weak self] _ in
+                if gate.release() {
+                    DispatchQueue.main.async { [weak self] in
+                        self?.requestDisplay()
+                    }
+                }
             }
             commandBuffer.commit()
+        }
+    }
+
+    // MARK: - On-Demand Display Trigger
+
+    private func requestDisplay() {
+        let schedule: () -> Void = { [weak self] in
+            guard let view = self?.mtkView,
+                  view.bounds.width >= 1,
+                  view.bounds.height >= 1 else {
+                return
+            }
+            view.setNeedsDisplay(view.bounds)
+        }
+        if Thread.isMainThread {
+            schedule()
+        } else {
+            DispatchQueue.main.async(execute: schedule)
         }
     }
 
     private func composeImage(
         snapshot: CanvasRenderSnapshot,
         drawableWidth: Int,
-        drawableHeight: Int
+        drawableHeight: Int,
+        commandBuffer: MTLCommandBuffer
     ) -> CIImage {
         let dw = CGFloat(drawableWidth)
         let dh = CGFloat(drawableHeight)
@@ -290,32 +295,6 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
               !img.extent.isEmpty,
               !img.extent.isInfinite else {
             return background
-        }
-
-        if img.extent.origin != .zero {
-            img = img.transformed(
-                by: CGAffineTransform(
-                    translationX: -img.extent.origin.x,
-                    y: -img.extent.origin.y
-                )
-            )
-        }
-
-        if let rubylith = snapshot.rubylithMask {
-            img = MaskOverlayRenderer.applyRubylith(
-                to: img,
-                mask: rubylith,
-                crop: snapshot.cropSettings,
-                baseDirectory: snapshot.maskBaseDirectory
-            )
-        }
-
-        if snapshot.showHighlightClipping || snapshot.showShadowClipping {
-            img = ClippingOverlayRenderer.apply(
-                to: img,
-                showHighlights: snapshot.showHighlightClipping,
-                showShadows: snapshot.showShadowClipping
-            )
         }
 
         if img.extent.origin != .zero {
@@ -373,8 +352,56 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
             .translatedBy(x: tx, y: ty)
             .scaledBy(x: sx, y: sy)
 
-        let positioned = img.transformed(by: transform)
-        return positioned.composited(over: background).cropped(to: drawableBounds)
+        let visibleImageRect: CGRect
+        if sx > 1e-6, sy > 1e-6 {
+            visibleImageRect = drawableBounds.applying(transform.inverted())
+        } else {
+            visibleImageRect = img.extent
+        }
+
+        let resolved = gradedCache.resolve(
+            contentKey: snapshot.contentRevision,
+            fullSize: imgSize,
+            visibleImageRect: visibleImageRect,
+            allowCaching: !snapshot.isInteractiveDrag,
+            commandBuffer: commandBuffer
+        ) {
+            var graded = img
+            if let rubylith = snapshot.rubylithMask {
+                graded = MaskOverlayRenderer.applyRubylith(
+                    to: graded,
+                    mask: rubylith,
+                    crop: snapshot.cropSettings,
+                    baseDirectory: snapshot.maskBaseDirectory
+                )
+            }
+
+            if snapshot.showHighlightClipping || snapshot.showShadowClipping {
+                graded = ClippingOverlayRenderer.apply(
+                    to: graded,
+                    showHighlights: snapshot.showHighlightClipping,
+                    showShadows: snapshot.showShadowClipping
+                )
+            }
+
+            if graded.extent.origin != .zero {
+                graded = graded.transformed(
+                    by: CGAffineTransform(
+                        translationX: -graded.extent.origin.x,
+                        y: -graded.extent.origin.y
+                    )
+                )
+            }
+            return graded.cropped(to: CGRect(origin: .zero, size: imgSize))
+        }
+
+        return GradedCanvasCache.composite(
+            resolved.image,
+            photoExtent: CGRect(origin: .zero, size: imgSize),
+            transform: transform,
+            over: background,
+            drawableBounds: drawableBounds
+        )
     }
 }
 
@@ -400,19 +427,25 @@ struct MetalDevelopCanvasView: NSViewRepresentable {
             colorSpace: RenderContext.shared.displayColorSpace,
             pixelFormat: .rgba16Float,
             framebufferOnly: false,
-            isPaused: true
+            isPaused: true,
+            enableSetNeedsDisplay: true
         )
+        view.syncsLayerDrawableSizeImmediately = true
+        let coordinator = context.coordinator
+        view.onDrawableSizeDidChange = { [weak coordinator] size in
+            coordinator?.updateDrawable(size: size)
+        }
+        view.syncBackingDrawableSize()
 
-        context.coordinator.bind(frameBus: frameBus, zoomState: zoomState)
-        context.coordinator.attach(to: view)
+        coordinator.bind(frameBus: frameBus, zoomState: zoomState)
+        coordinator.attach(to: view)
         let backingScale = view.window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
-        context.coordinator.updateLayout(
+        coordinator.updateLayout(
             canvasPointSize: canvasPointSize,
             backingScale: backingScale,
             isCropToolActive: isCropToolActive,
             isFullscreenPreview: isFullscreenPreview,
-            drawableSize: view.drawableSize,
-            metalLayer: view.layer as? CAMetalLayer
+            drawableSize: view.drawableSize
         )
         return view
     }
@@ -424,13 +457,13 @@ struct MetalDevelopCanvasView: NSViewRepresentable {
             backingScale: backingScale,
             isCropToolActive: isCropToolActive,
             isFullscreenPreview: isFullscreenPreview,
-            drawableSize: nsView.drawableSize,
-            metalLayer: nsView.layer as? CAMetalLayer
+            drawableSize: nsView.drawableSize
         )
     }
 
     static func dismantleNSView(_ nsView: MTKView, coordinator: MetalCanvasRenderer) {
         nsView.delegate = nil
+        (nsView as? NonInteractiveMTKView)?.onDrawableSizeDidChange = nil
         coordinator.detach()
     }
 }

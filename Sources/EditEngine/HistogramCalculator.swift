@@ -70,7 +70,7 @@ public enum HistogramCalculator {
 
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        context.ciContext.render(
+        context.histogramCIContext.render(
             sampledImage,
             toBitmap: &pixels,
             rowBytes: width * 4,

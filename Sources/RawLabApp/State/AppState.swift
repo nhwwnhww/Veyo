@@ -9,11 +9,39 @@ import VideoEngine
 
 @MainActor
 final class ZoomController: ObservableObject {
-    @Published var zoomScale: CGFloat = 1.0
+    struct Viewport: Equatable {
+        var zoomScale: CGFloat
+        var panOffset: CGSize
+    }
+
+    @Published var zoomScale: CGFloat = 1.0 {
+        didSet { emitViewportIfNeeded() }
+    }
     @Published var isPinchingZoom: Bool = false
     @Published var isZoomedTo100: Bool = false
-    @Published var panOffset: CGSize = .zero
+    @Published var panOffset: CGSize = .zero {
+        didSet { emitViewportIfNeeded() }
+    }
     var dragStartPan: CGSize = .zero
+
+    let viewportSubject = PassthroughSubject<Viewport, Never>()
+    private var batchDepth: Int = 0
+    private var lastEmittedViewport = Viewport(zoomScale: 1.0, panOffset: .zero)
+
+    func updateViewport(_ mutate: (ZoomController) -> Void) {
+        batchDepth += 1
+        mutate(self)
+        batchDepth -= 1
+        emitViewportIfNeeded()
+    }
+
+    private func emitViewportIfNeeded() {
+        guard batchDepth == 0 else { return }
+        let current = Viewport(zoomScale: zoomScale, panOffset: panOffset)
+        guard current != lastEmittedViewport else { return }
+        lastEmittedViewport = current
+        viewportSubject.send(current)
+    }
 }
 
 @MainActor
@@ -27,15 +55,20 @@ final class CanvasFrameBus {
         var showShadowClipping: Bool = false
         var isCropToolActive: Bool = false
         var isFullscreenPreview: Bool = false
+        var isInteractiveDrag: Bool = false
         var revision: UInt64 = 0
+        var contentRevision: UInt64 = 0
     }
 
     private(set) var state = State()
     let subject = PassthroughSubject<State, Never>()
 
-    func update(_ mutate: (inout State) -> Void) {
+    func update(contentChanged: Bool = false, _ mutate: (inout State) -> Void) {
         mutate(&state)
         state.revision &+= 1
+        if contentChanged {
+            state.contentRevision &+= 1
+        }
         subject.send(state)
     }
 }
@@ -115,9 +148,11 @@ final class AppState: ObservableObject {
                     panRefineTask?.cancel()
                     panRefineTask = nil
                     if !zoomState.isPinchingZoom && zoomState.zoomScale > 1.01 {
-                        zoomState.zoomScale = 1.0
-                        zoomState.panOffset = .zero
-                        zoomState.dragStartPan = .zero
+                        zoomState.updateViewport { zoom in
+                            zoom.zoomScale = 1.0
+                            zoom.panOffset = .zero
+                            zoom.dragStartPan = .zero
+                        }
                     }
                 }
             }
@@ -236,14 +271,18 @@ final class AppState: ObservableObject {
     }
 
     // Canvas geometry updated from DevelopView
+    var backingScaleFactor: CGFloat = NSScreen.main?.backingScaleFactor ?? 2.0
     var canvasPointSize: CGSize = CGSize(width: 1200, height: 800)
+    private var hasMeasuredCanvasPixelSize: Bool = false
     var canvasPixelSize: CGSize = CGSize(width: 1200, height: 800) {
         didSet {
-            if abs(oldValue.width - canvasPixelSize.width) > 40 ||
-                abs(oldValue.height - canvasPixelSize.height) > 40 {
-                if activeModule == .develop {
-                    scheduleRender(immediatePreview: false)
-                }
+            let wasMeasured = hasMeasuredCanvasPixelSize
+            hasMeasuredCanvasPixelSize = true
+            guard activeModule == .develop, let photo = activePhoto else { return }
+            let oldBucket = fittedLongEdge(for: photo, settings: photo.settings, pixelSize: oldValue, measured: wasMeasured)
+            let newBucket = fittedLongEdge(for: photo, settings: photo.settings, pixelSize: canvasPixelSize, measured: true)
+            if oldBucket != newBucket {
+                scheduleRender(immediatePreview: false)
             }
         }
     }
@@ -263,8 +302,9 @@ final class AppState: ObservableObject {
         let showBeforeAfter: Bool
     }
 
-    private let halfDecodeLRU = LRUCache<UUID, PhotoItem>(capacity: 8)
-    private let fullDecodeLRU = LRUCache<UUID, PhotoItem>(capacity: 4)
+    private let halfDecodeLRU = LRUCache<UUID, PhotoItem>(capacity: 6)
+    private let fullDecodeLRU = LRUCache<UUID, PhotoItem>(capacity: 2)
+    private var inFlightSourceLoads: [UUID: Task<EditPipeline?, Never>] = [:]
 
     private var dragBaselineSettings: EditSettings?
     private var isDraggingSlider: Bool = false
@@ -286,6 +326,7 @@ final class AppState: ObservableObject {
     private var isRestoringCatalog: Bool = false
     private var statusClearTask: Task<Void, Never>?
     private var loadingQueueTask: Task<Void, Never>?
+    private var catalogLoadTask: Task<Void, Never>?
     private var videoWorkspaceChangeCancellable: AnyCancellable?
 
     init() {
@@ -402,7 +443,7 @@ final class AppState: ObservableObject {
     }
 
     func computed100PercentZoomScale() -> CGFloat {
-        let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
+        let backingScale = max(1.0, backingScaleFactor)
         let canvasPtsW = max(1, canvasPixelSize.width / backingScale - 40)
         let canvasPtsH = max(1, canvasPixelSize.height / backingScale - 40)
 
@@ -460,13 +501,15 @@ final class AppState: ObservableObject {
         panRefineTask?.cancel()
         panRefineTask = nil
         zoomState.isPinchingZoom = false
-        if zoomState.zoomScale != 1.0 {
-            zoomState.zoomScale = 1.0
+        zoomState.updateViewport { zoom in
+            if zoom.zoomScale != 1.0 {
+                zoom.zoomScale = 1.0
+            }
+            if zoom.panOffset != .zero {
+                zoom.panOffset = .zero
+            }
+            zoom.dragStartPan = .zero
         }
-        if zoomState.panOffset != .zero {
-            zoomState.panOffset = .zero
-        }
-        zoomState.dragStartPan = .zero
         if zoomState.isZoomedTo100 {
             zoomState.isZoomedTo100 = false
         }
@@ -491,9 +534,11 @@ final class AppState: ObservableObject {
                 resetZoom()
             } else {
                 if zoomState.isZoomedTo100 { zoomState.isZoomedTo100 = false }
-                if zoomState.zoomScale != 1.0 { zoomState.zoomScale = 1.0 }
-                if zoomState.panOffset != .zero { zoomState.panOffset = .zero }
-                zoomState.dragStartPan = .zero
+                zoomState.updateViewport { zoom in
+                    if zoom.zoomScale != 1.0 { zoom.zoomScale = 1.0 }
+                    if zoom.panOffset != .zero { zoom.panOffset = .zero }
+                    zoom.dragStartPan = .zero
+                }
             }
             return
         }
@@ -641,7 +686,36 @@ final class AppState: ObservableObject {
         loadCatalog(from: standardized)
     }
 
+    private struct ResolvedPhotoEntry: Sendable {
+        let record: CatalogPhotoRecord
+        let resolved: MediaBookmarkResolver.ResolvedRecord
+    }
+
+    private struct ResolvedVideoEntry: Sendable {
+        let record: CatalogVideoRecord
+        let resolved: MediaBookmarkResolver.ResolvedRecord
+    }
+
+    private enum CatalogLoadOutcome: Sendable {
+        case loaded(
+            doc: CatalogDocument,
+            photos: [ResolvedPhotoEntry],
+            videos: [ResolvedVideoEntry]
+        )
+        case initializedEmpty
+        case failed(String)
+        case cancelled
+    }
+
     func loadCatalog(from directory: URL) {
+        catalogLoadTask?.cancel()
+        catalogLoadTask = nil
+        loadingQueueTask?.cancel()
+        loadingQueueTask = nil
+        for (_, task) in inFlightSourceLoads {
+            task.cancel()
+        }
+        inFlightSourceLoads.removeAll()
         catalogSaveTask?.cancel()
         catalogSaveTask = nil
         for (_, task) in sidecarSaveTasks {
@@ -667,76 +741,160 @@ final class AppState: ObservableObject {
 
         videoWorkspace.resetForCatalogLoad()
 
-        isRestoringCatalog = true
-        defer { isRestoringCatalog = false }
+        catalogLoadTask = Task { [weak self] in
+            let outcome: CatalogLoadOutcome = await Task.detached(priority: .userInitiated) {
+                if Task.isCancelled { return .cancelled }
+                do {
+                    guard let doc = try CatalogStore.load(from: directory) else {
+                        try? CatalogStore.save(CatalogDocument(), to: directory)
+                        return .initializedEmpty
+                    }
 
-        do {
-            if let doc = try CatalogStore.load(from: directory) {
-                flagFilter = FlagFilter(rawValue: doc.filterState.flagFilter) ?? .all
-                minimumRating = max(0, min(5, doc.filterState.minimumRating))
-                thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
+                    var resolvedPhotos: [ResolvedPhotoEntry] = []
+                    resolvedPhotos.reserveCapacity(doc.photos.count)
+                    var seenPhotoPaths = Set<String>()
 
-                var restoredItems: [PhotoItem] = []
-                restoredItems.reserveCapacity(doc.photos.count)
-                var seenPhotoPaths = Set<String>()
+                    for var record in doc.photos {
+                        if Task.isCancelled {
+                            for entry in resolvedPhotos {
+                                entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                            }
+                            return .cancelled
+                        }
+                        let resolved = MediaBookmarkResolver.resolve(
+                            originalPath: record.originalPath,
+                            bookmarkData: record.bookmarkData
+                        )
+                        record.bookmarkData = resolved.refreshedBookmark
+                        let stdPath = resolved.url.path
+                        guard !seenPhotoPaths.contains(stdPath) else {
+                            resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                            continue
+                        }
+                        seenPhotoPaths.insert(stdPath)
+                        resolvedPhotos.append(ResolvedPhotoEntry(record: record, resolved: resolved))
+                    }
 
-                for var record in doc.photos {
-                    let resolved = MediaBookmarkResolver.resolve(
-                        originalPath: record.originalPath,
-                        bookmarkData: record.bookmarkData
+                    var resolvedVideos: [ResolvedVideoEntry] = []
+                    resolvedVideos.reserveCapacity(doc.videos.count)
+                    var seenVideoPaths = Set<String>()
+
+                    for var record in doc.videos {
+                        if Task.isCancelled {
+                            for entry in resolvedPhotos {
+                                entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                            }
+                            for entry in resolvedVideos {
+                                entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                            }
+                            return .cancelled
+                        }
+                        let resolved = MediaBookmarkResolver.resolve(
+                            originalPath: record.originalPath,
+                            bookmarkData: record.bookmarkData
+                        )
+                        record.bookmarkData = resolved.refreshedBookmark
+                        let stdPath = resolved.url.path
+                        guard !seenVideoPaths.contains(stdPath) else {
+                            resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                            continue
+                        }
+                        seenVideoPaths.insert(stdPath)
+                        resolvedVideos.append(ResolvedVideoEntry(record: record, resolved: resolved))
+                    }
+
+                    return .loaded(doc: doc, photos: resolvedPhotos, videos: resolvedVideos)
+                } catch {
+                    return .failed(error.localizedDescription)
+                }
+            }.value
+
+            guard let self else {
+                if case let .loaded(_, resolvedPhotos, resolvedVideos) = outcome {
+                    for entry in resolvedPhotos {
+                        entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    }
+                    for entry in resolvedVideos {
+                        entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    }
+                }
+                return
+            }
+
+            if Task.isCancelled || self.workspaceDirectory != directory {
+                if case let .loaded(_, resolvedPhotos, resolvedVideos) = outcome {
+                    for entry in resolvedPhotos {
+                        entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    }
+                    for entry in resolvedVideos {
+                        entry.resolved.securityScopedURL?.stopAccessingSecurityScopedResource()
+                    }
+                }
+                return
+            }
+
+            self.isRestoringCatalog = true
+            defer { self.isRestoringCatalog = false }
+
+            switch outcome {
+            case .cancelled:
+                return
+
+            case .initializedEmpty:
+                self.photos = []
+                self.activePhotoID = nil
+                self.selectedPhotoIDs = []
+                self.flagFilter = .all
+                self.minimumRating = 0
+                self.thumbnailSize = 180
+                self.mediaMode = .photo
+                self.showToast("Initialized catalog in \(directory.lastPathComponent)")
+
+            case .failed(let message):
+                self.photos = []
+                self.activePhotoID = nil
+                self.selectedPhotoIDs = []
+                self.mediaMode = .photo
+                self.showToast("Failed to load catalog: \(message)")
+
+            case let .loaded(doc, resolvedPhotos, resolvedVideos):
+                self.flagFilter = FlagFilter(rawValue: doc.filterState.flagFilter) ?? .all
+                self.minimumRating = max(0, min(5, doc.filterState.minimumRating))
+                self.thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
+
+                let restoredItems = resolvedPhotos.map { entry in
+                    PhotoItem(
+                        record: entry.record,
+                        resolvedURL: entry.resolved.url,
+                        isMissing: entry.resolved.isMissing,
+                        securityScopedURL: entry.resolved.securityScopedURL
                     )
-                    record.bookmarkData = resolved.refreshedBookmark
-                    let stdPath = resolved.url.path
-                    guard !seenPhotoPaths.contains(stdPath) else { continue }
-                    seenPhotoPaths.insert(stdPath)
-
-                    let item = PhotoItem(
-                        record: record,
-                        resolvedURL: resolved.url,
-                        isMissing: resolved.isMissing,
-                        securityScopedURL: resolved.securityScopedURL
-                    )
-                    restoredItems.append(item)
                 }
 
-                photos = restoredItems
+                self.photos = restoredItems
                 if let savedActive = doc.activePhotoID,
                    restoredItems.contains(where: { $0.id == savedActive }) {
-                    activePhotoID = savedActive
+                    self.activePhotoID = savedActive
                 } else {
-                    activePhotoID = restoredItems.first?.id
+                    self.activePhotoID = restoredItems.first?.id
                 }
-                if let activePhotoID {
-                    selectedPhotoIDs = [activePhotoID]
+                if let activePhotoID = self.activePhotoID {
+                    self.selectedPhotoIDs = [activePhotoID]
                 } else {
-                    selectedPhotoIDs = []
+                    self.selectedPhotoIDs = []
                 }
 
-                var restoredVideos: [VideoItem] = []
-                restoredVideos.reserveCapacity(doc.videos.count)
-                var seenVideoPaths = Set<String>()
-
-                for var record in doc.videos {
-                    let resolved = MediaBookmarkResolver.resolve(
-                        originalPath: record.originalPath,
-                        bookmarkData: record.bookmarkData
+                let restoredVideos = resolvedVideos.map { entry in
+                    VideoItem(
+                        record: entry.record,
+                        resolvedURL: entry.resolved.url,
+                        isMissing: entry.resolved.isMissing,
+                        securityScopedURL: entry.resolved.securityScopedURL
                     )
-                    record.bookmarkData = resolved.refreshedBookmark
-                    let stdPath = resolved.url.path
-                    guard !seenVideoPaths.contains(stdPath) else { continue }
-                    seenVideoPaths.insert(stdPath)
-
-                    let video = VideoItem(
-                        record: record,
-                        resolvedURL: resolved.url,
-                        isMissing: resolved.isMissing,
-                        securityScopedURL: resolved.securityScopedURL
-                    )
-                    restoredVideos.append(video)
                 }
 
-                mediaMode = doc.mediaMode
-                videoWorkspace.restore(
+                self.mediaMode = doc.mediaMode
+                self.videoWorkspace.restore(
                     videos: restoredVideos,
                     activeVideoID: doc.activeVideoID,
                     timeline: doc.timeline,
@@ -744,18 +902,18 @@ final class AppState: ObservableObject {
                     workspaceDir: directory
                 )
 
-                if mediaMode == .video {
-                    videoWorkspace.ensureEngineInitialized()
-                    if activeModule == .develop {
-                        videoWorkspace.activateForDevelop()
+                if self.mediaMode == .video {
+                    self.videoWorkspace.ensureEngineInitialized()
+                    if self.activeModule == .develop {
+                        self.videoWorkspace.activateForDevelop()
                     }
-                } else if activeModule == .develop && activePhotoID != nil {
-                    scheduleRender(immediatePreview: true)
+                } else if self.activeModule == .develop && self.activePhotoID != nil {
+                    self.scheduleRender(immediatePreview: true)
                 }
 
                 if !restoredItems.isEmpty {
                     let prioritized: [PhotoItem]
-                    if let activeID = activePhotoID,
+                    if let activeID = self.activePhotoID,
                        let activeIdx = restoredItems.firstIndex(where: { $0.id == activeID }),
                        activeIdx > 0 {
                         var reordered = restoredItems
@@ -765,14 +923,14 @@ final class AppState: ObservableObject {
                     } else {
                         prioritized = restoredItems
                     }
-                    loadItemsInBackground(prioritized)
+                    self.loadItemsInBackground(prioritized)
                 }
 
                 let missingPhotos = restoredItems.filter(\.isMissing).count
                 let missingVideos = restoredVideos.filter(\.isMissing).count
                 let totalMissing = missingPhotos + missingVideos
                 if restoredItems.isEmpty && restoredVideos.isEmpty {
-                    showToast("Opened empty catalog: \(directory.lastPathComponent)")
+                    self.showToast("Opened empty catalog: \(directory.lastPathComponent)")
                 } else {
                     var parts: [String] = []
                     if !restoredItems.isEmpty {
@@ -783,28 +941,12 @@ final class AppState: ObservableObject {
                     }
                     let summary = parts.joined(separator: ", ")
                     if totalMissing > 0 {
-                        showToast("Restored \(summary) (\(totalMissing) missing)")
+                        self.showToast("Restored \(summary) (\(totalMissing) missing)")
                     } else {
-                        showToast("Restored \(summary) from \(directory.lastPathComponent)")
+                        self.showToast("Restored \(summary) from \(directory.lastPathComponent)")
                     }
                 }
-            } else {
-                photos = []
-                activePhotoID = nil
-                selectedPhotoIDs = []
-                flagFilter = .all
-                minimumRating = 0
-                thumbnailSize = 180
-                mediaMode = .photo
-                try? CatalogStore.save(CatalogDocument(), to: directory)
-                showToast("Initialized catalog in \(directory.lastPathComponent)")
             }
-        } catch {
-            photos = []
-            activePhotoID = nil
-            selectedPhotoIDs = []
-            mediaMode = .photo
-            showToast("Failed to load catalog: \(error.localizedDescription)")
         }
     }
 
@@ -895,6 +1037,8 @@ final class AppState: ObservableObject {
         isImporting = true
 
         Task {
+            await catalogLoadTask?.value
+
             let discovered: (photos: [(url: URL, bookmark: Data?)], videos: [(url: URL, bookmark: Data?)]) =
                 await Task.detached(priority: .userInitiated) {
                     let partitioned = Self.discoverSupportedFiles(from: urls)
@@ -1068,78 +1212,109 @@ final class AppState: ObservableObject {
     }
 
     private func loadItemsInBackground(_ items: [PhotoItem]) {
-        Task {
-            await withTaskGroup(of: Void.self) { group in
+        loadingQueueTask = Task { [weak self] in
+            guard let self else { return }
+            let didMutate = await withTaskGroup(of: Bool.self) { group in
                 var iterator = items.makeIterator()
-                let maxConcurrent = 4
+                let maxConcurrent = 3
 
                 for _ in 0..<maxConcurrent {
-                    guard let next = iterator.next() else { break }
+                    guard !Task.isCancelled, let next = iterator.next() else { break }
                     group.addTask { [weak self] in
-                        await self?.loadSingleItemMetadataAndThumbnail(next)
+                        guard let self else { return false }
+                        return await self.loadSingleItemMetadataAndThumbnail(next)
                     }
                 }
 
-                while await group.next() != nil {
-                    if let next = iterator.next() {
+                var anyMutated = false
+                while let mutated = await group.next() {
+                    if mutated { anyMutated = true }
+                    if !Task.isCancelled, let next = iterator.next() {
                         group.addTask { [weak self] in
-                            await self?.loadSingleItemMetadataAndThumbnail(next)
+                            guard let self else { return false }
+                            return await self.loadSingleItemMetadataAndThumbnail(next)
                         }
                     }
                 }
+                return anyMutated
+            }
+
+            if didMutate && !Task.isCancelled {
+                self.scheduleCatalogSave()
             }
         }
     }
 
-    private func loadSingleItemMetadataAndThumbnail(_ item: PhotoItem) async {
+    private func loadSingleItemMetadataAndThumbnail(_ item: PhotoItem) async -> Bool {
+        if Task.isCancelled { return false }
         let url = item.url
         let photoID = item.id
         let workspaceDir = workspaceDirectory
         let existingThumb = item.thumbnail
+        var didMutateCatalog = false
 
-        let diskThumb: CGImage? = if existingThumb == nil, let workspaceDir {
-            await Task.detached(priority: .userInitiated) {
+        let diskCheck: (thumb: CGImage?, fileExists: Bool) = await Task.detached(priority: .userInitiated) {
+            let thumb: CGImage? = if existingThumb == nil, let workspaceDir {
                 CatalogStore.loadThumbnail(for: photoID, in: workspaceDir)
-            }.value
-        } else {
-            existingThumb
-        }
+            } else {
+                existingThumb
+            }
+            let exists = FileManager.default.fileExists(atPath: url.path)
+            return (thumb, exists)
+        }.value
 
+        if Task.isCancelled { return false }
+
+        let diskThumb = diskCheck.thumb
         if item.thumbnail == nil, let diskThumb {
             item.thumbnail = diskThumb
+            if item.id == activePhotoID && activeModule == .develop && !hasRenderedCanvas {
+                presentImmediateCachedPreviewIfAvailable(for: item)
+            }
         }
 
-        let fileExists = FileManager.default.fileExists(atPath: url.path)
+        let fileExists = diskCheck.fileExists
         guard fileExists else {
-            item.isMissing = true
+            if !item.isMissing {
+                item.isMissing = true
+                didMutateCatalog = true
+            }
             item.source = nil
             item.pipeline = nil
             item.loadError = nil
-            return
+            return didMutateCatalog
         }
 
-        item.isMissing = false
+        if item.isMissing {
+            item.isMissing = false
+            didMutateCatalog = true
+        }
+
         let needsThumbnailGeneration = (diskThumb == nil)
+        let needsMetadata = (item.metadata == nil || item.metadata?.pixelWidth == 0 || item.metadata?.iso == nil)
+        let isPristine = (item.history.count == 1 && item.settings.isDefault && item.rating == 0 && item.flag == .none)
 
         async let thumbTask: CGImage? = needsThumbnailGeneration
             ? ThumbnailService.thumbnail(for: url, maxPixelSize: 480)
             : diskThumb
 
-        async let sourceAndSidecarTask: (RawImageSource?, SidecarDocument?, String?) = Task.detached(priority: .utility) {
-            let sidecar = SidecarStore.load(for: url)
-            do {
-                let src = try RawImageSource(url: url)
-                return (src, sidecar, nil)
-            } catch {
-                return (nil, sidecar, error.localizedDescription)
-            }
+        async let metadataAndSidecarTask: (PhotoMetadata?, SidecarDocument?) = Task.detached(priority: .utility) {
+            if Task.isCancelled { return (nil, nil) }
+            let meta = needsMetadata ? RawImageSource.extractLightweightMetadata(from: url) : nil
+            let sidecar = isPristine ? SidecarStore.load(for: url) : nil
+            return (meta, sidecar)
         }.value
 
         let thumb = await thumbTask
-        let (src, sidecar, errorMessage) = await sourceAndSidecarTask
+        let (meta, sidecar) = await metadataAndSidecarTask
+
+        if Task.isCancelled { return didMutateCatalog }
 
         if let thumb {
             item.thumbnail = thumb
+            if item.id == activePhotoID && activeModule == .develop && !hasRenderedCanvas {
+                presentImmediateCachedPreviewIfAvailable(for: item)
+            }
             if needsThumbnailGeneration, let workspaceDir {
                 Task.detached(priority: .utility) {
                     try? CatalogStore.saveThumbnail(thumb, for: photoID, in: workspaceDir)
@@ -1147,64 +1322,78 @@ final class AppState: ObservableObject {
             }
         }
 
-        let isPristine = (item.history.count == 1 && item.settings.isDefault && item.rating == 0 && item.flag == .none)
         if let sidecar, isPristine {
             item.applyLoadedSidecar(sidecar)
+            didMutateCatalog = true
         }
-        if let src {
-            item.source = src
-            item.metadata = src.metadata
-            item.pipeline = EditPipeline(source: src)
-            item.loadError = nil
-        } else if let errorMessage {
-            item.loadError = errorMessage
+        if let meta {
+            item.metadata = meta
+            didMutateCatalog = true
         }
 
-        scheduleCatalogSave()
-
-        if item.id == activePhotoID && activeModule == .develop {
-            scheduleRender(immediatePreview: true)
-        }
+        return didMutateCatalog
     }
 
     func ensureSourceLoaded(for item: PhotoItem) async -> EditPipeline? {
         if let pipeline = item.pipeline {
             return pipeline
         }
-        let url = item.url
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            item.isMissing = true
-            item.source = nil
-            item.pipeline = nil
-            return nil
+        if let existingTask = inFlightSourceLoads[item.id] {
+            return await existingTask.value
         }
 
-        item.isMissing = false
-        let result: (RawImageSource?, SidecarDocument?, String?) = await Task.detached(priority: .userInitiated) {
-            let sidecar = SidecarStore.load(for: url)
-            do {
-                let src = try RawImageSource(url: url)
-                return (src, sidecar, nil)
-            } catch {
-                return (nil, sidecar, error.localizedDescription)
+        let itemID = item.id
+        let task = Task<EditPipeline?, Never> { [weak self, weak item] in
+            guard let self, let item else { return nil }
+            defer {
+                self.inFlightSourceLoads.removeValue(forKey: itemID)
             }
-        }.value
 
-        let isPristine = (item.history.count == 1 && item.settings.isDefault && item.rating == 0 && item.flag == .none)
-        if let sidecar = result.1, isPristine {
-            item.applyLoadedSidecar(sidecar)
+            let url = item.url
+            let result: (fileExists: Bool, source: RawImageSource?, sidecar: SidecarDocument?, error: String?) =
+                await Task.detached(priority: .userInitiated) {
+                    guard FileManager.default.fileExists(atPath: url.path) else {
+                        return (false, nil, nil, nil)
+                    }
+                    let sidecar = SidecarStore.load(for: url)
+                    do {
+                        let src = try RawImageSource(url: url)
+                        return (true, src, sidecar, nil)
+                    } catch {
+                        return (true, nil, sidecar, error.localizedDescription)
+                    }
+                }.value
+
+            guard !Task.isCancelled else { return item.pipeline }
+
+            guard result.fileExists else {
+                item.isMissing = true
+                item.source = nil
+                item.pipeline = nil
+                return nil
+            }
+
+            item.isMissing = false
+            let isPristine = (item.history.count == 1 && item.settings.isDefault && item.rating == 0 && item.flag == .none)
+            if let sidecar = result.sidecar, isPristine {
+                item.applyLoadedSidecar(sidecar)
+            }
+            if let src = result.source {
+                item.source = src
+                item.metadata = src.metadata
+                let pipeline = EditPipeline(source: src)
+                item.pipeline = pipeline
+                item.loadError = nil
+                self.scheduleCatalogSave()
+                return pipeline
+            } else {
+                item.loadError = result.error ?? "Unable to decode photo"
+                return nil
+            }
         }
-        if let src = result.0 {
-            item.source = src
-            item.metadata = src.metadata
-            let pipeline = EditPipeline(source: src)
-            item.pipeline = pipeline
-            item.loadError = nil
-            return pipeline
-        } else {
-            item.loadError = result.2 ?? "Unable to decode photo"
-            return nil
-        }
+
+        inFlightSourceLoads[itemID] = task
+        return await task.value
     }
 
     // MARK: - Selection & Navigation
@@ -1565,7 +1754,19 @@ final class AppState: ObservableObject {
         let cropActive = isCropToolActive
         let fullscreen = isFullscreenPreview
 
-        canvasFrameBus.update { state in
+        let prev = canvasFrameBus.state
+        let overlayContentChanged =
+            prev.rubylithMask != rubylith ||
+            prev.cropSettings != crop ||
+            prev.maskBaseDirectory != maskDir ||
+            prev.showHighlightClipping != showHL ||
+            prev.showShadowClipping != showSH
+        let layoutChanged =
+            prev.isCropToolActive != cropActive ||
+            prev.isFullscreenPreview != fullscreen
+        guard overlayContentChanged || layoutChanged else { return }
+
+        canvasFrameBus.update(contentChanged: overlayContentChanged) { state in
             state.rubylithMask = rubylith
             state.cropSettings = crop
             state.maskBaseDirectory = maskDir
@@ -1625,9 +1826,22 @@ final class AppState: ObservableObject {
             )
         }
         guard photo.settings != adjusted else { return }
+        let previousSettings = photo.settings
         photo.settings = adjusted
         if activeModule == .develop {
-            scheduleRender(immediatePreview: false)
+            let isCropRectOnlyChange: Bool = {
+                guard isCropToolActive && !showBeforeAfter else { return false }
+                var prevNorm = previousSettings
+                var nextNorm = adjusted
+                prevNorm.crop.rect = .zero
+                nextNorm.crop.rect = .zero
+                prevNorm.crop.aspectRatio = .original
+                nextNorm.crop.aspectRatio = .original
+                return prevNorm == nextNorm
+            }()
+            if !isCropRectOnlyChange {
+                scheduleRender(immediatePreview: false)
+            }
         }
         scheduleSidecarSave(for: photo)
     }
@@ -1922,6 +2136,8 @@ final class AppState: ObservableObject {
         }
         let dir = workspaceDirectory
         for target in targets {
+            inFlightSourceLoads[target.id]?.cancel()
+            inFlightSourceLoads.removeValue(forKey: target.id)
             sidecarSaveTasks[target.id]?.cancel()
             sidecarSaveTasks.removeValue(forKey: target.id)
             if let dir {
@@ -1948,6 +2164,8 @@ final class AppState: ObservableObject {
         var firstError: String?
 
         for target in targets {
+            inFlightSourceLoads[target.id]?.cancel()
+            inFlightSourceLoads.removeValue(forKey: target.id)
             sidecarSaveTasks[target.id]?.cancel()
             sidecarSaveTasks.removeValue(forKey: target.id)
 
@@ -2178,7 +2396,7 @@ final class AppState: ObservableObject {
         return nil
     }
 
-    private func publishCanvasCIImage(_ ciImage: CIImage?) {
+    private func publishCanvasCIImage(_ ciImage: CIImage?, isInteractiveDrag: Bool = false) {
         currentCanvasCIImage = ciImage
         let validImage: CIImage? = if let ciImage, !ciImage.extent.isEmpty, !ciImage.extent.isInfinite {
             ciImage
@@ -2205,7 +2423,7 @@ final class AppState: ObservableObject {
         let cropActive = isCropToolActive
         let fullscreen = isFullscreenPreview
 
-        canvasFrameBus.update { state in
+        canvasFrameBus.update(contentChanged: true) { state in
             state.ciImage = validImage
             state.rubylithMask = rubylith
             state.cropSettings = crop
@@ -2214,6 +2432,7 @@ final class AppState: ObservableObject {
             state.showShadowClipping = showSH
             state.isCropToolActive = cropActive
             state.isFullscreenPreview = fullscreen
+            state.isInteractiveDrag = isInteractiveDrag
         }
     }
 
@@ -2229,20 +2448,53 @@ final class AppState: ObservableObject {
     }
 
     private func fittedLongEdge(for photo: PhotoItem, settings: EditSettings) -> Int {
-        if let native = effectiveNativeSize(for: photo) {
+        fittedLongEdge(
+            for: photo,
+            settings: settings,
+            pixelSize: canvasPixelSize,
+            measured: hasMeasuredCanvasPixelSize
+        )
+    }
+
+    private func fittedLongEdge(
+        for photo: PhotoItem,
+        settings: EditSettings,
+        pixelSize: CGSize,
+        measured: Bool
+    ) -> Int {
+        let rawTarget: CGFloat
+        if !measured || pixelSize.width <= 1 || pixelSize.height <= 1 {
+            rawTarget = 2048
+        } else if let native = effectiveNativeSize(for: photo) {
             let turns = ((settings.crop.quarterTurns % 4) + 4) % 4
             let oriented = (turns % 2 == 1)
                 ? CGSize(width: native.height, height: native.width)
                 : native
             let fitScale = min(
-                max(1, canvasPixelSize.width) / oriented.width,
-                max(1, canvasPixelSize.height) / oriented.height
+                max(1, pixelSize.width) / oriented.width,
+                max(1, pixelSize.height) / oriented.height
             )
-            let fittedLong = Int((max(oriented.width, oriented.height) * fitScale).rounded())
-            return max(640, min(2400, fittedLong))
+            rawTarget = max(oriented.width, oriented.height) * fitScale
+        } else {
+            rawTarget = max(pixelSize.width, pixelSize.height)
         }
-        let maxDim = Int(max(canvasPixelSize.width, canvasPixelSize.height))
-        return max(640, min(2400, maxDim))
+
+        let bucket: Int
+        if rawTarget <= 1400 {
+            bucket = 1600
+        } else if rawTarget <= 2200 {
+            bucket = 2048
+        } else {
+            bucket = 2560
+        }
+
+        if let native = effectiveNativeSize(for: photo) {
+            let nativeLong = Int(max(native.width, native.height).rounded())
+            if nativeLong > 0 {
+                return min(bucket, nativeLong)
+            }
+        }
+        return bucket
     }
 
     func scheduleRender(immediatePreview: Bool) {
@@ -2310,7 +2562,50 @@ final class AppState: ObservableObject {
                     self.isRendering = true
                 }
 
+                // Launch Level 0 fast embedded preview concurrently BEFORE RawImageSource.init / LibRaw probe
+                let photoURL = request.photo.url
+                let needsFastEmbedded = !isInteractive
+                    && request.photo.pipeline == nil
+                    && max(self.renderedImageSize.width, self.renderedImageSize.height) < 900
+                    && effectiveSettings.crop.isIdentityRect
+
+                var fastEmbeddedTask: Task<Void, Never>?
+                if needsFastEmbedded {
+                    let targetPhotoID = request.photo.id
+                    let targetGeneration = request.generation
+                    fastEmbeddedTask = Task { [weak self] in
+                        let embeddedCG = await Task.detached(priority: .userInitiated) {
+                            RawImageSource.fastEmbeddedPreview(from: photoURL, maxPixelSize: 2048)
+                        }.value
+                        guard let self,
+                              !Task.isCancelled,
+                              self.previewLoopID == loopID,
+                              self.activeModule == .develop,
+                              self.activePhotoID == targetPhotoID,
+                              self.pendingRenderRequest == nil,
+                              max(self.renderedImageSize.width, self.renderedImageSize.height) < 900,
+                              let embeddedCG else {
+                            return
+                        }
+                        let embeddedCI = CIImage(cgImage: embeddedCG)
+                        self.publishCanvasCIImage(embeddedCI)
+                        if self.navigatorPreviewImage == nil {
+                            self.navigatorPreviewImage = embeddedCG
+                        }
+                        if self.histogram == nil {
+                            self.scheduleHistogramUpdate(
+                                from: embeddedCI,
+                                photoID: targetPhotoID,
+                                generation: targetGeneration,
+                                isInteractiveDrag: false
+                            )
+                        }
+                        self.isRendering = false
+                    }
+                }
+
                 guard let pipeline = await self.ensureSourceLoaded(for: request.photo) else {
+                    fastEmbeddedTask?.cancel()
                     if self.previewLoopID == loopID && self.isRendering {
                         self.isRendering = false
                     }
@@ -2321,17 +2616,20 @@ final class AppState: ObservableObject {
                       self.previewLoopID == loopID,
                       self.activeModule == .develop,
                       self.activePhotoID == request.photo.id else {
+                    fastEmbeddedTask?.cancel()
                     if self.previewLoopID == loopID && self.isRendering {
                         self.isRendering = false
                     }
                     continue
                 }
 
-                // Level 0 Embedded JPEG quick-first-frame when LibRaw hasn't decoded yet
+                // Level 0 Embedded JPEG quick-first-frame when source is loaded but preview GPU base texture isn't baked yet
                 let currentEdge = max(self.renderedImageSize.width, self.renderedImageSize.height)
-                if !isInteractive &&
-                    currentEdge < 900 &&
-                    !pipeline.source.hasCachedHalfLibRaw &&
+                if !needsFastEmbedded,
+                    !isInteractive,
+                    currentEdge < 900,
+                    !pipeline.hasCachedPreviewBase,
+                    !pipeline.source.hasCachedHalfLibRaw,
                     effectiveSettings.crop.isIdentityRect {
                     let embeddedCG = await Task.detached(priority: .userInitiated) {
                         pipeline.source.embeddedPreview(maxPixelSize: 2048)
@@ -2342,31 +2640,45 @@ final class AppState: ObservableObject {
                        self.activePhotoID == request.photo.id,
                        self.pendingRenderRequest == nil,
                        let embeddedCG {
-                        self.publishCanvasCIImage(CIImage(cgImage: embeddedCG))
+                        let embeddedCI = CIImage(cgImage: embeddedCG)
+                        self.publishCanvasCIImage(embeddedCI)
                         if self.navigatorPreviewImage == nil {
                             self.navigatorPreviewImage = embeddedCG
+                        }
+                        if self.histogram == nil {
+                            self.scheduleHistogramUpdate(
+                                from: embeddedCI,
+                                photoID: request.photo.id,
+                                generation: request.generation,
+                                isInteractiveDrag: false
+                            )
                         }
                         self.isRendering = false
                     }
                 }
 
                 self.touchHalfDecodeLRU(request.photo)
+                let photoFilename = request.photo.filename
 
-                let ciImage: CIImage? = await Task.detached(priority: .userInitiated) { () -> CIImage? in
-                    if Task.isCancelled { return nil }
+                let renderOutcome: (CIImage?, String?) = await Task.detached(priority: .userInitiated) {
+                    if Task.isCancelled { return (nil, nil) }
                     do {
                         let quality = RenderQuality.preview(maxPixelSize: maxPixelSize)
-                        return try pipeline.renderForDisplay(
+                        let rendered = try pipeline.renderForDisplay(
                             effectiveSettings,
                             quality: quality,
                             includeCrop: !uncropped,
                             overlays: .init(),
                             interactive: isInteractive
                         )
+                        return (rendered, nil)
                     } catch {
-                        return nil
+                        NSLog("Moving: Preview render failed for %@: %@", photoFilename, error.localizedDescription)
+                        return (nil, error.localizedDescription)
                     }
                 }.value
+
+                fastEmbeddedTask?.cancel()
 
                 guard !Task.isCancelled,
                       self.previewLoopID == loopID,
@@ -2379,9 +2691,10 @@ final class AppState: ObservableObject {
                     continue
                 }
 
-                if let ciImage {
+                if let ciImage = renderOutcome.0 {
+                    request.photo.loadError = nil
                     self.fullQualityRenderedKey = nil
-                    self.publishCanvasCIImage(ciImage)
+                    self.publishCanvasCIImage(ciImage, isInteractiveDrag: isInteractive)
                     self.scheduleHistogramUpdate(
                         from: ciImage,
                         photoID: request.photo.id,
@@ -2395,6 +2708,8 @@ final class AppState: ObservableObject {
                             generation: request.generation
                         )
                     }
+                } else if let errorMessage = renderOutcome.1, !self.hasRenderedCanvas {
+                    request.photo.loadError = errorMessage
                 }
                 if self.isRendering {
                     self.isRendering = false
@@ -2425,14 +2740,14 @@ final class AppState: ObservableObject {
         isInteractiveDrag: Bool
     ) {
         let now = CFAbsoluteTimeGetCurrent()
-        if isInteractiveDrag && (now - lastHistogramTime) < 0.15 {
+        if isInteractiveDrag && self.histogram != nil && (now - lastHistogramTime) < 0.12 {
             return
         }
         lastHistogramTime = now
 
         histogramTask?.cancel()
         histogramTask = Task { [weak self] in
-            let hist = await Task.detached(priority: .utility) {
+            let hist = await Task.detached(priority: .userInitiated) {
                 if Task.isCancelled { return nil as Histogram? }
                 return HistogramCalculator.compute(ciImage, context: .shared)
             }.value
@@ -2443,7 +2758,7 @@ final class AppState: ObservableObject {
                   self.activePhotoID == photoID else {
                 return
             }
-            if self.renderGeneration == generation || self.isDraggingSlider {
+            if self.renderGeneration == generation || self.isDraggingSlider || self.histogram == nil {
                 self.histogram = hist
             }
         }
@@ -2493,7 +2808,7 @@ final class AppState: ObservableObject {
                     scaled = ciImage
                 }
                 guard !Task.isCancelled else { return nil }
-                return RenderContext.shared.ciContext.createCGImage(
+                return RenderContext.shared.histogramCIContext.createCGImage(
                     scaled,
                     from: scaled.extent,
                     format: .RGBA8,
@@ -2619,20 +2934,17 @@ final class AppState: ObservableObject {
         let ordered = filteredPhotos.isEmpty ? photos : filteredPhotos
         guard let centerIdx = ordered.firstIndex(where: { $0.id == centerPhotoID }) else { return }
 
-        let currentItem = ordered[centerIdx]
         var level1Neighbors: [PhotoItem] = []
         if centerIdx + 1 < ordered.count { level1Neighbors.append(ordered[centerIdx + 1]) }
         if centerIdx - 1 >= 0 { level1Neighbors.append(ordered[centerIdx - 1]) }
-        if centerIdx + 2 < ordered.count { level1Neighbors.append(ordered[centerIdx + 2]) }
 
-        let nextItem: PhotoItem? = (centerIdx + 1 < ordered.count) ? ordered[centerIdx + 1] : nil
         let showBA = showBeforeAfter
 
         prefetchTask?.cancel()
         prefetchTask = Task { [weak self] in
             // Short settle delay so rapid arrow-key skimming doesn't spawn useless decodes
             do {
-                try await Task.sleep(for: .milliseconds(250))
+                try await Task.sleep(for: .milliseconds(400))
             } catch {
                 return
             }
@@ -2644,25 +2956,10 @@ final class AppState: ObservableObject {
                   !self.isCropToolActive,
                   !self.isPreviewRenderInFlight else { return }
 
-            // 1. Prewarm GPU preview base textures for N+1, N-1
-            for neighbor in level1Neighbors.prefix(2) {
+            // Prewarm GPU preview base textures for N+1, N-1 (never eagerly prewarm 45MP .full textures at Fit zoom)
+            for neighbor in level1Neighbors {
                 if Task.isCancelled || self.isPreviewRenderInFlight { return }
                 await self.prefetchPreview(for: neighbor, level: .standard, showBeforeAfter: showBA)
-            }
-
-            // 2. Prewarm 1:1 GPU base texture for current photo N so zoom is instantaneous
-            if !Task.isCancelled && !self.isPreviewRenderInFlight {
-                await self.prefetchPreview(for: currentItem, level: .full, showBeforeAfter: showBA)
-            }
-
-            // 3. Prewarm GPU preview base texture for N+2
-            if level1Neighbors.count > 2, !Task.isCancelled, !self.isPreviewRenderInFlight {
-                await self.prefetchPreview(for: level1Neighbors[2], level: .standard, showBeforeAfter: showBA)
-            }
-
-            // 4. Prewarm 1:1 GPU base texture for N+1 if completely idle
-            if let nextItem, !Task.isCancelled, !self.isPreviewRenderInFlight {
-                await self.prefetchPreview(for: nextItem, level: .full, showBeforeAfter: showBA)
             }
         }
     }

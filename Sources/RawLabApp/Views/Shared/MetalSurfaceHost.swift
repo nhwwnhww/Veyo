@@ -99,6 +99,7 @@ enum MetalSurfaceHost {
         pixelFormat: MTLPixelFormat = .rgba16Float,
         framebufferOnly: Bool = false,
         isPaused: Bool = true,
+        enableSetNeedsDisplay: Bool = false,
         preferredFramesPerSecond: Int = 60,
         maximumDrawableCount: Int = MetalSurfaceHost.defaultMaximumDrawableCount,
         autoResizeDrawable: Bool = true,
@@ -109,7 +110,7 @@ enum MetalSurfaceHost {
         view.colorPixelFormat = pixelFormat
         view.colorspace = colorSpace
         view.isPaused = isPaused
-        view.enableSetNeedsDisplay = false
+        view.enableSetNeedsDisplay = enableSetNeedsDisplay
         view.preferredFramesPerSecond = preferredFramesPerSecond
         view.autoResizeDrawable = autoResizeDrawable
         view.wantsLayer = true

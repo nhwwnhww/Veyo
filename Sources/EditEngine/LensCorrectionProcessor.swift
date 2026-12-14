@@ -8,6 +8,62 @@ import simd
 /// performs Brown-Conrady radial distortion + auto black-border scaling,
 /// per-channel R/B transverse chromatic aberration removal, and radial lens vignetting compensation.
 public enum LensCorrectionProcessor {
+    public static func prewarm(device: MTLDevice? = RenderContext.shared.metalDevice) {
+        guard let device else { return }
+        _ = try? LensCorrectionCIKernel.computePipeline(for: device)
+    }
+
+    internal static func computeInputROI(
+        forOutputRect outputRect: CGRect,
+        fullExtent: CGRect,
+        parameters: ResolvedLensParameters,
+        distortionAmount: Double,
+        removeChromaticAberration: Bool
+    ) -> CGRect {
+        let distScale = max(0.0, min(2.0, distortionAmount / 100.0))
+        let hasDistortion = distScale > 1e-4 && (abs(parameters.k1) > 1e-7 || abs(parameters.k2) > 1e-7 || abs(parameters.k3) > 1e-7)
+        let hasCA = removeChromaticAberration && (
+            abs(parameters.caRedScale - 1.0) > 1e-7 ||
+            abs(parameters.caRedK1) > 1e-7 ||
+            abs(parameters.caRedK2) > 1e-7 ||
+            abs(parameters.caBlueScale - 1.0) > 1e-7 ||
+            abs(parameters.caBlueK1) > 1e-7 ||
+            abs(parameters.caBlueK2) > 1e-7
+        )
+        let aspect = fullExtent.width / max(1.0, fullExtent.height)
+        let autoScale = (hasDistortion || hasCA)
+            ? parameters.computeAutoScale(distortionScale: distScale, aspectRatioWidthOverHeight: aspect)
+            : 1.0
+        let args: [String: Any] = [
+            "fullExtent": CIVector(cgRect: fullExtent),
+            "centerFocal": CIVector(
+                x: parameters.imageXCenter,
+                y: parameters.imageYCenter,
+                z: parameters.focalLengthX,
+                w: parameters.focalLengthY
+            ),
+            "distortion": CIVector(
+                x: parameters.k1,
+                y: parameters.k2,
+                z: parameters.k3,
+                w: distScale
+            ),
+            "caRed": CIVector(
+                x: parameters.caRedScale,
+                y: parameters.caRedK1,
+                z: parameters.caRedK2,
+                w: hasCA ? 1.0 : 0.0
+            ),
+            "caBlue": CIVector(
+                x: parameters.caBlueScale,
+                y: parameters.caBlueK1,
+                z: parameters.caBlueK2,
+                w: autoScale
+            )
+        ]
+        return LensCorrectionCIKernel.computeInputROI(forOutputRect: outputRect, arguments: args)
+    }
+
     public static func apply(
         to image: CIImage,
         parameters: ResolvedLensParameters,
@@ -43,18 +99,43 @@ public enum LensCorrectionProcessor {
 
         let args: [String: Any] = [
             "fullExtent": CIVector(cgRect: extent),
-            "params": parameters,
-            "distScale": distScale,
-            "vigScale": vigScale,
-            "caEnabled": hasCA,
-            "autoScale": autoScale
+            "centerFocal": CIVector(
+                x: parameters.imageXCenter,
+                y: parameters.imageYCenter,
+                z: parameters.focalLengthX,
+                w: parameters.focalLengthY
+            ),
+            "distortion": CIVector(
+                x: parameters.k1,
+                y: parameters.k2,
+                z: parameters.k3,
+                w: distScale
+            ),
+            "vignette": CIVector(
+                x: parameters.v1,
+                y: parameters.v2,
+                z: parameters.v3,
+                w: vigScale
+            ),
+            "caRed": CIVector(
+                x: parameters.caRedScale,
+                y: parameters.caRedK1,
+                z: parameters.caRedK2,
+                w: hasCA ? 1.0 : 0.0
+            ),
+            "caBlue": CIVector(
+                x: parameters.caBlueScale,
+                y: parameters.caBlueK1,
+                z: parameters.caBlueK2,
+                w: autoScale
+            )
         ]
 
-        return (try? LensCorrectionCIKernel.apply(
+        return ((try? LensCorrectionCIKernel.apply(
             withExtent: extent,
             inputs: [image],
             arguments: args
-        )) ?? image
+        )) ?? image).cropped(to: extent)
     }
 }
 
@@ -86,10 +167,110 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
         arguments: [String: Any]?,
         outputRect: CGRect
     ) -> CGRect {
-        if let vec = arguments?["fullExtent"] as? CIVector {
-            return vec.cgRectValue
+        computeInputROI(forOutputRect: outputRect, arguments: arguments)
+    }
+
+    fileprivate static func computeInputROI(
+        forOutputRect outputRect: CGRect,
+        arguments: [String: Any]?
+    ) -> CGRect {
+        guard let fullExtent = (arguments?["fullExtent"] as? CIVector)?.cgRectValue,
+              !fullExtent.isEmpty,
+              !fullExtent.isInfinite,
+              let centerFocal = arguments?["centerFocal"] as? CIVector,
+              let distortion = arguments?["distortion"] as? CIVector,
+              let caRed = arguments?["caRed"] as? CIVector,
+              let caBlue = arguments?["caBlue"] as? CIVector else {
+            return outputRect
         }
-        return outputRect
+
+        let clamped = outputRect.intersection(fullExtent)
+        if clamped.isNull || clamped.isEmpty {
+            return clamped
+        }
+
+        let isPortrait = fullExtent.width < fullExtent.height
+        let normX = max(0.15, isPortrait ? centerFocal.w : centerFocal.z)
+        let normY = max(0.15, isPortrait ? centerFocal.z : centerFocal.w)
+        let centerU = centerFocal.x
+        let centerV = 1.0 - centerFocal.y
+        let distScale = distortion.w
+        let k1 = distortion.x
+        let k2 = distortion.y
+        let k3 = distortion.z
+        let caEnabled = caRed.w > 0.5
+        let autoScale = max(1.0, caBlue.w)
+
+        var minX = Double.infinity
+        var minY = Double.infinity
+        var maxX = -Double.infinity
+        var maxY = -Double.infinity
+
+        func accumulateSample(px: Double, py: Double) {
+            let u = (px - fullExtent.minX) / fullExtent.width
+            let v = (py - fullExtent.minY) / fullExtent.height
+            let dx = (u - centerU) / autoScale
+            let dy = (v - centerV) / autoScale
+            let nx = dx / normX
+            let ny = dy / normY
+            let r2 = nx * nx + ny * ny
+            let r4 = r2 * r2
+            let r6 = r4 * r2
+            let distFactor = 1.0 + distScale * (k1 * r2 + k2 * r4 + k3 * r6)
+
+            func record(factor: Double) {
+                let srcU = centerU + dx * factor
+                let srcV = centerV + dy * factor
+                let ciX = fullExtent.minX + srcU * fullExtent.width
+                let ciY = fullExtent.minY + srcV * fullExtent.height
+                if ciX < minX { minX = ciX }
+                if ciX > maxX { maxX = ciX }
+                if ciY < minY { minY = ciY }
+                if ciY > maxY { maxY = ciY }
+            }
+
+            record(factor: distFactor)
+            if caEnabled {
+                let rFactor = caRed.x + caRed.y * r2 + caRed.z * r4
+                let bFactor = caBlue.x + caBlue.y * r2 + caBlue.z * r4
+                record(factor: distFactor * rFactor)
+                record(factor: distFactor * bFactor)
+            }
+        }
+
+        let steps = 8
+        for iy in 0...steps {
+            let ty = Double(iy) / Double(steps)
+            let py = clamped.minY + ty * clamped.height
+            for ix in 0...steps {
+                let tx = Double(ix) / Double(steps)
+                let px = clamped.minX + tx * clamped.width
+                accumulateSample(px: px, py: py)
+            }
+        }
+
+        let centerX = fullExtent.minX + centerU * fullExtent.width
+        if centerX >= clamped.minX && centerX <= clamped.maxX {
+            accumulateSample(px: centerX, py: clamped.minY)
+            accumulateSample(px: centerX, py: clamped.maxY)
+        }
+        let centerY = fullExtent.minY + centerV * fullExtent.height
+        if centerY >= clamped.minY && centerY <= clamped.maxY {
+            accumulateSample(px: clamped.minX, py: centerY)
+            accumulateSample(px: clamped.maxX, py: centerY)
+        }
+
+        guard minX.isFinite, minY.isFinite, maxX.isFinite, maxY.isFinite, maxX >= minX, maxY >= minY else {
+            return fullExtent
+        }
+
+        let pad: Double = 4.0
+        let x0 = floor(minX - pad)
+        let y0 = floor(minY - pad)
+        let x1 = ceil(maxX + pad)
+        let y1 = ceil(maxY + pad)
+        let padded = CGRect(x: x0, y: y0, width: max(1.0, x1 - x0), height: max(1.0, y1 - y0))
+        return padded.intersection(fullExtent)
     }
 
     override class func process(
@@ -101,20 +282,20 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
               let inTex = input.metalTexture,
               let outTex = output.metalTexture,
               let cmdBuf = output.metalCommandBuffer,
-              let params = arguments?["params"] as? ResolvedLensParameters else {
+              let centerFocal = arguments?["centerFocal"] as? CIVector,
+              let distortion = arguments?["distortion"] as? CIVector,
+              let vignette = arguments?["vignette"] as? CIVector,
+              let caRed = arguments?["caRed"] as? CIVector,
+              let caBlue = arguments?["caBlue"] as? CIVector else {
             return
         }
 
         let pipeline = try computePipeline(for: cmdBuf.device)
         let fullRect = (arguments?["fullExtent"] as? CIVector)?.cgRectValue ?? output.region
-        let distScale = Float((arguments?["distScale"] as? Double) ?? 1.0)
-        let vigScale = Float((arguments?["vigScale"] as? Double) ?? 1.0)
-        let caEnabled = ((arguments?["caEnabled"] as? Bool) ?? false) ? Float(1.0) : Float(0.0)
-        let autoScale = Float(max(1.0, (arguments?["autoScale"] as? Double) ?? 1.0))
 
         let isPortrait = fullRect.width < fullRect.height
-        let rawFX = Float(max(0.15, params.focalLengthX))
-        let rawFY = Float(max(0.15, params.focalLengthY))
+        let rawFX = Float(max(0.15, centerFocal.z))
+        let rawFY = Float(max(0.15, centerFocal.w))
         let normX = isPortrait ? rawFY : rawFX
         let normY = isPortrait ? rawFX : rawFY
 
@@ -125,12 +306,12 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
             inputSize: SIMD2<Float>(Float(max(1.0, input.region.width)), Float(max(1.0, input.region.height))),
             outputOrigin: SIMD2<Float>(Float(output.region.origin.x), Float(output.region.origin.y)),
             outputSize: SIMD2<Float>(Float(max(1.0, output.region.width)), Float(max(1.0, output.region.height))),
-            center: SIMD2<Float>(Float(params.imageXCenter), Float(1.0 - params.imageYCenter)),
+            center: SIMD2<Float>(Float(centerFocal.x), Float(1.0 - centerFocal.y)),
             focalScale: SIMD2<Float>(normX, normY),
-            distortionK: SIMD4<Float>(Float(params.k1), Float(params.k2), Float(params.k3), distScale),
-            vignetteV: SIMD4<Float>(Float(params.v1), Float(params.v2), Float(params.v3), vigScale),
-            caRed: SIMD4<Float>(Float(params.caRedScale), Float(params.caRedK1), Float(params.caRedK2), caEnabled),
-            caBlue: SIMD4<Float>(Float(params.caBlueScale), Float(params.caBlueK1), Float(params.caBlueK2), autoScale)
+            distortionK: SIMD4<Float>(Float(distortion.x), Float(distortion.y), Float(distortion.z), Float(distortion.w)),
+            vignetteV: SIMD4<Float>(Float(vignette.x), Float(vignette.y), Float(vignette.z), Float(vignette.w)),
+            caRed: SIMD4<Float>(Float(caRed.x), Float(caRed.y), Float(caRed.z), Float(caRed.w)),
+            caBlue: SIMD4<Float>(Float(caBlue.x), Float(caBlue.y), Float(caBlue.z), Float(max(1.0, caBlue.w)))
         )
 
         guard let encoder = cmdBuf.makeComputeCommandEncoder() else { return }
@@ -147,7 +328,7 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
         encoder.endEncoding()
     }
 
-    private static func computePipeline(for device: MTLDevice) throws -> MTLComputePipelineState {
+    fileprivate static func computePipeline(for device: MTLDevice) throws -> MTLComputePipelineState {
         let key = ObjectIdentifier(device)
         lock.lock()
         if let cached = pipelinesByDevice[key] {
@@ -189,12 +370,16 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
         float4 caBlue;      // scale, k1, k2, autoScale
     };
 
-    inline float2 fullUVToInputTexCoord(float2 uv, constant LensCorrectionUniforms &u) {
+    inline float2 fullUVToInputTexCoord(
+        float2 uv,
+        constant LensCorrectionUniforms &u,
+        float2 inTexDims
+    ) {
         float2 ciPos = u.fullOrigin + uv * u.fullSize;
-        float texU = (ciPos.x - u.inputOrigin.x) / u.inputSize.x;
+        float localX = clamp(ciPos.x - u.inputOrigin.x, 0.5f, max(0.5f, u.inputSize.x - 0.5f));
         // Metal textures backing CIImageProcessorInput/Output have row 0 at CoreImage maxY
-        float texV = (u.inputOrigin.y + u.inputSize.y - ciPos.y) / u.inputSize.y;
-        return float2(texU, texV);
+        float localY = clamp(u.inputOrigin.y + u.inputSize.y - ciPos.y, 0.5f, max(0.5f, u.inputSize.y - 0.5f));
+        return float2(localX / max(1.0f, inTexDims.x), localY / max(1.0f, inTexDims.y));
     }
 
     kernel void lensCorrectionKernel(
@@ -207,10 +392,16 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
             return;
         }
 
-        constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
-
         float px = u.outputOrigin.x + float(gid.x) + 0.5f;
         float py = u.outputOrigin.y + u.outputSize.y - float(gid.y) - 0.5f;
+        if (px < u.fullOrigin.x || px >= u.fullOrigin.x + u.fullSize.x ||
+            py < u.fullOrigin.y || py >= u.fullOrigin.y + u.fullSize.y) {
+            outTex.write(half4(0.0h), gid);
+            return;
+        }
+
+        constexpr sampler linearSampler(coord::normalized, address::clamp_to_edge, filter::linear);
+        float2 inTexDims = float2(float(inTex.get_width()), float(inTex.get_height()));
         float2 uv = (float2(px, py) - u.fullOrigin) / u.fullSize;
 
         float autoScale = max(1.0f, u.caBlue.w);
@@ -229,15 +420,15 @@ private final class LensCorrectionCIKernel: CIImageProcessorKernel {
         );
 
         float2 uvG = u.center + d * distFactor;
-        float2 tcG = fullUVToInputTexCoord(uvG, u);
+        float2 tcG = fullUVToInputTexCoord(uvG, u, inTexDims);
         half4 centerSample = inTex.sample(linearSampler, tcG);
 
         half3 rgb = centerSample.rgb;
         if (u.caRed.w > 0.5f) {
             float rFactor = u.caRed.x + u.caRed.y * r2 + u.caRed.z * r4;
             float bFactor = u.caBlue.x + u.caBlue.y * r2 + u.caBlue.z * r4;
-            float2 tcR = fullUVToInputTexCoord(u.center + d * (distFactor * rFactor), u);
-            float2 tcB = fullUVToInputTexCoord(u.center + d * (distFactor * bFactor), u);
+            float2 tcR = fullUVToInputTexCoord(u.center + d * (distFactor * rFactor), u, inTexDims);
+            float2 tcB = fullUVToInputTexCoord(u.center + d * (distFactor * bFactor), u, inTexDims);
             rgb.r = inTex.sample(linearSampler, tcR).r;
             rgb.b = inTex.sample(linearSampler, tcB).b;
         }

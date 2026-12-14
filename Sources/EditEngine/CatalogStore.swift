@@ -253,7 +253,11 @@ public enum CatalogStore {
               CGImageSourceGetCount(source) > 0 else {
             return nil
         }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        let options: [CFString: Any] = [
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceShouldCache: true
+        ]
+        return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
     }
 
     public static func deleteThumbnail(for photoID: UUID, in baseDirectory: URL) {

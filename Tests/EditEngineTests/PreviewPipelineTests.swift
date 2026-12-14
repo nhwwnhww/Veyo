@@ -217,7 +217,8 @@ final class PreviewPipelineTests: XCTestCase {
 
         let pipeline = EditPipeline(source: source)
         let fullCI = try pipeline.render(.default, quality: .full)
-        XCTAssertTrue(source.hasCachedFullLibRaw)
+        XCTAssertTrue(pipeline.hasCachedFullBase)
+        XCTAssertFalse(source.hasCachedFullLibRaw, "RawImageSource full CPU cache must be evicted after EditPipeline bakes GPU texture")
 
         if let spec = ViewportCropMath.computeVisibleTile(
             imageExtent: fullCI.extent,
@@ -236,6 +237,7 @@ final class PreviewPipelineTests: XCTestCase {
         }
 
         pipeline.evictFullResolutionCache()
+        XCTAssertFalse(pipeline.hasCachedFullBase)
         XCTAssertFalse(source.hasCachedFullLibRaw)
         XCTAssertTrue(source.hasCachedHalfLibRaw)
 

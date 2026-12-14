@@ -2,15 +2,20 @@ import CoreGraphics
 import CoreImage
 import Foundation
 import Metal
+import RawCore
 
 public final class RenderContext: @unchecked Sendable {
     public static let shared = RenderContext()
 
     public let metalDevice: MTLDevice?
     public let commandQueue: MTLCommandQueue?
+    public let displayCommandQueue: MTLCommandQueue?
     public let workingColorSpace: CGColorSpace
     public let displayColorSpace: CGColorSpace
     public let ciContext: CIContext
+    public let displayCIContext: CIContext
+    public let exportCIContext: CIContext
+    public let histogramCIContext: CIContext
 
     private init() {
         let workingCS = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)
@@ -20,7 +25,7 @@ public final class RenderContext: @unchecked Sendable {
         self.workingColorSpace = workingCS
         self.displayColorSpace = displayCS
 
-        let options: [CIContextOption: Any] = [
+        let interactiveOptions: [CIContextOption: Any] = [
             .workingColorSpace: workingCS,
             .workingFormat: CIFormat.RGBAh,
             .useSoftwareRenderer: false,
@@ -28,16 +33,41 @@ public final class RenderContext: @unchecked Sendable {
             .cacheIntermediates: true,
             .highQualityDownsample: true,
         ]
+        let transientOptions: [CIContextOption: Any] = [
+            .workingColorSpace: workingCS,
+            .workingFormat: CIFormat.RGBAh,
+            .useSoftwareRenderer: false,
+            .allowLowPower: false,
+            .cacheIntermediates: false,
+            .highQualityDownsample: true,
+        ]
 
-        if let device = MTLCreateSystemDefaultDevice(),
-           let queue = device.makeCommandQueue() {
+        if let device = RawMetalDeviceContext.shared.device,
+           let queue = RawMetalDeviceContext.shared.commandQueue {
+            let interactiveCtx = CIContext(mtlCommandQueue: queue, options: interactiveOptions)
+            let transientCtx = CIContext(mtlCommandQueue: queue, options: transientOptions)
             self.metalDevice = device
             self.commandQueue = queue
-            self.ciContext = CIContext(mtlCommandQueue: queue, options: options)
+            self.displayCommandQueue = queue
+            self.ciContext = interactiveCtx
+            self.displayCIContext = interactiveCtx
+            self.exportCIContext = transientCtx
+            self.histogramCIContext = transientCtx
+
+            DispatchQueue.global(qos: .utility).async {
+                LensCorrectionProcessor.prewarm(device: device)
+                RawImageSource.prewarmMetalPipelines(device: device)
+            }
         } else {
+            let interactiveCtx = CIContext(options: interactiveOptions)
+            let transientCtx = CIContext(options: transientOptions)
             self.metalDevice = nil
             self.commandQueue = nil
-            self.ciContext = CIContext(options: options)
+            self.displayCommandQueue = nil
+            self.ciContext = interactiveCtx
+            self.displayCIContext = interactiveCtx
+            self.exportCIContext = transientCtx
+            self.histogramCIContext = transientCtx
         }
     }
 
@@ -94,10 +124,14 @@ public final class RenderContext: @unchecked Sendable {
             bounds: bounds,
             colorSpace: cs
         )
+        commandBuffer.addCompletedHandler { cb in
+            if cb.status == .error, let err = cb.error {
+                NSLog("RawLab: bakeToMTLTexture command buffer error: %@", err.localizedDescription)
+            }
+        }
         commandBuffer.commit()
-        commandBuffer.waitUntilCompleted()
 
-        guard commandBuffer.status == .completed,
+        guard commandBuffer.status != .error,
               let wrapped = CIImage(mtlTexture: texture, options: [.colorSpace: cs]) else {
             return nil
         }

@@ -200,9 +200,11 @@ struct ExportSheetView: View {
                 }
 
                 let settings = item.settings
+                let pipeline = item.pipeline
                 do {
                     let outputURL = try await Exporter.export(
                         source: source,
+                        pipeline: pipeline,
                         settings: settings,
                         options: exportOpts,
                         toFolder: folder

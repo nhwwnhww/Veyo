@@ -29,10 +29,26 @@ public enum Exporter {
         options: ExportOptions,
         toFolder folder: URL
     ) async throws -> URL {
+        try await export(
+            source: source,
+            pipeline: nil,
+            settings: settings,
+            options: options,
+            toFolder: folder
+        )
+    }
+
+    public static func export(
+        source: RawImageSource,
+        pipeline existingPipeline: EditPipeline?,
+        settings: EditSettings,
+        options: ExportOptions,
+        toFolder folder: URL
+    ) async throws -> URL {
         try await Task.detached(priority: .userInitiated) {
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
 
-            let pipeline = EditPipeline(source: source)
+            let pipeline = existingPipeline ?? EditPipeline(source: source)
             var image = try pipeline.render(settings, quality: .full)
 
             if let targetLongEdge = options.longEdge, targetLongEdge > 0 {
@@ -43,11 +59,14 @@ public enum Exporter {
             image = image.settingAlphaOne(in: image.extent)
 
             let cgColorSpace = makeCGColorSpace(options.colorSpace)
-            let format: CIFormat = (options.format == .tiff16) ? .RGBA16 : .RGBA8
+            let format: CIFormat = switch options.format {
+            case .tiff16, .png, .heic: .RGBA16
+            case .jpeg: .RGBA8
+            }
             let extent = image.extent
             guard !extent.isEmpty,
                   !extent.isInfinite,
-                  let cgImage = RenderContext.shared.ciContext.createCGImage(
+                  let cgImage = RenderContext.shared.exportCIContext.createCGImage(
                     image,
                     from: extent,
                     format: format,

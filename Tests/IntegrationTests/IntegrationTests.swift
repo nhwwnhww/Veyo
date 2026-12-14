@@ -3,6 +3,7 @@ import CoreImage
 import EditEngine
 import Foundation
 import ImageIO
+import Metal
 import RawCore
 import UniformTypeIdentifiers
 import XCTest
@@ -436,6 +437,86 @@ final class IntegrationTests: XCTestCase {
         XCTAssertEqual(readBack.cgImage.height, source.metadata.pixelHeight)
         XCTAssertEqual(readBack.cgImage.height > readBack.cgImage.width, sourceIsPortrait)
         XCTAssertEqual(readBack.cgImage.colorSpace?.name, CGColorSpace.sRGB)
+    }
+
+    func testSampleCR3LightweightMetadataAndInteractiveSliderPerformance() throws {
+        guard let cr3Path = ProcessInfo.processInfo.environment["RAWLAB_SAMPLE_CR3"],
+              !cr3Path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw XCTSkip("RAWLAB_SAMPLE_CR3 is not set; skipping real CR3 slider benchmark.")
+        }
+
+        let cr3URL = URL(fileURLWithPath: cr3Path)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: cr3URL.path))
+
+        let metaStart = CFAbsoluteTimeGetCurrent()
+        let meta = try XCTUnwrap(RawImageSource.extractLightweightMetadata(from: cr3URL))
+        let metaElapsedMs = (CFAbsoluteTimeGetCurrent() - metaStart) * 1000.0
+        print("Lightweight metadata elapsed=\(String(format: "%.2f", metaElapsedMs))ms, size=\(meta.pixelWidth)x\(meta.pixelHeight), iso=\(meta.iso ?? -1), lens=\(meta.lensModel ?? "nil")")
+        XCTAssertGreaterThan(meta.pixelWidth, 0)
+        XCTAssertGreaterThan(meta.pixelHeight, 0)
+        XCTAssertNotNil(meta.iso)
+        XCTAssertLessThan(metaElapsedMs, 250.0)
+
+        let source = try RawImageSource(url: cr3URL)
+        let pipeline = EditPipeline(source: source)
+        var settings = EditSettings.default
+
+        let ctx = RenderContext.shared
+        let device = try XCTUnwrap(ctx.metalDevice)
+        let queue = try XCTUnwrap(ctx.displayCommandQueue)
+
+        // Warm initial preview texture bake (2048px)
+        let initialCI = try pipeline.renderForDisplay(settings, quality: .preview(maxPixelSize: 2048), interactive: false)
+        let w = Int(initialCI.extent.width.rounded())
+        let h = Int(initialCI.extent.height.rounded())
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: w,
+            height: h,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        desc.storageMode = .private
+        let tex = try XCTUnwrap(device.makeTexture(descriptor: desc))
+
+        // Warm one display pass + histogram pass
+        let warmCB = try XCTUnwrap(queue.makeCommandBuffer())
+        let warmDest = CIRenderDestination(width: w, height: h, pixelFormat: .rgba16Float, commandBuffer: warmCB, mtlTextureProvider: { tex })
+        warmDest.colorSpace = ctx.displayColorSpace
+        warmDest.alphaMode = .premultiplied
+        warmDest.isFlipped = true
+        _ = try ctx.displayCIContext.startTask(toRender: initialCI, from: initialCI.extent, to: warmDest, at: .zero)
+        warmCB.commit()
+        warmCB.waitUntilCompleted()
+        _ = HistogramCalculator.compute(initialCI, context: ctx)
+
+        let ticksStart = CFAbsoluteTimeGetCurrent()
+        for i in 1...10 {
+            settings.exposure = Double(i) * 0.1 - 0.5
+            settings.contrast = Double(i) * 2.0
+            settings.temperature = 5500.0 + Double(i) * 100.0
+            let ci = try pipeline.renderForDisplay(settings, quality: .preview(maxPixelSize: 2048), interactive: true)
+            let cb = try XCTUnwrap(queue.makeCommandBuffer())
+            let dest = CIRenderDestination(width: w, height: h, pixelFormat: .rgba16Float, commandBuffer: cb, mtlTextureProvider: { tex })
+            dest.colorSpace = ctx.displayColorSpace
+            dest.alphaMode = .premultiplied
+            dest.isFlipped = true
+            _ = try ctx.displayCIContext.startTask(toRender: ci, from: ci.extent, to: dest, at: .zero)
+            cb.commit()
+            cb.waitUntilCompleted()
+            let hist = HistogramCalculator.compute(ci, context: ctx)
+            XCTAssertEqual(hist.luminance.count, 256)
+            let peak = max(
+                hist.red.max() ?? 0,
+                hist.green.max() ?? 0,
+                hist.blue.max() ?? 0,
+                hist.luminance.max() ?? 0
+            )
+            XCTAssertEqual(peak, 1.0, accuracy: 0.001)
+        }
+        let avgTickMs = ((CFAbsoluteTimeGetCurrent() - ticksStart) / 10.0) * 1000.0
+        print("CR3 10 interactive slider ticks (GPU render + Histogram) avg=\(String(format: "%.2f", avgTickMs)) ms/frame")
+        XCTAssertLessThan(avgTickMs, 30.0)
     }
 
     // MARK: - Portrait Orientation Integration Tests (CR3 CMT1 & EXIF 6 Bitmap)
