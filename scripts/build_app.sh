@@ -9,10 +9,15 @@ APP_NAME="Veyo"
 EXEC_NAME="RawLab"
 ARCH="arm64"
 INFO_PLIST="${REPO_ROOT}/Resources/Info.plist"
+ICON_FILE="${REPO_ROOT}/Resources/AppIcon.icns"
 
 plutil -lint "${INFO_PLIST}" >/dev/null
 plutil -lint "${REPO_ROOT}/Resources/en.lproj/InfoPlist.strings" >/dev/null
 plutil -lint "${REPO_ROOT}/Resources/zh-Hans.lproj/InfoPlist.strings" >/dev/null
+if [[ ! -f "${ICON_FILE}" ]]; then
+    echo "Error: app icon not found at ${ICON_FILE}" >&2
+    exit 1
+fi
 
 VERSION="$(plutil -extract CFBundleShortVersionString raw "${INFO_PLIST}")"
 DIST_DIR="${REPO_ROOT}/dist"
@@ -41,6 +46,7 @@ mkdir -p "${MACOS_DIR}" "${RESOURCES_DIR}/en.lproj" "${RESOURCES_DIR}/zh-Hans.lp
 cp "${BIN_PATH}" "${MACOS_DIR}/${EXEC_NAME}"
 chmod 755 "${MACOS_DIR}/${EXEC_NAME}"
 cp "${INFO_PLIST}" "${CONTENTS_DIR}/Info.plist"
+cp "${ICON_FILE}" "${RESOURCES_DIR}/AppIcon.icns"
 cp "${REPO_ROOT}/Resources/en.lproj/InfoPlist.strings" "${RESOURCES_DIR}/en.lproj/InfoPlist.strings"
 cp "${REPO_ROOT}/Resources/zh-Hans.lproj/InfoPlist.strings" "${RESOURCES_DIR}/zh-Hans.lproj/InfoPlist.strings"
 

@@ -1,4 +1,3 @@
-import AppKit
 import EditEngine
 import SwiftUI
 
@@ -7,18 +6,8 @@ struct TopBarView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            // Left: Veyo Brand, Photo | Video Toggle, Counts & Toast
+            // Left: Photo | Video Toggle, Counts & Toast
             HStack(spacing: 10) {
-                HStack(spacing: 6) {
-                    Image(systemName: "camera.aperture")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundColor(.orange)
-                    Text(BrandIdentity.displayName)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
-                }
-                .fixedSize()
-
                 // Global Plan-A Mode Switch (Photo | Video)
                 HStack(spacing: 2) {
                     ForEach(MediaMode.allCases) { mode in

@@ -60,6 +60,9 @@ public final class RenderContext: @unchecked Sendable {
                 RawImageSource.prewarmMetalPipelines(device: device)
                 WideGamutToneProcessor.prewarm(device: device)
                 AnalyticHSLProcessor.prewarm(device: device)
+                PointColorProcessor.prewarm(device: device)
+                ColorGradingProcessor.prewarm(device: device)
+                DetailProcessor.prewarm(device: device)
             }
         } else {
             let interactiveCtx = CIContext(options: interactiveOptions)

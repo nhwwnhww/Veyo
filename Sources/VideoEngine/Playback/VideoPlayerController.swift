@@ -93,7 +93,9 @@ public final class VideoPlayerController: ObservableObject {
     private var lastPresentedSegmentID: UUID?
 
     private var loadGeneration: UInt64 = 0
+    private var seekGeneration: UInt64 = 0
     private var isSeekInFlight: Bool = false
+    private var isParkedAtPlaybackEnd: Bool = false
     private var pendingSeek: (time: CMTime, exact: Bool, postRate: Float?)?
 
     public init(renderer: any VideoFrameRendering) {
@@ -138,7 +140,6 @@ public final class VideoPlayerController: ObservableObject {
             kCVPixelFormatType_444YpCbCr10BiPlanarFullRange,
             kCVPixelFormatType_422YpCbCr16BiPlanarVideoRange,
             kCVPixelFormatType_444YpCbCr16BiPlanarVideoRange,
-            kCVPixelFormatType_64RGBAHalf,
         ]
         let formats8Bit: [OSType] = [
             kCVPixelFormatType_422YpCbCr8BiPlanarVideoRange,
@@ -147,6 +148,11 @@ public final class VideoPlayerController: ObservableObject {
             kCVPixelFormatType_420YpCbCr8BiPlanarFullRange,
             kCVPixelFormatType_444YpCbCr8BiPlanarVideoRange,
             kCVPixelFormatType_444YpCbCr8BiPlanarFullRange,
+        ]
+        // Keep 64RGBAHalf after all native Bi-Planar YCbCr formats so VideoToolbox never
+        // implicitly converts YCbCr clips into RGBA unless no planar format is supported.
+        let fallbackRGBA: [OSType] = [
+            kCVPixelFormatType_64RGBAHalf,
         ]
 
         let primary: OSType
@@ -165,7 +171,7 @@ public final class VideoPlayerController: ObservableObject {
                     ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
                     : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
             }
-            return [primary] + (formats8Bit + formats10Bit).filter { $0 != primary }
+            return [primary] + (formats8Bit + formats10Bit + fallbackRGBA).filter { $0 != primary }
         }
 
         switch subsampling ?? .yuv422 {
@@ -182,7 +188,7 @@ public final class VideoPlayerController: ObservableObject {
                 ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange
                 : kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange
         }
-        return [primary] + (formats10Bit + formats8Bit).filter { $0 != primary }
+        return [primary] + (formats10Bit + formats8Bit + fallbackRGBA).filter { $0 != primary }
     }
 
     /// Top-priority Metal-compatible CoreVideo pixel format matching the clip's probed format.
@@ -219,6 +225,7 @@ public final class VideoPlayerController: ObservableObject {
         self.durationSeconds = initialDuration
         self.nominalFrameRate = initialFPS
         self.playbackRate = 0
+        syncRendererPlaybackDiagnostics()
         self.isReadyToPlay = false
         self.playbackError = nil
         self.capabilities = .allSupported
@@ -241,8 +248,12 @@ public final class VideoPlayerController: ObservableObject {
         output.suppressesPlayerRendering = true
 
         let bridge = OutputPullDelegate { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self, self.loadGeneration == gen else { return }
+            Self.runOnMainActorSync { [weak self] in
+                guard let self,
+                      self.loadGeneration == gen,
+                      !self.isParkedAtPlaybackEnd else {
+                    return
+                }
                 if !self.isPlaying || self.isSteppedReverseActive {
                     self.pullPausedFrameAtCurrentTime()
                 }
@@ -310,6 +321,7 @@ public final class VideoPlayerController: ObservableObject {
         self.durationSeconds = totalDuration
         self.nominalFrameRate = safeFPS
         self.playbackRate = 0
+        syncRendererPlaybackDiagnostics()
         self.isReadyToPlay = false
         self.playbackError = nil
         self.capabilities = .allSupported
@@ -350,8 +362,12 @@ public final class VideoPlayerController: ObservableObject {
                 output.suppressesPlayerRendering = true
 
                 let bridge = OutputPullDelegate { [weak self] in
-                    Task { @MainActor [weak self] in
-                        guard let self, self.loadGeneration == gen else { return }
+                    Self.runOnMainActorSync { [weak self] in
+                        guard let self,
+                              self.loadGeneration == gen,
+                              !self.isParkedAtPlaybackEnd else {
+                            return
+                        }
                         if !self.isPlaying || self.isSteppedReverseActive {
                             self.pullPausedFrameAtCurrentTime()
                         }
@@ -494,6 +510,7 @@ public final class VideoPlayerController: ObservableObject {
         lastPresentedSegmentID = nil
 
         playbackRate = 0
+        syncRendererPlaybackDiagnostics()
         currentTimeSeconds = 0
         durationSeconds = 0
         nominalFrameRate = Self.defaultFrameRate
@@ -519,9 +536,11 @@ public final class VideoPlayerController: ObservableObject {
         let safeSeconds = seconds.isFinite ? max(0, seconds) : 0
         let clamped = durationSeconds > 0 ? min(safeSeconds, durationSeconds) : safeSeconds
         stopReverseStepLoop()
+        isParkedAtPlaybackEnd = false
         if playbackRate < 0 && !capabilities.canPlayReverse {
             playbackRate = 0
             transport.setExternalRate(0)
+            syncRendererPlaybackDiagnostics()
         }
         currentTimeSeconds = clamped
         let targetTime = CMTime(
@@ -558,6 +577,7 @@ public final class VideoPlayerController: ObservableObject {
         guard let videoOutput, let player else { return }
 
         if isPlaying && !isSteppedReverseActive {
+            guard !isParkedAtPlaybackEnd, player.rate != 0 else { return }
             let itemTime = videoOutput.itemTime(forHostTime: hostTime)
             guard itemTime.isValid, !itemTime.isIndefinite else { return }
             guard videoOutput.hasNewPixelBuffer(forItemTime: itemTime) else { return }
@@ -570,26 +590,30 @@ public final class VideoPlayerController: ObservableObject {
                 return
             }
             let effectiveTime = displayTime.isValid ? displayTime : itemTime
-            let seconds = effectiveTime.seconds
-            if seconds.isFinite {
-                syncSegmentForTime(seconds)
-            }
-            renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
-
-            if seconds.isFinite {
-                currentTimeSeconds = seconds
-                let boundaryAction = transport.checkBoundary(currentSeconds: seconds)
-                applyTransportAction(boundaryAction)
+            let rawSeconds = effectiveTime.seconds
+            if rawSeconds.isFinite {
+                let clamped = clampedPlaybackSeconds(rawSeconds)
+                syncSegmentForTime(clamped)
+                syncRendererPlaybackDiagnostics()
+                renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
+                currentTimeSeconds = clamped
+                let boundaryAction = transport.checkBoundary(currentSeconds: clamped)
+                if boundaryAction == .setRate(0),
+                   clamped >= transport.effectiveOutSeconds - TransportStateMachine.boundaryEpsilonSeconds {
+                    stopAtPlaybackEnd(endSeconds: transport.effectiveOutSeconds)
+                } else {
+                    applyTransportAction(boundaryAction)
+                }
+            } else {
+                syncRendererPlaybackDiagnostics()
+                renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
             }
             return
         }
 
-        // Paused display callback: only pull if a new buffer is available at host or player time.
-        let hostItemTime = videoOutput.itemTime(forHostTime: hostTime)
-        let candidateTime = (hostItemTime.isValid && !hostItemTime.isIndefinite &&
-            videoOutput.hasNewPixelBuffer(forItemTime: hostItemTime))
-            ? hostItemTime
-            : player.currentTime()
+        // Paused display callback: never query itemTime(forHostTime:) while the timebase is stopped.
+        guard !isParkedAtPlaybackEnd, !isSeekInFlight else { return }
+        let candidateTime = player.currentTime()
         guard candidateTime.isValid, !candidateTime.isIndefinite,
               videoOutput.hasNewPixelBuffer(forItemTime: candidateTime) else {
             return
@@ -599,18 +623,45 @@ public final class VideoPlayerController: ObservableObject {
             forItemTime: candidateTime,
             itemTimeForDisplay: &displayTime
         ) {
-            let effectiveTime = displayTime.isValid ? displayTime : candidateTime
-            if effectiveTime.seconds.isFinite {
-                syncSegmentForTime(effectiveTime.seconds)
+            if displayTime.isValid,
+               abs(displayTime.seconds - candidateTime.seconds) > 0.5 {
+                return
             }
-            renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
-            if effectiveTime.seconds.isFinite && !isSeekInFlight {
-                currentTimeSeconds = effectiveTime.seconds
+            let effectiveTime = displayTime.isValid ? displayTime : candidateTime
+            let rawSeconds = effectiveTime.seconds
+            if rawSeconds.isFinite {
+                let clamped = clampedPlaybackSeconds(rawSeconds)
+                syncSegmentForTime(clamped)
+                syncRendererPlaybackDiagnostics()
+                renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
+                currentTimeSeconds = clamped
+            } else {
+                syncRendererPlaybackDiagnostics()
+                renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
             }
         }
     }
 
     // MARK: - Private Setup & Teardown
+
+    private func syncRendererPlaybackDiagnostics() {
+        renderer.updatePlaybackDiagnostics(isPlaying: isPlaying, playerRate: player?.rate ?? 0)
+    }
+
+    private nonisolated static func runOnMainActorSync(_ body: @MainActor @Sendable @escaping () -> Void) {
+        if Thread.isMainThread {
+            MainActor.assumeIsolated(body)
+        } else {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated(body)
+            }
+        }
+    }
+
+    private func clampedPlaybackSeconds(_ seconds: Double) -> Double {
+        let safe = seconds.isFinite ? max(0, seconds) : 0
+        return durationSeconds > 0 ? min(safe, durationSeconds) : safe
+    }
 
     private func tearDownCurrentItem(replaceWithNil: Bool) {
         compositionBuildTask?.cancel()
@@ -619,7 +670,9 @@ public final class VideoPlayerController: ObservableObject {
         trackMetadataTask?.cancel()
         trackMetadataTask = nil
 
+        seekGeneration &+= 1
         isSeekInFlight = false
+        isParkedAtPlaybackEnd = false
         pendingSeek = nil
 
         player?.pause()
@@ -658,7 +711,7 @@ public final class VideoPlayerController: ObservableObject {
 
     private func installObservers(for item: AVPlayerItem, player: AVPlayer, generation: UInt64) {
         statusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self] observedItem, _ in
-            Task { @MainActor [weak self] in
+            Self.runOnMainActorSync { [weak self] in
                 guard let self, self.loadGeneration == generation else { return }
                 self.handleItemStatusChange(observedItem)
             }
@@ -668,16 +721,25 @@ public final class VideoPlayerController: ObservableObject {
             seconds: Self.periodicObserverIntervalSeconds,
             preferredTimescale: TransportStateMachine.defaultTimescale
         )
-        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self] time in
-            Task { @MainActor [weak self] in
+        timeObserverToken = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { [weak self, weak player] time in
+            Self.runOnMainActorSync { [weak self, weak player] in
                 guard let self, self.loadGeneration == generation else { return }
                 let seconds = time.seconds
                 guard seconds.isFinite else { return }
-                if !self.isSeekInFlight {
-                    self.currentTimeSeconds = seconds
+                guard self.isPlaying,
+                      !self.isSeekInFlight,
+                      !self.isSteppedReverseActive,
+                      !self.isParkedAtPlaybackEnd,
+                      (player?.rate ?? 0) != 0 else {
+                    return
                 }
-                if self.transport.isPlaying && !self.isSteppedReverseActive {
-                    let action = self.transport.checkBoundary(currentSeconds: seconds)
+                let clamped = self.clampedPlaybackSeconds(seconds)
+                self.currentTimeSeconds = clamped
+                let action = self.transport.checkBoundary(currentSeconds: clamped)
+                if action == .setRate(0),
+                   clamped >= self.transport.effectiveOutSeconds - TransportStateMachine.boundaryEpsilonSeconds {
+                    self.stopAtPlaybackEnd(endSeconds: self.transport.effectiveOutSeconds)
+                } else {
                     self.applyTransportAction(action)
                 }
             }
@@ -688,16 +750,16 @@ public final class VideoPlayerController: ObservableObject {
             object: item,
             queue: .main
         ) { [weak self] _ in
-            Task { @MainActor [weak self] in
+            Self.runOnMainActorSync { [weak self] in
                 guard let self, self.loadGeneration == generation else { return }
-                let endTime = self.durationSeconds > 0 ? self.durationSeconds : self.currentTimeSeconds
+                let endTime = self.durationSeconds > 0
+                    ? self.transport.effectiveOutSeconds
+                    : self.currentTimeSeconds
                 let action = self.transport.checkBoundary(currentSeconds: endTime)
-                if action == .none && self.transport.isPlaying {
-                    self.transport.setExternalRate(0)
-                    self.playbackRate = 0
-                    self.player?.rate = 0
-                } else {
+                if case .seekAndSetRate = action {
                     self.applyTransportAction(action)
+                } else {
+                    self.stopAtPlaybackEnd(endSeconds: endTime)
                 }
             }
         }
@@ -707,13 +769,14 @@ public final class VideoPlayerController: ObservableObject {
             object: item,
             queue: .main
         ) { [weak self] notification in
-            let error = notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
-            Task { @MainActor [weak self] in
+            let errorMessage = (notification.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error)?.localizedDescription
+            Self.runOnMainActorSync { [weak self] in
                 guard let self, self.loadGeneration == generation else { return }
-                self.playbackError = error?.localizedDescription ?? "Playback failed before reaching end of clip."
+                self.playbackError = errorMessage ?? "Playback failed before reaching end of clip."
                 self.transport.setExternalRate(0)
                 self.playbackRate = 0
                 self.player?.rate = 0
+                self.syncRendererPlaybackDiagnostics()
             }
         }
     }
@@ -740,7 +803,7 @@ public final class VideoPlayerController: ObservableObject {
             videoOutput?.requestNotificationOfMediaDataChange(
                 withAdvanceInterval: Self.seekAdvanceNotificationInterval
             )
-            if !isPlaying || isSteppedReverseActive {
+            if (!isPlaying || isSteppedReverseActive), !isParkedAtPlaybackEnd {
                 pullPausedFrameAtCurrentTime()
             }
 
@@ -750,6 +813,7 @@ public final class VideoPlayerController: ObservableObject {
             stopReverseStepLoop()
             transport.setExternalRate(0)
             playbackRate = 0
+            syncRendererPlaybackDiagnostics()
 
         case .unknown:
             break
@@ -783,6 +847,22 @@ public final class VideoPlayerController: ObservableObject {
 
     // MARK: - Transport & Seek Execution
 
+    private func stopAtPlaybackEnd(endSeconds: Double) {
+        stopReverseStepLoop()
+        pendingSeek = nil
+        isSeekInFlight = false
+        seekGeneration &+= 1
+        playerItem?.cancelPendingSeeks()
+        isParkedAtPlaybackEnd = true
+        transport.setExternalRate(0)
+        playbackRate = 0
+        player?.rate = 0
+        syncRendererPlaybackDiagnostics()
+        let clampedEnd = clampedPlaybackSeconds(endSeconds)
+        syncSegmentForTime(clampedEnd)
+        currentTimeSeconds = clampedEnd
+    }
+
     private func applyTransportAction(_ action: TransportAction) {
         switch action {
         case .none:
@@ -790,14 +870,27 @@ public final class VideoPlayerController: ObservableObject {
 
         case .setRate(let newRate):
             stopReverseStepLoop()
-            playbackRate = newRate
-            player?.rate = newRate
-            if newRate == 0 && !isSeekInFlight {
-                pullPausedFrameAtCurrentTime()
+            if newRate != 0 {
+                isParkedAtPlaybackEnd = false
+                pendingSeek = nil
+                isSeekInFlight = false
+                seekGeneration &+= 1
+                playerItem?.cancelPendingSeeks()
+                playbackRate = newRate
+                player?.rate = newRate
+                syncRendererPlaybackDiagnostics()
+            } else {
+                playbackRate = 0
+                player?.rate = 0
+                syncRendererPlaybackDiagnostics()
+                if !isSeekInFlight && !isParkedAtPlaybackEnd {
+                    pullPausedFrameAtCurrentTime(requireNewBuffer: true, allowTimeOverwrite: false)
+                }
             }
 
         case .seekAndSetRate(let seconds, let newRate):
             stopReverseStepLoop()
+            isParkedAtPlaybackEnd = false
             playbackRate = newRate
             let targetTime = CMTime(
                 seconds: seconds,
@@ -805,29 +898,35 @@ public final class VideoPlayerController: ObservableObject {
             )
             if newRate < 0 && !capabilities.canPlayReverse {
                 player?.rate = 0
-                currentTimeSeconds = seconds
+                syncRendererPlaybackDiagnostics()
+                currentTimeSeconds = clampedPlaybackSeconds(seconds)
                 enqueueSeek(to: targetTime, exact: true, postRate: nil)
                 startReverseStepLoop(speed: newRate)
             } else {
                 player?.rate = 0
+                syncRendererPlaybackDiagnostics()
                 enqueueSeek(to: targetTime, exact: true, postRate: newRate)
             }
 
         case .steppedReverse(let speed):
+            isParkedAtPlaybackEnd = false
             playbackRate = speed
             player?.rate = 0
+            syncRendererPlaybackDiagnostics()
             startReverseStepLoop(speed: speed)
 
         case .stepFrames(let count):
             stopReverseStepLoop()
+            isParkedAtPlaybackEnd = false
             playbackRate = 0
             player?.rate = 0
+            syncRendererPlaybackDiagnostics()
             videoOutput?.requestNotificationOfMediaDataChange(
                 withAdvanceInterval: Self.seekAdvanceNotificationInterval
             )
             playerItem?.step(byCount: count)
             if let time = player?.currentTime(), time.seconds.isFinite {
-                currentTimeSeconds = time.seconds
+                currentTimeSeconds = clampedPlaybackSeconds(time.seconds)
             }
             pullPausedFrameAtCurrentTime()
 
@@ -842,10 +941,16 @@ public final class VideoPlayerController: ObservableObject {
         }
     }
 
-    private func pullPausedFrameAtCurrentTime() {
-        guard let videoOutput, let player else { return }
+    private func pullPausedFrameAtCurrentTime(
+        requireNewBuffer: Bool = false,
+        allowTimeOverwrite: Bool = true
+    ) {
+        guard !isParkedAtPlaybackEnd, let videoOutput, let player else { return }
         let targetTime = player.currentTime()
         guard targetTime.isValid, !targetTime.isIndefinite else { return }
+        if requireNewBuffer && !videoOutput.hasNewPixelBuffer(forItemTime: targetTime) {
+            return
+        }
 
         var displayTime = CMTime.invalid
         guard let pixelBuffer = videoOutput.copyPixelBuffer(
@@ -854,13 +959,24 @@ public final class VideoPlayerController: ObservableObject {
         ) else {
             return
         }
-        let effectiveTime = displayTime.isValid ? displayTime : targetTime
-        if effectiveTime.seconds.isFinite {
-            syncSegmentForTime(effectiveTime.seconds)
+        let isStaleDisplayTime = displayTime.isValid && abs(displayTime.seconds - targetTime.seconds) > 0.5
+        if isStaleDisplayTime && requireNewBuffer {
+            return
         }
-        renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
-        if effectiveTime.seconds.isFinite && !isSeekInFlight {
-            currentTimeSeconds = effectiveTime.seconds
+
+        let effectiveTime = (displayTime.isValid && !isStaleDisplayTime) ? displayTime : targetTime
+        let rawSeconds = effectiveTime.seconds
+        if rawSeconds.isFinite {
+            let clamped = clampedPlaybackSeconds(rawSeconds)
+            syncSegmentForTime(clamped)
+            syncRendererPlaybackDiagnostics()
+            renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
+            if allowTimeOverwrite && !isSeekInFlight && !isStaleDisplayTime {
+                currentTimeSeconds = clamped
+            }
+        } else {
+            syncRendererPlaybackDiagnostics()
+            renderer.submitPixelBuffer(pixelBuffer, presentationTime: effectiveTime)
         }
     }
 
@@ -880,7 +996,9 @@ public final class VideoPlayerController: ObservableObject {
         postRate: Float?
     ) {
         isSeekInFlight = true
+        seekGeneration &+= 1
         let gen = loadGeneration
+        let seekGen = seekGeneration
         let tolerance: CMTime = exact
             ? .zero
             : CMTime(
@@ -893,8 +1011,12 @@ public final class VideoPlayerController: ObservableObject {
         )
 
         player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak self] finished in
-            Task { @MainActor [weak self] in
-                guard let self, self.loadGeneration == gen else { return }
+            Self.runOnMainActorSync { [weak self] in
+                guard let self,
+                      self.loadGeneration == gen,
+                      self.seekGeneration == seekGen else {
+                    return
+                }
                 self.isSeekInFlight = false
 
                 if let next = self.pendingSeek {
@@ -913,11 +1035,12 @@ public final class VideoPlayerController: ObservableObject {
                 if finished {
                     let actualSeconds = player.currentTime().seconds
                     if actualSeconds.isFinite {
-                        self.currentTimeSeconds = actualSeconds
+                        self.currentTimeSeconds = self.clampedPlaybackSeconds(actualSeconds)
                     }
                     if let postRate, self.transport.rate == postRate {
                         self.playbackRate = postRate
                         player.rate = postRate
+                        self.syncRendererPlaybackDiagnostics()
                         if postRate == 0 {
                             self.pullPausedFrameAtCurrentTime()
                         }
@@ -990,9 +1113,9 @@ public final class VideoPlayerController: ObservableObject {
 }
 
 private final class OutputPullDelegate: NSObject, AVPlayerItemOutputPullDelegate, @unchecked Sendable {
-    private let onMediaDataAvailable: () -> Void
+    private let onMediaDataAvailable: @Sendable () -> Void
 
-    init(onMediaDataAvailable: @escaping () -> Void) {
+    init(onMediaDataAvailable: @escaping @Sendable () -> Void) {
         self.onMediaDataAvailable = onMediaDataAvailable
     }
 

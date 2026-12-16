@@ -96,10 +96,30 @@ final class AppState: ObservableObject {
             }
         }
     }
-    @Published var flagFilter: FlagFilter = .all {
+    private enum SortDefaultsKey {
+        static let option = "Veyo.photoSortOption"
+        static let direction = "Veyo.photoSortDirection"
+        static let ratingComparisonMode = "Veyo.ratingComparisonMode"
+    }
+
+    @Published var photoSortOption: PhotoSortOption = .date {
         didSet {
-            if !isRestoringCatalog && oldValue != flagFilter {
-                scheduleCatalogSave()
+            if oldValue != photoSortOption {
+                UserDefaults.standard.set(photoSortOption.rawValue, forKey: SortDefaultsKey.option)
+            }
+        }
+    }
+    @Published var photoSortDirection: SortDirection = .descending {
+        didSet {
+            if oldValue != photoSortDirection {
+                UserDefaults.standard.set(photoSortDirection.rawValue, forKey: SortDefaultsKey.direction)
+            }
+        }
+    }
+    @Published var ratingComparisonMode: RatingComparisonMode = .atLeast {
+        didSet {
+            if oldValue != ratingComparisonMode {
+                UserDefaults.standard.set(ratingComparisonMode.rawValue, forKey: SortDefaultsKey.ratingComparisonMode)
             }
         }
     }
@@ -115,6 +135,11 @@ final class AppState: ObservableObject {
         didSet {
             if oldValue != isCropToolActive {
                 if isCropToolActive {
+                    isToneCurveTATActive = false
+                    tatHoverNormalizedLuminance = nil
+                    isDetailLoupePickerActive = false
+                    isPointColorEyedropperActive = false
+                    pointColorHoverSample = nil
                     resetZoom()
                 }
                 refreshDisplayOverlay()
@@ -191,13 +216,145 @@ final class AppState: ObservableObject {
     @Published var isMaskingMode: Bool = false {
         didSet {
             if oldValue != isMaskingMode {
-                if isMaskingMode && selectedMaskID == nil {
-                    selectedMaskID = activePhoto?.settings.masks.first?.id
+                if isMaskingMode {
+                    isToneCurveTATActive = false
+                    tatHoverNormalizedLuminance = nil
+                    isDetailLoupePickerActive = false
+                    isPointColorEyedropperActive = false
+                    pointColorHoverSample = nil
+                    if selectedMaskID == nil {
+                        selectedMaskID = activePhoto?.settings.masks.first?.id
+                    }
+                } else {
+                    scheduleDetailLoupeRender(immediate: true)
                 }
                 refreshDisplayOverlay()
             }
         }
     }
+    @Published var isDetailSectionExpanded: Bool = false {
+        didSet {
+            if oldValue != isDetailSectionExpanded {
+                if isDetailSectionExpanded {
+                    scheduleDetailLoupeRender(immediate: true)
+                } else {
+                    isDetailLoupePickerActive = false
+                }
+            }
+        }
+    }
+    @Published var isDetailLoupeExpanded: Bool = true {
+        didSet {
+            if oldValue != isDetailLoupeExpanded && isDetailLoupeExpanded {
+                scheduleDetailLoupeRender(immediate: true)
+            }
+        }
+    }
+    @Published var detailLoupeFocusNormalized: CGPoint = CGPoint(x: 0.5, y: 0.5)
+    @Published var detailLoupeImage: CGImage? = nil
+    @Published var isDetailLoupePickerActive: Bool = false {
+        didSet {
+            if oldValue != isDetailLoupePickerActive && isDetailLoupePickerActive {
+                isCropToolActive = false
+                isToneCurveTATActive = false
+                isMaskingMode = false
+                isPointColorEyedropperActive = false
+                showBeforeAfter = false
+            }
+        }
+    }
+    @Published var showSharpeningMaskPreview: Bool = false {
+        didSet {
+            if oldValue != showSharpeningMaskPreview {
+                scheduleRender(immediatePreview: true)
+                scheduleDetailLoupeRender(immediate: true)
+            }
+        }
+    }
+    var isDetailLoupeVisible: Bool {
+        activeModule == .develop && !isMaskingMode && isDetailSectionExpanded && isDetailLoupeExpanded
+    }
+    @Published var activeToneCurveMode: ToneCurveMode = .rgb {
+        didSet {
+            if oldValue != activeToneCurveMode {
+                selectedToneCurvePointIndex = nil
+            }
+        }
+    }
+    @Published var isToneCurveTATActive: Bool = false {
+        didSet {
+            if oldValue != isToneCurveTATActive {
+                if isToneCurveTATActive {
+                    isCropToolActive = false
+                    isMaskingMode = false
+                    isDetailLoupePickerActive = false
+                    isPointColorEyedropperActive = false
+                    showBeforeAfter = false
+                } else {
+                    tatHoverNormalizedLuminance = nil
+                }
+            }
+        }
+    }
+    @Published var tatHoverNormalizedLuminance: Double? = nil
+    @Published var selectedToneCurvePointIndex: Int? = nil
+    @Published var isToneCurveEditorFocused: Bool = false
+    @Published var activeColorMixerTab: ColorMixerTab = .mixer {
+        didSet {
+            if oldValue != activeColorMixerTab && activeColorMixerTab != .pointColor {
+                isPointColorEyedropperActive = false
+                pointColorHoverSample = nil
+                isPointColorEditorFocused = false
+                visualizePointColorRange = false
+                isOptionPreviewingPointColorRange = false
+            }
+        }
+    }
+    @Published var selectedPointColorSwatchID: UUID? = nil {
+        didSet {
+            if oldValue != selectedPointColorSwatchID && activePointColorVisualizationSwatch != nil {
+                scheduleRender(immediatePreview: true)
+            }
+        }
+    }
+    @Published var isPointColorEyedropperActive: Bool = false {
+        didSet {
+            if oldValue != isPointColorEyedropperActive {
+                if isPointColorEyedropperActive {
+                    isCropToolActive = false
+                    isMaskingMode = false
+                    isToneCurveTATActive = false
+                    isDetailLoupePickerActive = false
+                    showBeforeAfter = false
+                    visualizePointColorRange = false
+                    isOptionPreviewingPointColorRange = false
+                } else {
+                    pointColorHoverSample = nil
+                }
+            }
+        }
+    }
+    @Published var pointColorHoverSample: (r: Double, g: Double, b: Double)? = nil
+    @Published var isPointColorEditorFocused: Bool = false
+    @Published var visualizePointColorRange: Bool = false {
+        didSet {
+            if oldValue != visualizePointColorRange {
+                if visualizePointColorRange {
+                    isPointColorEyedropperActive = false
+                }
+                scheduleRender(immediatePreview: true)
+            }
+        }
+    }
+    @Published var isOptionPreviewingPointColorRange: Bool = false {
+        didSet {
+            if oldValue != isOptionPreviewingPointColorRange {
+                scheduleRender(immediatePreview: true)
+            }
+        }
+    }
+    @Published var isSyncSheetPresented: Bool = false
+    @Published var lastSyncOptions: EditSettingsSyncOptions = EditSettingsSyncOptions()
     @Published var selectedMaskID: UUID? {
         didSet {
             if oldValue != selectedMaskID {
@@ -223,7 +380,17 @@ final class AppState: ObservableObject {
     @Published var lensProfiles: [LensProfile] = []
 
     @Published var copiedSettings: EditSettings?
-    @Published var isExportSheetPresented: Bool = false
+    @Published var isExportSheetPresented: Bool = false {
+        didSet {
+            if isExportSheetPresented {
+                isPointColorEyedropperActive = false
+                pointColorHoverSample = nil
+                visualizePointColorRange = false
+                isOptionPreviewingPointColorRange = false
+                showSharpeningMaskPreview = false
+            }
+        }
+    }
     @Published var workspaceDirectory: URL?
     @Published var isWorkspaceSetupPresented: Bool = false
     @Published var pendingDeletePhotos: [PhotoItem] = []
@@ -293,8 +460,27 @@ final class AppState: ObservableObject {
         let settings: EditSettings
         let uncropped: Bool
         let maxPixelSize: Int
+        let showSharpeningMask: Bool
+        let visualizePointColorSwatch: PointColorSwatch?
         let isInteractiveDrag: Bool
         let generation: UInt64
+    }
+
+    var activePointColorVisualizationSwatch: PointColorSwatch? {
+        guard activeModule == .develop,
+              !showBeforeAfter,
+              !isCropToolActive,
+              !isMaskingMode,
+              (visualizePointColorRange || isOptionPreviewingPointColorRange),
+              let photo = activePhoto,
+              !photo.settings.pointColorSwatches.isEmpty else {
+            return nil
+        }
+        if let sid = selectedPointColorSwatchID,
+           let matched = photo.settings.pointColorSwatches.first(where: { $0.id == sid }) {
+            return matched
+        }
+        return photo.settings.pointColorSwatches.first
     }
 
     private struct FullQualityKey: Equatable {
@@ -309,6 +495,13 @@ final class AppState: ObservableObject {
 
     private var dragBaselineSettings: EditSettings?
     private var isDraggingSlider: Bool = false
+    private var tatDragBaselineCurve: ToneCurve?
+    private var tatDragMode: ToneCurveMode = .rgb
+    private var tatDragSampleX: Double = 0.5
+    private var tatDragPointIndex: Int?
+    private var tatDragAccumulatedDeltaY: CGFloat = 0
+    private var tatDragFineAccumulatedY: CGFloat = 0
+    private var tatDragLastDeltaY: CGFloat = 0
     private var pendingRenderRequest: PendingRenderRequest?
     private var isPreviewRenderInFlight: Bool = false
     private var previewLoopTask: Task<Void, Never>?
@@ -318,6 +511,7 @@ final class AppState: ObservableObject {
     private var prefetchTask: Task<Void, Never>?
     private var histogramTask: Task<Void, Never>?
     private var navigatorPreviewTask: Task<Void, Never>?
+    private var detailLoupeTask: Task<Void, Never>?
     private var maskGenerationTask: Task<Void, Never>?
     private var fullQualityRenderedKey: FullQualityKey?
     private var renderGeneration: UInt64 = 0
@@ -334,6 +528,16 @@ final class AppState: ObservableObject {
     private var videoWorkspaceChangeCancellable: AnyCancellable?
 
     init() {
+        let savedOption = UserDefaults.standard.string(forKey: SortDefaultsKey.option)
+            .flatMap(PhotoSortOption.init(rawValue:)) ?? .date
+        let savedDirection = UserDefaults.standard.string(forKey: SortDefaultsKey.direction)
+            .flatMap(SortDirection.init(rawValue:)) ?? .descending
+        let savedComparison = UserDefaults.standard.string(forKey: SortDefaultsKey.ratingComparisonMode)
+            .flatMap(RatingComparisonMode.init(rawValue:)) ?? .atLeast
+        _photoSortOption = Published(initialValue: savedOption)
+        _photoSortDirection = Published(initialValue: savedDirection)
+        _ratingComparisonMode = Published(initialValue: savedComparison)
+
         configureVideoWorkspaceCallbacks()
         startVolumeMonitoring()
 
@@ -625,8 +829,40 @@ final class AppState: ObservableObject {
         return photos.first(where: { $0.id == id })
     }
 
+    var sortedPhotos: [PhotoItem] {
+        PhotoSortEngine.sort(photos, option: photoSortOption, direction: photoSortDirection) { photo, index in
+            PhotoSortKey(
+                id: photo.id,
+                filename: photo.filename,
+                rating: photo.rating,
+                captureDate: photo.metadata?.captureDate,
+                fileTimestamp: photo.fileTimestamp,
+                importedAt: photo.importedAt,
+                catalogIndex: index
+            )
+        }
+    }
+
     var filteredPhotos: [PhotoItem] {
-        MediaFilterEngine.filter(photos, flagFilter: flagFilter, minimumRating: minimumRating)
+        sortedPhotos.filter {
+            ratingComparisonMode.matches(rating: $0.rating, threshold: minimumRating)
+        }
+    }
+
+    func toggleRatingComparisonMode() {
+        ratingComparisonMode.toggle()
+    }
+
+    func selectPhotoSortOption(_ option: PhotoSortOption) {
+        guard photoSortOption != option else { return }
+        photoSortOption = option
+        if option == .rating {
+            photoSortDirection = .descending
+        }
+    }
+
+    func togglePhotoSortDirection() {
+        photoSortDirection.toggle()
     }
 
     var missingPhotoCount: Int {
@@ -635,7 +871,7 @@ final class AppState: ObservableObject {
 
     var targetPhotosForBatchAction: [PhotoItem] {
         if activeModule == .library && !selectedPhotoIDs.isEmpty {
-            return photos.filter { selectedPhotoIDs.contains($0.id) }
+            return sortedPhotos.filter { selectedPhotoIDs.contains($0.id) }
         }
         if let active = activePhoto {
             return [active]
@@ -644,22 +880,14 @@ final class AppState: ObservableObject {
     }
 
     var exportTargets: [PhotoItem] {
-        let selected = photos.filter { selectedPhotoIDs.contains($0.id) }
+        let selected = sortedPhotos.filter { selectedPhotoIDs.contains($0.id) }
         if !selected.isEmpty { return selected }
         if let active = activePhoto { return [active] }
         return []
     }
 
-    var rejectedPhotos: [PhotoItem] {
-        photos.filter { $0.flag == .reject }
-    }
-
-    var hasRejectedPhotos: Bool {
-        photos.contains { $0.flag == .reject }
-    }
-
     func contextTargets(for photo: PhotoItem) -> [PhotoItem] {
-        MediaFilterEngine.contextTargets(for: photo, in: photos, selectedIDs: selectedPhotoIDs)
+        MediaFilterEngine.contextTargets(for: photo, in: sortedPhotos, selectedIDs: selectedPhotoIDs)
     }
 
     // MARK: - Global Media Mode (Photo | Video)
@@ -676,7 +904,7 @@ final class AppState: ObservableObject {
             videoWorkspace.releasePlaybackResources()
             mediaMode = .photo
             if activeModule == .develop {
-                if activePhotoID == nil, let first = filteredPhotos.first ?? photos.first {
+                if activePhotoID == nil, let first = filteredPhotos.first ?? sortedPhotos.first {
                     activePhotoID = first.id
                     selectedPhotoIDs = [first.id]
                 }
@@ -687,6 +915,15 @@ final class AppState: ObservableObject {
             }
         case .video:
             isCropToolActive = false
+            isToneCurveTATActive = false
+            tatHoverNormalizedLuminance = nil
+            isDetailLoupePickerActive = false
+            showSharpeningMaskPreview = false
+            isPointColorEyedropperActive = false
+            pointColorHoverSample = nil
+            isPointColorEditorFocused = false
+            visualizePointColorRange = false
+            isOptionPreviewingPointColorRange = false
             isFullscreenPreview = false
             hoveredMaskID = nil
             showMaskOverlay = false
@@ -721,6 +958,7 @@ final class AppState: ObservableObject {
     private struct ResolvedPhotoEntry: Sendable {
         let record: CatalogPhotoRecord
         let resolved: MediaBookmarkResolver.ResolvedRecord
+        let fileTimestamp: Date?
     }
 
     private struct ResolvedVideoEntry: Sendable {
@@ -771,6 +1009,12 @@ final class AppState: ObservableObject {
         navigatorPreviewImage = nil
         histogram = nil
         isCropToolActive = false
+        isPointColorEyedropperActive = false
+        pointColorHoverSample = nil
+        isPointColorEditorFocused = false
+        visualizePointColorRange = false
+        isOptionPreviewingPointColorRange = false
+        showSharpeningMaskPreview = false
         selectedMaskID = nil
         hoveredMaskID = nil
         showMaskOverlay = false
@@ -809,7 +1053,14 @@ final class AppState: ObservableObject {
                             continue
                         }
                         seenPhotoPaths.insert(stdPath)
-                        resolvedPhotos.append(ResolvedPhotoEntry(record: record, resolved: resolved))
+                        let fileTimestamp = resolved.isMissing ? nil : PhotoSortEngine.probeFileTimestamp(at: resolved.url)
+                        resolvedPhotos.append(
+                            ResolvedPhotoEntry(
+                                record: record,
+                                resolved: resolved,
+                                fileTimestamp: fileTimestamp
+                            )
+                        )
                     }
 
                     var resolvedVideos: [ResolvedVideoEntry] = []
@@ -881,7 +1132,6 @@ final class AppState: ObservableObject {
                 self.photos = []
                 self.activePhotoID = nil
                 self.selectedPhotoIDs = []
-                self.flagFilter = .all
                 self.minimumRating = 0
                 self.thumbnailSize = 180
                 self.mediaMode = .photo
@@ -895,7 +1145,6 @@ final class AppState: ObservableObject {
                 self.showToast("Failed to load catalog: \(message)")
 
             case let .loaded(doc, resolvedPhotos, resolvedVideos):
-                self.flagFilter = FlagFilter(rawValue: doc.filterState.flagFilter) ?? .all
                 self.minimumRating = max(0, min(5, doc.filterState.minimumRating))
                 self.thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
 
@@ -904,7 +1153,8 @@ final class AppState: ObservableObject {
                         record: entry.record,
                         resolvedURL: entry.resolved.url,
                         isMissing: entry.resolved.isMissing,
-                        securityScopedURL: entry.resolved.securityScopedURL
+                        securityScopedURL: entry.resolved.securityScopedURL,
+                        fileTimestamp: entry.fileTimestamp
                     )
                 }
 
@@ -913,7 +1163,7 @@ final class AppState: ObservableObject {
                    restoredItems.contains(where: { $0.id == savedActive }) {
                     self.activePhotoID = savedActive
                 } else {
-                    self.activePhotoID = restoredItems.first?.id
+                    self.activePhotoID = self.filteredPhotos.first?.id ?? self.sortedPhotos.first?.id
                 }
                 if let activePhotoID = self.activePhotoID {
                     self.selectedPhotoIDs = [activePhotoID]
@@ -1077,7 +1327,7 @@ final class AppState: ObservableObject {
             await catalogLoadTask?.value
 
             let discovered: (
-                photos: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?)],
+                photos: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?, fileTimestamp: Date?)],
                 videos: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?)]
             ) = await Task.detached(priority: .userInitiated) {
                 let partitioned = Self.discoverSupportedFiles(from: urls)
@@ -1086,7 +1336,8 @@ final class AppState: ObservableObject {
                     return (
                         standardized,
                         CatalogStore.createBookmark(for: standardized),
-                        MediaRelinkEngine.fileSize(at: standardized)
+                        MediaRelinkEngine.fileSize(at: standardized),
+                        PhotoSortEngine.probeFileTimestamp(at: standardized)
                     )
                 }
                 let videoEntries = partitioned.videos.map { fileURL in
@@ -1121,7 +1372,8 @@ final class AppState: ObservableObject {
                             url: entry.url,
                             bookmarkData: entry.bookmark ?? existing.bookmarkData,
                             securityScopedURL: nil,
-                            fileSizeBytes: entry.fileSizeBytes
+                            fileSizeBytes: entry.fileSizeBytes,
+                            fileTimestamp: entry.fileTimestamp
                         )
                         relinkedPhotos.append(existing)
                     } else {
@@ -1131,7 +1383,9 @@ final class AppState: ObservableObject {
                     let item = PhotoItem(
                         url: entry.url,
                         bookmarkData: entry.bookmark,
-                        fileSizeBytes: entry.fileSizeBytes
+                        fileSizeBytes: entry.fileSizeBytes,
+                        importedAt: Date(),
+                        fileTimestamp: entry.fileTimestamp
                     )
                     newlyAddedPhotos.append(item)
                     existingByPath[path] = item
@@ -1147,7 +1401,7 @@ final class AppState: ObservableObject {
 
             if !newlyAddedPhotos.isEmpty {
                 photos.append(contentsOf: newlyAddedPhotos)
-                if activePhotoID == nil, let first = newlyAddedPhotos.first {
+                if activePhotoID == nil, let first = filteredPhotos.first ?? newlyAddedPhotos.first {
                     activePhotoID = first.id
                     selectedPhotoIDs = [first.id]
                 }
@@ -1482,14 +1736,14 @@ final class AppState: ObservableObject {
         isRelinkingMissingMedia = true
 
         relinkTask = Task { [weak self] in
-            let inspection: (isDirectory: Bool, isSupported: Bool, bookmark: Data?, scopedURL: URL?, sizeBytes: Int64?) =
+            let inspection: (isDirectory: Bool, isSupported: Bool, bookmark: Data?, scopedURL: URL?, sizeBytes: Int64?, fileTimestamp: Date?) =
                 await Task.detached(priority: .userInitiated) {
                     let isDir = (try? standardized.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                     if isDir {
-                        return (true, true, nil, nil, nil)
+                        return (true, true, nil, nil, nil, nil)
                     }
                     guard SupportedFormats.isSupported(standardized) else {
-                        return (false, false, nil, nil, nil)
+                        return (false, false, nil, nil, nil, nil)
                     }
                     let bookmark = CatalogStore.createBookmark(for: standardized)
                     var scopedURL: URL?
@@ -1500,7 +1754,8 @@ final class AppState: ObservableObject {
                         scopedURL = resolved.url
                     }
                     let sizeBytes = MediaRelinkEngine.fileSize(at: standardized)
-                    return (false, true, bookmark, scopedURL, sizeBytes)
+                    let fileTimestamp = PhotoSortEngine.probeFileTimestamp(at: standardized)
+                    return (false, true, bookmark, scopedURL, sizeBytes, fileTimestamp)
                 }.value
 
             guard let self, !Task.isCancelled, self.workspaceDirectory == activeWorkspace else {
@@ -1532,7 +1787,8 @@ final class AppState: ObservableObject {
                 url: standardized,
                 bookmarkData: inspection.bookmark ?? targetPhoto.bookmarkData,
                 securityScopedURL: inspection.scopedURL,
-                fileSizeBytes: inspection.sizeBytes
+                fileSizeBytes: inspection.sizeBytes,
+                fileTimestamp: inspection.fileTimestamp
             )
             self.objectWillChange.send()
             self.scheduleSidecarSave(for: targetPhoto)
@@ -1638,8 +1894,9 @@ final class AppState: ObservableObject {
         var didMutateCatalog = false
 
         let needsFileSize = (item.fileSizeBytes == nil)
+        let needsFileTimestamp = (item.fileTimestamp == nil)
 
-        let diskCheck: (thumb: CGImage?, fileExists: Bool, sizeBytes: Int64?) =
+        let diskCheck: (thumb: CGImage?, fileExists: Bool, sizeBytes: Int64?, fileTimestamp: Date?) =
             await Task.detached(priority: .userInitiated) {
                 let thumb: CGImage? = if existingThumb == nil, let workspaceDir {
                     CatalogStore.loadThumbnail(for: photoID, in: workspaceDir)
@@ -1648,7 +1905,8 @@ final class AppState: ObservableObject {
                 }
                 let exists = FileManager.default.fileExists(atPath: url.path)
                 let sizeBytes: Int64? = (exists && needsFileSize) ? MediaRelinkEngine.fileSize(at: url) : nil
-                return (thumb, exists, sizeBytes)
+                let fileTimestamp: Date? = (exists && needsFileTimestamp) ? PhotoSortEngine.probeFileTimestamp(at: url) : nil
+                return (thumb, exists, sizeBytes, fileTimestamp)
             }.value
 
         if Task.isCancelled { return false }
@@ -1684,6 +1942,10 @@ final class AppState: ObservableObject {
             item.fileSizeBytes = sizeBytes
             didMutateCatalog = true
         }
+        if let fileTimestamp = diskCheck.fileTimestamp {
+            item.fileTimestamp = fileTimestamp
+            objectWillChange.send()
+        }
 
         let needsThumbnailGeneration = (diskThumb == nil)
         let needsMetadata = (item.metadata == nil || item.metadata?.pixelWidth == 0 || item.metadata?.iso == nil)
@@ -1718,11 +1980,19 @@ final class AppState: ObservableObject {
         }
 
         if let sidecar, isPristine {
+            let oldRating = item.rating
             item.applyLoadedSidecar(sidecar)
+            if item.rating != oldRating {
+                objectWillChange.send()
+            }
             didMutateCatalog = true
         }
         if let meta {
+            let captureDateChanged = (item.metadata?.captureDate != meta.captureDate)
             item.metadata = meta
+            if captureDateChanged {
+                objectWillChange.send()
+            }
             didMutateCatalog = true
         }
 
@@ -1774,8 +2044,12 @@ final class AppState: ObservableObject {
                 item.applyLoadedSidecar(sidecar)
             }
             if let src = result.source {
+                let captureDateChanged = (item.metadata?.captureDate != src.metadata.captureDate)
                 item.source = src
                 item.metadata = src.metadata
+                if captureDateChanged {
+                    objectWillChange.send()
+                }
                 let pipeline = EditPipeline(source: src)
                 item.pipeline = pipeline
                 item.loadError = nil
@@ -1841,7 +2115,7 @@ final class AppState: ObservableObject {
             publishCanvasCIImage(nil)
             navigatorPreviewImage = nil
             histogram = nil
-            if activePhotoID == nil, let first = filteredPhotos.first ?? photos.first {
+            if activePhotoID == nil, let first = filteredPhotos.first ?? sortedPhotos.first {
                 activePhotoID = first.id
                 selectedPhotoIDs = [first.id]
             }
@@ -1851,6 +2125,16 @@ final class AppState: ObservableObject {
             scheduleRender(immediatePreview: true)
         } else {
             isCropToolActive = false
+            isToneCurveTATActive = false
+            tatHoverNormalizedLuminance = nil
+            isToneCurveEditorFocused = false
+            isDetailLoupePickerActive = false
+            showSharpeningMaskPreview = false
+            isPointColorEyedropperActive = false
+            pointColorHoverSample = nil
+            isPointColorEditorFocused = false
+            visualizePointColorRange = false
+            isOptionPreviewingPointColorRange = false
             isFullscreenPreview = false
             hoveredMaskID = nil
             showMaskOverlay = false
@@ -1865,7 +2149,7 @@ final class AppState: ObservableObject {
         if let next = MediaFilterEngine.neighborItem(
             offset: 1,
             in: filteredPhotos,
-            all: photos,
+            all: sortedPhotos,
             activeID: activePhotoID
         ) {
             selectPhoto(next)
@@ -1876,7 +2160,7 @@ final class AppState: ObservableObject {
         if let prev = MediaFilterEngine.neighborItem(
             offset: -1,
             in: filteredPhotos,
-            all: photos,
+            all: sortedPhotos,
             activeID: activePhotoID
         ) {
             selectPhoto(prev)
@@ -1886,7 +2170,7 @@ final class AppState: ObservableObject {
     var canSelectAllMedia: Bool {
         switch mediaMode {
         case .photo:
-            let targets = (activeModule == .develop && filteredPhotos.isEmpty) ? photos : filteredPhotos
+            let targets = (activeModule == .develop && filteredPhotos.isEmpty) ? sortedPhotos : filteredPhotos
             return !targets.isEmpty
         case .video:
             let targets = activeModule == .develop
@@ -1897,7 +2181,7 @@ final class AppState: ObservableObject {
     }
 
     func selectAllPhotos() {
-        let targets = (activeModule == .develop && filteredPhotos.isEmpty) ? photos : filteredPhotos
+        let targets = (activeModule == .develop && filteredPhotos.isEmpty) ? sortedPhotos : filteredPhotos
         let previousActiveID = activePhotoID
         MediaFilterEngine.selectAll(
             in: targets,
@@ -1925,6 +2209,19 @@ final class AppState: ObservableObject {
         resetZoom()
         showBeforeAfter = false
         fullQualityRenderedKey = nil
+        selectedToneCurvePointIndex = nil
+        isToneCurveEditorFocused = false
+        tatHoverNormalizedLuminance = nil
+        isDetailLoupePickerActive = false
+        showSharpeningMaskPreview = false
+        isPointColorEyedropperActive = false
+        pointColorHoverSample = nil
+        isPointColorEditorFocused = false
+        visualizePointColorRange = false
+        isOptionPreviewingPointColorRange = false
+        selectedPointColorSwatchID = activePhoto?.settings.pointColorSwatches.first?.id
+        detailLoupeFocusNormalized = CGPoint(x: 0.5, y: 0.5)
+        detailLoupeImage = nil
         hoveredMaskID = nil
         showMaskOverlay = false
         selectedMaskID = activePhoto?.settings.masks.first?.id
@@ -2189,22 +2486,6 @@ final class AppState: ObservableObject {
         }
     }
 
-    func setFlag(_ flag: PickFlag, for item: PhotoItem? = nil, allowAutoAdvance: Bool = false) {
-        let targets = item.map { [$0] } ?? targetPhotosForBatchAction
-        guard !targets.isEmpty else { return }
-        for target in targets {
-            target.flag = flag
-            scheduleSidecarSave(for: target)
-        }
-        objectWillChange.send()
-        if allowAutoAdvance,
-           item == nil,
-           targets.count == 1,
-           (autoAdvanceEnabled || NSEvent.modifierFlags.contains(.capsLock)) {
-            selectNextPhoto()
-        }
-    }
-
     // MARK: - Editing, Undo/Redo, Presets, Copy/Paste
 
     func updateActiveSettings(_ newSettings: EditSettings) {
@@ -2321,6 +2602,7 @@ final class AppState: ObservableObject {
             } else if selectedMaskID == nil {
                 selectedMaskID = photo.settings.masks.first?.id
             }
+            reconcilePointColorSelection(for: photo)
             objectWillChange.send()
             scheduleRender(immediatePreview: true)
             refreshDisplayOverlay()
@@ -2337,6 +2619,7 @@ final class AppState: ObservableObject {
             } else if selectedMaskID == nil {
                 selectedMaskID = photo.settings.masks.first?.id
             }
+            reconcilePointColorSelection(for: photo)
             objectWillChange.send()
             scheduleRender(immediatePreview: true)
             refreshDisplayOverlay()
@@ -2353,6 +2636,7 @@ final class AppState: ObservableObject {
             } else if selectedMaskID == nil {
                 selectedMaskID = photo.settings.masks.first?.id
             }
+            reconcilePointColorSelection(for: photo)
             objectWillChange.send()
             scheduleRender(immediatePreview: true)
             refreshDisplayOverlay()
@@ -2401,6 +2685,360 @@ final class AppState: ObservableObject {
             scheduleRender(immediatePreview: true)
         }
         showToast("Pasted settings to \(targets.count) photo\(targets.count == 1 ? "" : "s")")
+    }
+
+    var syncTargetPhotos: [PhotoItem] {
+        guard let activeID = activePhotoID else { return [] }
+        return sortedPhotos.filter { selectedPhotoIDs.contains($0.id) && $0.id != activeID }
+    }
+
+    func syncActiveSettings(options: EditSettingsSyncOptions) {
+        guard let source = activePhoto else { return }
+        let targets = syncTargetPhotos
+        guard !targets.isEmpty, options.hasAnySelected else { return }
+        lastSyncOptions = options
+
+        var changedCount = 0
+        for target in targets {
+            let synced = options.applying(from: source.settings, to: target.settings)
+            if target.settings != synced {
+                target.settings = synced
+                target.recordHistory(label: "Sync Settings", newSettings: synced)
+                scheduleSidecarSave(for: target)
+                changedCount += 1
+            }
+        }
+        if changedCount > 0 {
+            objectWillChange.send()
+            scheduleCatalogSave()
+        }
+        showToast("Synced settings to \(targets.count) photo\(targets.count == 1 ? "" : "s")")
+    }
+
+    // MARK: - Tone Curve TAT, Point Color Eyedropper & Keyboard Precision
+
+    func sampleCanvasDisplayP3RGB(
+        atCanvasPoint localPt: CGPoint,
+        canvasSize: CGSize
+    ) -> (r: Double, g: Double, b: Double)? {
+        guard activeModule == .develop,
+              let img = currentCanvasCIImage,
+              !img.extent.isEmpty,
+              !img.extent.isInfinite,
+              canvasSize.width > 1,
+              canvasSize.height > 1 else {
+            return nil
+        }
+
+        let normalizedImg = img.extent.origin == .zero
+            ? img
+            : img.transformed(by: CGAffineTransform(translationX: -img.extent.origin.x, y: -img.extent.origin.y))
+        let imgSize = normalizedImg.extent.size
+        guard imgSize.width >= 1, imgSize.height >= 1 else { return nil }
+
+        let padding: CGFloat = isFullscreenPreview ? 8 : 20
+        let fitted = developFittedRect(imageSize: imgSize, in: canvasSize, padding: padding)
+        let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
+        let displaySize = CGSize(width: fitted.width * effectiveScale, height: fitted.height * effectiveScale)
+        let activePan: CGSize = effectiveScale > 1.005
+            ? developClampedPan(zoomState.panOffset, displaySize: displaySize, canvasSize: canvasSize)
+            : .zero
+
+        let cx = canvasSize.width * 0.5 + activePan.width
+        let cy = canvasSize.height * 0.5 + activePan.height
+        let dispOriginX = cx - displaySize.width * 0.5
+        let dispOriginY = cy - displaySize.height * 0.5
+
+        let normX = (localPt.x - dispOriginX) / max(1.0, displaySize.width)
+        let normYTopDown = (localPt.y - dispOriginY) / max(1.0, displaySize.height)
+        guard normX >= 0 && normX <= 1 && normYTopDown >= 0 && normYTopDown <= 1 else {
+            return nil
+        }
+
+        // CoreImage origin is bottom-left (+Y up)
+        let px = Int((normX * imgSize.width).rounded(.down))
+        let py = Int(((1.0 - normYTopDown) * imgSize.height).rounded(.down))
+        let clampedX = min(max(0, px), Int(imgSize.width) - 1)
+        let clampedY = min(max(0, py), Int(imgSize.height) - 1)
+
+        let patchMinX = max(0, clampedX - 1)
+        let patchMinY = max(0, clampedY - 1)
+        let patchMaxX = min(Int(imgSize.width), clampedX + 2)
+        let patchMaxY = min(Int(imgSize.height), clampedY + 2)
+        let patchRect = CGRect(
+            x: patchMinX,
+            y: patchMinY,
+            width: max(1, patchMaxX - patchMinX),
+            height: max(1, patchMaxY - patchMinY)
+        )
+
+        let pw = Int(patchRect.width)
+        let ph = Int(patchRect.height)
+        var rgba = [UInt8](repeating: 0, count: pw * ph * 4)
+        RenderContext.shared.histogramCIContext.render(
+            normalizedImg,
+            toBitmap: &rgba,
+            rowBytes: pw * 4,
+            bounds: patchRect,
+            format: .RGBA8,
+            colorSpace: RenderContext.shared.displayColorSpace
+        )
+
+        let count = Double(pw * ph)
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        for i in 0..<(pw * ph) {
+            sumR += Double(rgba[i * 4]) / 255.0
+            sumG += Double(rgba[i * 4 + 1]) / 255.0
+            sumB += Double(rgba[i * 4 + 2]) / 255.0
+        }
+        return (
+            r: min(1.0, max(0.0, sumR / count)),
+            g: min(1.0, max(0.0, sumG / count)),
+            b: min(1.0, max(0.0, sumB / count))
+        )
+    }
+
+    func addPointColorSample(atCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> Bool {
+        guard activeModule == .develop,
+              let photo = activePhoto,
+              photo.settings.pointColorSwatches.count < PointColorSwatch.maxSwatches,
+              let rgb = sampleCanvasDisplayP3RGB(atCanvasPoint: localPt, canvasSize: canvasSize) else {
+            return false
+        }
+
+        let newSwatch = PointColorSwatch(fromRGB: rgb.r, g: rgb.g, b: rgb.b)
+        var updated = photo.settings
+        if !updated.colorMixerEnabled {
+            updated.colorMixerEnabled = true
+        }
+        updated.pointColorSwatches.append(newSwatch)
+
+        onEditingChanged(true)
+        updateActiveSettings(updated)
+        selectedPointColorSwatchID = newSwatch.id
+        isPointColorEditorFocused = true
+        isPointColorEyedropperActive = false
+        pointColorHoverSample = nil
+        onEditingChanged(false)
+        return true
+    }
+
+    func deleteSelectedPointColorSwatch() -> Bool {
+        guard activeModule == .develop,
+              let photo = activePhoto,
+              let sid = selectedPointColorSwatchID,
+              let idx = photo.settings.pointColorSwatches.firstIndex(where: { $0.id == sid }) else {
+            return false
+        }
+        var updated = photo.settings
+        updated.pointColorSwatches.remove(at: idx)
+        if updated.pointColorSwatches.isEmpty {
+            selectedPointColorSwatchID = nil
+            visualizePointColorRange = false
+            isOptionPreviewingPointColorRange = false
+        } else {
+            let nextIdx = min(idx, updated.pointColorSwatches.count - 1)
+            selectedPointColorSwatchID = updated.pointColorSwatches[nextIdx].id
+        }
+        onEditingChanged(true)
+        updateActiveSettings(updated)
+        onEditingChanged(false)
+        return true
+    }
+
+    private func reconcilePointColorSelection(for photo: PhotoItem) {
+        let swatches = photo.settings.pointColorSwatches
+        if swatches.isEmpty {
+            selectedPointColorSwatchID = nil
+            visualizePointColorRange = false
+            isOptionPreviewingPointColorRange = false
+        } else if let sid = selectedPointColorSwatchID, !swatches.contains(where: { $0.id == sid }) {
+            selectedPointColorSwatchID = swatches.first?.id
+        } else if selectedPointColorSwatchID == nil {
+            selectedPointColorSwatchID = swatches.first?.id
+        }
+    }
+
+    func sampleCanvasToneValue(atCanvasPoint localPt: CGPoint, canvasSize: CGSize, mode: ToneCurveMode) -> Double? {
+        guard let rgb = sampleCanvasDisplayP3RGB(atCanvasPoint: localPt, canvasSize: canvasSize) else {
+            return nil
+        }
+
+        switch mode {
+        case .parametric, .rgb:
+            return min(1.0, max(0.0, 0.2290 * rgb.r + 0.6917 * rgb.g + 0.0793 * rgb.b))
+        case .red:
+            return min(1.0, max(0.0, rgb.r))
+        case .green:
+            return min(1.0, max(0.0, rgb.g))
+        case .blue:
+            return min(1.0, max(0.0, rgb.b))
+        }
+    }
+
+    func beginToneCurveTATDrag(at localPt: CGPoint, canvasSize: CGSize) -> Bool {
+        guard isToneCurveTATActive,
+              let photo = activePhoto,
+              let sampledX = sampleCanvasToneValue(atCanvasPoint: localPt, canvasSize: canvasSize, mode: activeToneCurveMode) else {
+            return false
+        }
+
+        tatHoverNormalizedLuminance = sampledX
+        tatDragMode = activeToneCurveMode
+        tatDragSampleX = sampledX
+        tatDragLastDeltaY = 0
+        tatDragAccumulatedDeltaY = 0
+        tatDragFineAccumulatedY = 0
+        onEditingChanged(true)
+
+        var updated = photo.settings
+        if !updated.toneCurve.isEnabled {
+            updated.toneCurve.isEnabled = true
+        }
+        tatDragBaselineCurve = updated.toneCurve
+
+        if let ch = tatDragMode.pointChannel {
+            var pts = updated.toneCurve[ch]
+            if pts.isEmpty {
+                pts = ToneCurve.linearPoints
+            }
+            if let existingIdx = pts.enumerated().min(by: { abs($0.element.x - sampledX) < abs($1.element.x - sampledX) }),
+               abs(existingIdx.element.x - sampledX) < 0.04 {
+                tatDragPointIndex = existingIdx.offset
+                selectedToneCurvePointIndex = existingIdx.offset
+            } else {
+                let minSpacing = 0.015
+                let insertIdx = pts.firstIndex(where: { $0.x > sampledX }) ?? pts.count
+                var finalX = min(1.0, max(0.0, sampledX))
+                if insertIdx > 0 {
+                    finalX = max(finalX, pts[insertIdx - 1].x + minSpacing)
+                }
+                if insertIdx < pts.count {
+                    finalX = min(finalX, pts[insertIdx].x - minSpacing)
+                }
+                if insertIdx > 0 && insertIdx < pts.count && pts[insertIdx].x - pts[insertIdx - 1].x < minSpacing * 2 {
+                    finalX = (pts[insertIdx - 1].x + pts[insertIdx].x) * 0.5
+                }
+                let evalY = ToneCurveLUT.evaluateCurve(pts, at: [finalX]).first ?? finalX
+                let inserted = CurvePoint(x: finalX, y: evalY)
+                pts.insert(inserted, at: insertIdx)
+                pts.sort { $0.x < $1.x }
+                let idx = pts.firstIndex(of: inserted) ?? min(insertIdx, pts.count - 1)
+                updated.toneCurve[ch] = pts
+                tatDragBaselineCurve = updated.toneCurve
+                tatDragPointIndex = idx
+                selectedToneCurvePointIndex = idx
+                updateActiveSettings(updated)
+            }
+        } else {
+            tatDragPointIndex = nil
+            updateActiveSettings(updated)
+        }
+        return true
+    }
+
+    func updateToneCurveTATDrag(translationY: CGFloat, fineMode: Bool) {
+        guard let photo = activePhoto,
+              let baseline = tatDragBaselineCurve else {
+            return
+        }
+        let stepY = translationY - tatDragLastDeltaY
+        tatDragLastDeltaY = translationY
+        let sensitivity: CGFloat = fineMode ? 0.25 : 1.0
+        tatDragAccumulatedDeltaY += stepY * sensitivity
+
+        var updated = photo.settings
+        if let ch = tatDragMode.pointChannel {
+            guard let idx = tatDragPointIndex, baseline[ch].indices.contains(idx) else { return }
+            var pts = baseline[ch]
+            let dy = Double(-tatDragAccumulatedDeltaY) * 0.0032
+            pts[idx].y = min(1.0, max(0.0, pts[idx].y + dy))
+            updated.toneCurve[ch] = pts
+        } else {
+            let w = ToneCurveLUT.parametricBasisWeights(at: tatDragSampleX, parametric: baseline.parametric)
+            let maxW = max(w.shadows, w.darks, w.lights, w.highlights)
+            guard maxW > 1e-4 else { return }
+            let amount = Double(-tatDragAccumulatedDeltaY) * 0.60
+            var p = baseline.parametric
+            if w.shadows / maxW >= 0.15 {
+                p.shadows = min(100.0, max(-100.0, (p.shadows + amount * (w.shadows / maxW)).rounded()))
+            }
+            if w.darks / maxW >= 0.15 {
+                p.darks = min(100.0, max(-100.0, (p.darks + amount * (w.darks / maxW)).rounded()))
+            }
+            if w.lights / maxW >= 0.15 {
+                p.lights = min(100.0, max(-100.0, (p.lights + amount * (w.lights / maxW)).rounded()))
+            }
+            if w.highlights / maxW >= 0.15 {
+                p.highlights = min(100.0, max(-100.0, (p.highlights + amount * (w.highlights / maxW)).rounded()))
+            }
+            updated.toneCurve.parametric = p
+        }
+        updateActiveSettings(updated)
+    }
+
+    func endToneCurveTATDrag() {
+        guard tatDragBaselineCurve != nil else { return }
+        tatDragBaselineCurve = nil
+        tatDragPointIndex = nil
+        tatDragLastDeltaY = 0
+        tatDragAccumulatedDeltaY = 0
+        onEditingChanged(false)
+    }
+
+    func nudgeSelectedToneCurvePoint(dx255: Int, dy255: Int) -> Bool {
+        guard activeModule == .develop,
+              let ch = activeToneCurveMode.pointChannel,
+              let photo = activePhoto,
+              let idx = selectedToneCurvePointIndex,
+              photo.settings.toneCurve[ch].indices.contains(idx) else {
+            return false
+        }
+        var pts = photo.settings.toneCurve[ch]
+        let current = pts[idx]
+        let minSpacing = 0.015
+        let minX: Double = idx == 0 ? 0.0 : pts[idx - 1].x + minSpacing
+        let maxX: Double = idx == pts.count - 1 ? 1.0 : pts[idx + 1].x - minSpacing
+        let nextX: Double
+        if idx == 0 || idx == pts.count - 1 {
+            nextX = current.x
+        } else {
+            let candidateX = (Double((current.x * 255.0).rounded()) + Double(dx255)) / 255.0
+            nextX = min(max(candidateX, minX), max(minX, maxX))
+        }
+        let candidateY = (Double((current.y * 255.0).rounded()) + Double(dy255)) / 255.0
+        let nextY = min(1.0, max(0.0, candidateY))
+
+        var updated = photo.settings
+        pts[idx] = CurvePoint(x: nextX, y: nextY)
+        updated.toneCurve[ch] = pts
+        onEditingChanged(true)
+        updateActiveSettings(updated)
+        onEditingChanged(false)
+        return true
+    }
+
+    func deleteSelectedToneCurvePoint() -> Bool {
+        guard activeModule == .develop,
+              let ch = activeToneCurveMode.pointChannel,
+              let photo = activePhoto,
+              let idx = selectedToneCurvePointIndex else {
+            return false
+        }
+        var pts = photo.settings.toneCurve[ch]
+        guard pts.indices.contains(idx), idx > 0, idx < pts.count - 1, pts.count > 2 else {
+            return false
+        }
+        var updated = photo.settings
+        pts.remove(at: idx)
+        updated.toneCurve[ch] = pts
+        selectedToneCurvePointIndex = nil
+        onEditingChanged(true)
+        updateActiveSettings(updated)
+        onEditingChanged(false)
+        return true
     }
 
     func resetAllSettings() {
@@ -2457,18 +3095,6 @@ final class AppState: ObservableObject {
         let targets = targetPhotosForBatchAction
         guard !targets.isEmpty else { return }
         requestDeletePhotos(targets)
-    }
-
-    func requestDeleteRejectedPhotos() {
-        let rejected = rejectedPhotos
-        guard !rejected.isEmpty else {
-            showToast("No rejected photos")
-            return
-        }
-        let title = rejected.count == 1
-            ? "Delete 1 Rejected Photo?"
-            : "Delete \(rejected.count) Rejected Photos?"
-        presentDeleteConfirmation(for: rejected, title: title)
     }
 
     func requestDeletePhotos(_ targets: [PhotoItem]) {
@@ -2609,7 +3235,7 @@ final class AppState: ObservableObject {
         let nextActiveID = MediaFilterEngine.nextActiveAfterRemoving(
             targetIDs: targetIDs,
             filtered: filteredPhotos,
-            all: photos,
+            all: sortedPhotos,
             activeID: activePhotoID,
             preferFallbackInAll: activeModule == .develop
         )
@@ -2644,7 +3270,7 @@ final class AppState: ObservableObject {
                 }
                 scheduleRender(immediatePreview: true)
             }
-        } else if activePhotoID == nil, let first = filteredPhotos.first ?? photos.first {
+        } else if activePhotoID == nil, let first = filteredPhotos.first ?? sortedPhotos.first {
             activePhotoID = first.id
             if selectedPhotoIDs.isEmpty {
                 selectedPhotoIDs = [first.id]
@@ -2656,7 +3282,7 @@ final class AppState: ObservableObject {
     // MARK: - Catalog & Sidecar Autosave
 
     private func makeCatalogSnapshot() -> CatalogDocument {
-        let activeFilterFlag = (mediaMode == .video) ? videoWorkspace.flagFilter.rawValue : flagFilter.rawValue
+        let activeFilterFlag = videoWorkspace.flagFilter.rawValue
         let activeMinRating = (mediaMode == .video) ? videoWorkspace.minimumRating : minimumRating
         let activeThumbSize = (mediaMode == .video) ? videoWorkspace.thumbnailSize : thumbnailSize
 
@@ -2737,6 +3363,8 @@ final class AppState: ObservableObject {
         histogramTask = nil
         navigatorPreviewTask?.cancel()
         navigatorPreviewTask = nil
+        detailLoupeTask?.cancel()
+        detailLoupeTask = nil
         cancelPrefetch()
         isRendering = false
     }
@@ -2905,6 +3533,8 @@ final class AppState: ObservableObject {
 
         let effectiveSettings = showBeforeAfter ? EditSettings.default : photo.settings
         let uncropped = isCropToolActive && !showBeforeAfter
+        let showMask = showSharpeningMaskPreview && !showBeforeAfter
+        let vizSwatch = activePointColorVisualizationSwatch
         // Keep maxPixelSize stable across drag vs release so EditPipeline's persistent GPU base MTLTexture always hits.
         let maxPixelSize = fittedLongEdge(for: photo, settings: effectiveSettings)
         let isDrag = isDraggingSlider && !immediatePreview
@@ -2914,12 +3544,17 @@ final class AppState: ObservableObject {
             settings: effectiveSettings,
             uncropped: uncropped,
             maxPixelSize: maxPixelSize,
+            showSharpeningMask: showMask,
+            visualizePointColorSwatch: vizSwatch,
             isInteractiveDrag: isDrag,
             generation: generation
         )
 
         if !isPreviewRenderInFlight {
             startPreviewLoop()
+        }
+        if isDetailLoupeVisible {
+            scheduleDetailLoupeRender(immediate: immediatePreview || !isDrag)
         }
     }
 
@@ -2951,6 +3586,8 @@ final class AppState: ObservableObject {
                 let effectiveSettings = request.settings
                 let uncropped = request.uncropped
                 let maxPixelSize = request.maxPixelSize
+                let showMask = request.showSharpeningMask
+                let vizSwatch = request.visualizePointColorSwatch
                 let isInteractive = request.isInteractiveDrag
 
                 if !isInteractive && !self.hasRenderedCanvas {
@@ -3063,7 +3700,10 @@ final class AppState: ObservableObject {
                             effectiveSettings,
                             quality: quality,
                             includeCrop: !uncropped,
-                            overlays: .init(),
+                            overlays: CanvasOverlayOptions(
+                                showSharpeningMask: showMask,
+                                visualizePointColorSwatch: vizSwatch
+                            ),
                             interactive: isInteractive
                         )
                         return (rendered, nil)
@@ -3090,18 +3730,20 @@ final class AppState: ObservableObject {
                     request.photo.loadError = nil
                     self.fullQualityRenderedKey = nil
                     self.publishCanvasCIImage(ciImage, isInteractiveDrag: isInteractive)
-                    self.scheduleHistogramUpdate(
-                        from: ciImage,
-                        photoID: request.photo.id,
-                        generation: request.generation,
-                        isInteractiveDrag: isInteractive
-                    )
-                    if !isInteractive {
-                        self.scheduleNavigatorPreviewUpdate(
+                    if !showMask && vizSwatch == nil {
+                        self.scheduleHistogramUpdate(
                             from: ciImage,
                             photoID: request.photo.id,
-                            generation: request.generation
+                            generation: request.generation,
+                            isInteractiveDrag: isInteractive
                         )
+                        if !isInteractive {
+                            self.scheduleNavigatorPreviewUpdate(
+                                from: ciImage,
+                                photoID: request.photo.id,
+                                generation: request.generation
+                            )
+                        }
                     }
                 } else if let errorMessage = renderOutcome.1, !self.hasRenderedCanvas {
                     request.photo.loadError = errorMessage
@@ -3118,13 +3760,124 @@ final class AppState: ObservableObject {
     private func finishPreviewStep(request: PendingRenderRequest) {
         guard pendingRenderRequest == nil,
               !isDraggingSlider,
-              !isPinchingZoom else {
+              !isPinchingZoom,
+              !showSharpeningMaskPreview,
+              activePointColorVisualizationSwatch == nil else {
             return
         }
         if needsFullQuality && !isCropToolActive {
             scheduleFullQualityRefine(immediate: false, delayMilliseconds: 250, forGeneration: request.generation)
         } else if !isCropToolActive {
             scheduleLookaheadPrefetch(around: request.photo.id)
+        }
+    }
+
+    // MARK: - 1:1 Detail Loupe
+
+    func recenterDetailLoupe() {
+        detailLoupeFocusNormalized = CGPoint(x: 0.5, y: 0.5)
+        scheduleDetailLoupeRender(immediate: true)
+    }
+
+    func panDetailLoupe(deltaPoints: CGSize) {
+        guard let photo = activePhoto else { return }
+        let native = effectiveNativeSize(for: photo) ?? renderedImageSize
+        let imgW = max(1.0, native.width * photo.settings.crop.rect.width)
+        let imgH = max(1.0, native.height * photo.settings.crop.rect.height)
+        let pixelDX = deltaPoints.width * max(1.0, backingScaleFactor)
+        let pixelDY = deltaPoints.height * max(1.0, backingScaleFactor)
+        let nextX = min(1.0, max(0.0, Double(detailLoupeFocusNormalized.x) - Double(pixelDX / imgW)))
+        let nextY = min(1.0, max(0.0, Double(detailLoupeFocusNormalized.y) - Double(pixelDY / imgH)))
+        detailLoupeFocusNormalized = CGPoint(x: nextX, y: nextY)
+        scheduleDetailLoupeRender(immediate: false)
+    }
+
+    func pickDetailLoupeFocus(atCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> Bool {
+        guard activeModule == .develop,
+              let img = currentCanvasCIImage,
+              !img.extent.isEmpty,
+              !img.extent.isInfinite,
+              canvasSize.width > 1,
+              canvasSize.height > 1 else {
+            return false
+        }
+
+        let imgSize = img.extent.size
+        guard imgSize.width >= 1, imgSize.height >= 1 else { return false }
+
+        let padding: CGFloat = isFullscreenPreview ? 8 : 20
+        let fitted = developFittedRect(imageSize: imgSize, in: canvasSize, padding: padding)
+        let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
+        let displaySize = CGSize(width: fitted.width * effectiveScale, height: fitted.height * effectiveScale)
+        let activePan: CGSize = effectiveScale > 1.005
+            ? developClampedPan(zoomState.panOffset, displaySize: displaySize, canvasSize: canvasSize)
+            : .zero
+
+        let cx = canvasSize.width * 0.5 + activePan.width
+        let cy = canvasSize.height * 0.5 + activePan.height
+        let dispOriginX = cx - displaySize.width * 0.5
+        let dispOriginY = cy - displaySize.height * 0.5
+
+        let normX = (localPt.x - dispOriginX) / max(1.0, displaySize.width)
+        let normYTopDown = (localPt.y - dispOriginY) / max(1.0, displaySize.height)
+        guard normX >= 0 && normX <= 1 && normYTopDown >= 0 && normYTopDown <= 1 else {
+            return false
+        }
+
+        detailLoupeFocusNormalized = CGPoint(x: normX, y: normYTopDown)
+        isDetailLoupePickerActive = false
+        if !isDetailLoupeExpanded {
+            isDetailLoupeExpanded = true
+        }
+        scheduleDetailLoupeRender(immediate: true)
+        return true
+    }
+
+    func scheduleDetailLoupeRender(immediate: Bool = false) {
+        guard isDetailLoupeVisible, let photo = activePhoto else { return }
+
+        detailLoupeTask?.cancel()
+        let targetPhotoID = photo.id
+        let effectiveSettings = showBeforeAfter ? EditSettings.default : photo.settings
+        let focus = detailLoupeFocusNormalized
+        let showMask = showSharpeningMaskPreview && !showBeforeAfter
+        let targetPx = max(180, min(440, Int((240.0 * max(1.0, backingScaleFactor)).rounded())))
+
+        detailLoupeTask = Task { [weak self] in
+            if !immediate {
+                do {
+                    try await Task.sleep(for: .milliseconds(35))
+                } catch {
+                    return
+                }
+            }
+            guard let self,
+                  !Task.isCancelled,
+                  self.isDetailLoupeVisible,
+                  self.activePhotoID == targetPhotoID else {
+                return
+            }
+            guard let pipeline = await self.ensureSourceLoaded(for: photo) else { return }
+            guard !Task.isCancelled,
+                  self.isDetailLoupeVisible,
+                  self.activePhotoID == targetPhotoID else {
+                return
+            }
+            let loupeCG = await Task.detached(priority: .userInitiated) {
+                try? pipeline.renderDetailLoupe(
+                    effectiveSettings,
+                    focusNormalized: focus,
+                    pixelSize: targetPx,
+                    showSharpeningMask: showMask
+                )
+            }.value
+            guard !Task.isCancelled,
+                  self.isDetailLoupeVisible,
+                  self.activePhotoID == targetPhotoID,
+                  let loupeCG else {
+                return
+            }
+            self.detailLoupeImage = loupeCG
         }
     }
 
@@ -3326,7 +4079,7 @@ final class AppState: ObservableObject {
               !isCropToolActive,
               !isPreviewRenderInFlight else { return }
 
-        let ordered = filteredPhotos.isEmpty ? photos : filteredPhotos
+        let ordered = filteredPhotos.isEmpty ? sortedPhotos : filteredPhotos
         guard let centerIdx = ordered.firstIndex(where: { $0.id == centerPhotoID }) else { return }
 
         var level1Neighbors: [PhotoItem] = []

@@ -52,8 +52,10 @@ public enum VideoGradingShaderSource {
     };
 
     struct ViewportDisplayUniforms {
+        float3x3 displayMatrix;
         float4 rectTransform;   // (scaleX, scaleY, offsetX, offsetY) in NDC
-        float4 backgroundColor; // (r, g, b, a)
+        float4 backgroundColor; // linear Display P3 (r, g, b, a)
+        float4 displayParams;   // (transferMode: 0=Rec709InvOETF, 1=sRGBDecode, 0, 0, 0)
     };
 
     inline float canonLog3DecodeScalar(float t) {
@@ -112,6 +114,19 @@ public enum VideoGradingShaderSource {
             srgbEncodeScalar(linear.r),
             srgbEncodeScalar(linear.g),
             srgbEncodeScalar(linear.b)
+        );
+    }
+
+    inline float srgbDecodeScalar(float encoded) {
+        float e = max(encoded, 0.0f);
+        return (e <= (0.0031308f * 12.92f)) ? (e / 12.92f) : pow((e + 0.055f) / 1.055f, 2.4f);
+    }
+
+    inline float3 srgbDecode(float3 encoded) {
+        return float3(
+            srgbDecodeScalar(encoded.r),
+            srgbDecodeScalar(encoded.g),
+            srgbDecodeScalar(encoded.b)
         );
     }
 
@@ -528,7 +543,11 @@ public enum VideoGradingShaderSource {
         }
         constexpr sampler dispSampler(coord::normalized, address::clamp_to_edge, filter::linear);
         float4 color = gradedTex.sample(dispSampler, in.texCoord);
-        return half4(half3(color.rgb), 1.0h);
+        float3 linearSource = (u.displayParams.x >= 0.5f)
+            ? srgbDecode(color.rgb)
+            : rec709InverseOETF(color.rgb);
+        float3 linearDisplayP3 = clamp(u.displayMatrix * linearSource, float3(0.0f), float3(1.0f));
+        return half4(half3(linearDisplayP3), 1.0h);
     }
     """
 }

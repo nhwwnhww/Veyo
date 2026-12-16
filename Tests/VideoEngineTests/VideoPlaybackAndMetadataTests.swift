@@ -121,6 +121,77 @@ final class VideoPlaybackAndMetadataTests: XCTestCase {
         let unknownFormats = VideoPlayerController.preferredPixelFormats(for: nil)
         XCTAssertEqual(unknownFormats.first, kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange)
         XCTAssertTrue(unknownFormats.contains(kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange))
+        if let halfIdx = unknownFormats.firstIndex(of: kCVPixelFormatType_64RGBAHalf),
+           let last8BitIdx = unknownFormats.firstIndex(of: kCVPixelFormatType_444YpCbCr8BiPlanarFullRange) {
+            XCTAssertGreaterThan(halfIdx, last8BitIdx, "64RGBAHalf must rank after all Bi-Planar YCbCr formats")
+        }
+    }
+
+    func testAVCCConfigurationParsingAndPreferredPixelFormatOrder() {
+        func makeAVCC(profileIDC: UInt8, extBytes: [UInt8] = []) -> Data {
+            var data = Data([
+                1,          // configurationVersion
+                profileIDC, // AVCProfileIndication
+                0x00,       // profile_compatibility
+                0x29,       // AVCLevelIndication
+                0xFF,       // lengthSizeMinusOne = 3
+                0xE1,       // numOfSequenceParameterSets = 1
+                0x00, 0x02, // spsLength = 2
+                0x67, 0x64, // dummy SPS
+                0x01,       // numOfPictureParameterSets = 1
+                0x00, 0x02, // ppsLength = 2
+                0x68, 0xEE, // dummy PPS
+            ])
+            data.append(contentsOf: extBytes)
+            return data
+        }
+
+        // High profile (100) without extension bytes -> 8-bit 4:2:0 fallback
+        let high8 = VideoMetadataExtractor.parseAVCCConfiguration(makeAVCC(profileIDC: 100))
+        XCTAssertEqual(high8.bitDepth, 8)
+        XCTAssertEqual(high8.chromaSubsampling, .yuv420)
+
+        // High 10 profile (110) with explicit 10-bit 4:2:0 extension bytes
+        let high10 = VideoMetadataExtractor.parseAVCCConfiguration(
+            makeAVCC(profileIDC: 110, extBytes: [0xFD, 0xFA, 0xFA, 0x00])
+        )
+        XCTAssertEqual(high10.bitDepth, 10)
+        XCTAssertEqual(high10.chromaSubsampling, .yuv420)
+
+        // High 4:2:2 profile (122) with explicit 10-bit 4:2:2 extension bytes
+        let high422_10 = VideoMetadataExtractor.parseAVCCConfiguration(
+            makeAVCC(profileIDC: 122, extBytes: [0xFE, 0xFA, 0xFA, 0x00])
+        )
+        XCTAssertEqual(high422_10.bitDepth, 10)
+        XCTAssertEqual(high422_10.chromaSubsampling, .yuv422)
+
+        // High 4:2:2 profile (122) with 8-bit 4:2:2 extension bytes
+        let high422_8 = VideoMetadataExtractor.parseAVCCConfiguration(
+            makeAVCC(profileIDC: 122, extBytes: [0xFE, 0xF8, 0xF8, 0x00])
+        )
+        XCTAssertEqual(high422_8.bitDepth, 8)
+        XCTAssertEqual(high422_8.chromaSubsampling, .yuv422)
+
+        // Truncated/invalid data returns (nil, nil)
+        let invalid = VideoMetadataExtractor.parseAVCCConfiguration(Data([1, 100, 0, 0]))
+        XCTAssertNil(invalid.bitDepth)
+        XCTAssertNil(invalid.chromaSubsampling)
+
+        // 8-bit H.264 metadata must prioritize 8-bit YCbCr and rank 64RGBAHalf last
+        let h264Meta = VideoAssetMetadata(
+            durationSeconds: 5.0,
+            nominalFrameRate: 59.94,
+            pixelWidth: 1920,
+            pixelHeight: 1080,
+            codecFourCC: "avc1",
+            codecDisplayName: "H.264",
+            bitDepth: 8,
+            chromaSubsampling: .yuv420,
+            isFullRange: false
+        )
+        let fmts = VideoPlayerController.preferredPixelFormats(for: h264Meta)
+        XCTAssertEqual(fmts.first, kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange)
+        XCTAssertEqual(fmts.last, kCVPixelFormatType_64RGBAHalf)
     }
 
     // MARK: - Formatting
@@ -551,6 +622,58 @@ final class VideoPlaybackAndMetadataTests: XCTestCase {
 
         controller.handle(.pause)
         XCTAssertEqual(controller.playbackRate, 0)
+        controller.unload()
+    }
+
+    @MainActor
+    func testPlaybackStopsPinnedAtEndWithoutJumpingBackAndReplaysFromStart() async throws {
+        let clipURL = try await synthesizeTestVideo(
+            filename: "eof_pin.mp4",
+            fileType: .mp4,
+            width: 192,
+            height: 108,
+            frameCount: 30,
+            fps: 60
+        )
+
+        let mockRenderer = MockVideoRenderer()
+        let controller = VideoPlayerController(renderer: mockRenderer)
+        controller.loadClip(url: clipURL, metadata: nil, range: .full)
+
+        let ready = await waitUntil(timeoutSeconds: 3.0) {
+            controller.isReadyToPlay && controller.durationSeconds >= 0.4
+        }
+        XCTAssertTrue(ready)
+
+        controller.handle(.togglePlayPause)
+        XCTAssertEqual(controller.playbackRate, 1.0)
+
+        let deadline = Date().addingTimeInterval(4.0)
+        while controller.isPlaying && Date() < deadline {
+            controller.pullFrameForDisplay(hostTime: CACurrentMediaTime())
+            try? await Task.sleep(nanoseconds: 16_000_000)
+        }
+        XCTAssertFalse(controller.isPlaying, "Clip should finish playing within timeout")
+        XCTAssertEqual(controller.playbackRate, 0)
+        XCTAssertEqual(controller.currentTimeSeconds, controller.durationSeconds, accuracy: 0.05)
+
+        // Simulate lingering display callbacks after playback stopped at EOF; playhead must stay pinned at end
+        for _ in 0..<15 {
+            controller.pullFrameForDisplay(hostTime: CACurrentMediaTime())
+            try? await Task.sleep(nanoseconds: 16_000_000)
+        }
+        XCTAssertEqual(controller.playbackRate, 0)
+        XCTAssertEqual(controller.currentTimeSeconds, controller.durationSeconds, accuracy: 0.05)
+
+        // Pressing play again when parked at end must rewind to start and play
+        controller.handle(.togglePlayPause)
+        let restarted = await waitUntil(timeoutSeconds: 2.0) {
+            controller.isPlaying && controller.currentTimeSeconds < controller.durationSeconds * 0.6
+        }
+        XCTAssertTrue(restarted, "Playing from parked EOF should restart from beginning")
+        XCTAssertEqual(controller.playbackRate, 1.0)
+
+        controller.handle(.pause)
         controller.unload()
     }
 

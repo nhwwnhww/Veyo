@@ -19,6 +19,7 @@ let package = Package(
         .executableTarget(name: "RawLabApp", dependencies: ["RawCore", "EditEngine", "VideoEngine", "DevelopPanels"], path: "Sources/RawLabApp"),
         .testTarget(name: "RawCoreTests", dependencies: ["RawCore"], path: "Tests/RawCoreTests"),
         .testTarget(name: "EditEngineTests", dependencies: ["EditEngine"], path: "Tests/EditEngineTests"),
+        .testTarget(name: "DevelopPanelsTests", dependencies: ["DevelopPanels"], path: "Tests/DevelopPanelsTests"),
         .testTarget(name: "VideoEngineTests", dependencies: ["VideoEngine", "EditEngine"], path: "Tests/VideoEngineTests"),
         .testTarget(name: "IntegrationTests", dependencies: ["RawCore", "EditEngine"], path: "Tests/IntegrationTests"),
     ],

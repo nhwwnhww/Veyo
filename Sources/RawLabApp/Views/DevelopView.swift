@@ -109,10 +109,31 @@ struct DevelopView: View {
                                 isCropToolActive: appState.isCropToolActive,
                                 isFullscreenPreview: appState.isFullscreenPreview,
                                 clampedPan: clampedPan,
+                                onCanvasInteraction: {
+                                    appState.isToneCurveEditorFocused = false
+                                    appState.isPointColorEditorFocused = false
+                                },
                                 onToggleFitOr100: { appState.toggleFitOr100() },
                                 onResetZoom: { appState.resetZoom() },
                                 onPanEnded: { appState.scheduleViewportPanRefine() }
                             )
+
+                            if appState.isToneCurveTATActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                ToneCurveTATCanvasOverlay(
+                                    appState: appState,
+                                    canvasSize: canvasSize
+                                )
+                            } else if appState.isPointColorEyedropperActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                PointColorEyedropperCanvasOverlay(
+                                    appState: appState,
+                                    canvasSize: canvasSize
+                                )
+                            } else if appState.isDetailLoupePickerActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                DetailLoupePickerCanvasOverlay(
+                                    appState: appState,
+                                    canvasSize: canvasSize
+                                )
+                            }
 
                             if appState.isCropToolActive && !appState.showBeforeAfter {
                                 CropOverlayView(
@@ -238,6 +259,68 @@ struct DevelopView: View {
                                     .padding(.vertical, 4)
                                     .background(Color.yellow.opacity(0.9))
                                     .cornerRadius(5)
+                            }
+
+                            if appState.isToneCurveTATActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(DevelopTheme.accent)
+                                        .frame(width: 6, height: 6)
+                                    Text("TAT (\(appState.activeToneCurveMode.displayName)) — Drag up/down on image • Esc to exit")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.72))
+                                .cornerRadius(5)
+                                .allowsHitTesting(false)
+                            } else if appState.isPointColorEyedropperActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "eyedropper")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(DevelopTheme.accent)
+                                    Text("Point Color Eyedropper — Click on image to sample • Esc to cancel")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.72))
+                                .cornerRadius(5)
+                                .allowsHitTesting(false)
+                            } else if appState.activePointColorVisualizationSwatch != nil && !appState.showBeforeAfter {
+                                Text("POINT COLOR RANGE (Color = Selected Range, Grayscale = Unaffected)")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.78))
+                                    .cornerRadius(5)
+                                    .allowsHitTesting(false)
+                            } else if appState.isDetailLoupePickerActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "scope")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(DevelopTheme.accent)
+                                    Text("1:1 Detail Loupe — Click on image to set focus • Esc to cancel")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.72))
+                                .cornerRadius(5)
+                                .allowsHitTesting(false)
+                            } else if appState.showSharpeningMaskPreview && !appState.showBeforeAfter {
+                                Text("SHARPENING EDGE MASK (White = Sharpened, Black = Protected)")
+                                    .font(.system(size: 11, weight: .bold))
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(Color.black.opacity(0.78))
+                                    .cornerRadius(5)
+                                    .allowsHitTesting(false)
                             }
 
                             if appState.isRendering {
@@ -410,6 +493,35 @@ private struct DevelopPanelHost: View {
             onImportLensProfile: {
                 appState.importLensProfileViaPanel()
             },
+            activeToneCurveMode: $appState.activeToneCurveMode,
+            isToneCurveTATActive: $appState.isToneCurveTATActive,
+            tatHoverLuminance: appState.tatHoverNormalizedLuminance,
+            selectedToneCurvePointIndex: $appState.selectedToneCurvePointIndex,
+            isToneCurveEditorFocused: $appState.isToneCurveEditorFocused,
+            activeColorMixerTab: $appState.activeColorMixerTab,
+            selectedPointColorSwatchID: $appState.selectedPointColorSwatchID,
+            isPointColorEyedropperActive: $appState.isPointColorEyedropperActive,
+            isPointColorEditorFocused: $appState.isPointColorEditorFocused,
+            visualizePointColorRange: $appState.visualizePointColorRange,
+            isOptionPreviewingPointColorRange: $appState.isOptionPreviewingPointColorRange,
+            canSync: !appState.syncTargetPhotos.isEmpty,
+            onSync: {
+                appState.isSyncSheetPresented = true
+            },
+            isDetailExpanded: $appState.isDetailSectionExpanded,
+            isDetailLoupeExpanded: $appState.isDetailLoupeExpanded,
+            detailLoupeImage: appState.detailLoupeImage,
+            detailLoupeBackingScale: appState.backingScaleFactor,
+            isDetailLoupePickerActive: $appState.isDetailLoupePickerActive,
+            showSharpeningMaskPreview: $appState.showSharpeningMaskPreview,
+            photoISO: photo.metadata?.iso,
+            isNativeRAW: photo.source?.mode == .nativeRAW,
+            onPanDetailLoupe: { delta in
+                appState.panDetailLoupe(deltaPoints: delta)
+            },
+            onRecenterDetailLoupe: {
+                appState.recenterDetailLoupe()
+            },
             onEditingChanged: { editing in
                 appState.onEditingChanged(editing)
             }
@@ -456,26 +568,8 @@ private struct DevelopCanvasToolbarView: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            // Rating, Flag & Auto-Advance
+            // Rating & Auto-Advance
             HStack(spacing: 4) {
-                Button {
-                    appState.setFlag(photo.flag == .pick ? .none : .pick, for: photo)
-                } label: {
-                    Image(systemName: photo.flag == .pick ? "flag.fill" : "flag")
-                        .foregroundColor(photo.flag == .pick ? .green : Color(white: 0.65))
-                }
-                .buttonStyle(.plain)
-                .help("Pick (P)")
-
-                Button {
-                    appState.setFlag(photo.flag == .reject ? .none : .reject, for: photo)
-                } label: {
-                    Image(systemName: "xmark.circle\(photo.flag == .reject ? ".fill" : "")")
-                        .foregroundColor(photo.flag == .reject ? .red : Color(white: 0.65))
-                }
-                .buttonStyle(.plain)
-                .help("Reject (X)")
-
                 HStack(spacing: 2) {
                     ForEach(1...5, id: \.self) { star in
                         Button {
@@ -488,7 +582,6 @@ private struct DevelopCanvasToolbarView: View {
                         .buttonStyle(.plain)
                     }
                 }
-                .padding(.leading, 4)
 
                 Button {
                     appState.toggleAutoAdvance()
@@ -503,7 +596,7 @@ private struct DevelopCanvasToolbarView: View {
                 }
                 .buttonStyle(.plain)
                 .padding(.leading, 6)
-                .help("Auto-Advance after rating/flagging (or hold Caps Lock)")
+                .help("Auto-Advance after rating (or hold Caps Lock)")
             }
 
             Spacer()
@@ -626,6 +719,7 @@ private struct DevelopMetalCanvasContainer: View {
     let isCropToolActive: Bool
     let isFullscreenPreview: Bool
     let clampedPan: (CGSize, CGSize, CGSize) -> CGSize
+    let onCanvasInteraction: () -> Void
     let onToggleFitOr100: () -> Void
     let onResetZoom: () -> Void
     let onPanEnded: () -> Void
@@ -648,6 +742,7 @@ private struct DevelopMetalCanvasContainer: View {
                 .gesture(
                     DragGesture(minimumDistance: 3)
                         .onChanged { value in
+                            onCanvasInteraction()
                             let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
                             guard effectiveScale > 1.01 else { return }
                             let displaySize = CGSize(
@@ -668,6 +763,7 @@ private struct DevelopMetalCanvasContainer: View {
                         }
                 )
                 .onTapGesture {
+                    onCanvasInteraction()
                     guard !isCropToolActive else { return }
                     if zoomState.zoomScale > 1.01 {
                         onResetZoom()
@@ -678,6 +774,227 @@ private struct DevelopMetalCanvasContainer: View {
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
         .clipped()
+    }
+}
+
+private struct ToneCurveTATCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    let canvasSize: CGSize
+
+    @State private var isDraggingTAT = false
+    @State private var isCrosshairPushed = false
+    @State private var lastHoverSampleTime: CFAbsoluteTime = 0
+
+    var body: some View {
+        Color.clear
+            .frame(width: canvasSize.width, height: canvasSize.height)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering {
+                    if !isCrosshairPushed {
+                        NSCursor.crosshair.push()
+                        isCrosshairPushed = true
+                    }
+                } else {
+                    if isCrosshairPushed {
+                        NSCursor.pop()
+                        isCrosshairPushed = false
+                    }
+                    if !isDraggingTAT {
+                        appState.tatHoverNormalizedLuminance = nil
+                    }
+                }
+            }
+            .onDisappear {
+                if isCrosshairPushed {
+                    NSCursor.pop()
+                    isCrosshairPushed = false
+                }
+                if isDraggingTAT {
+                    isDraggingTAT = false
+                    appState.endToneCurveTATDrag()
+                }
+            }
+            .onContinuousHover(coordinateSpace: .local) { phase in
+                guard !isDraggingTAT else { return }
+                switch phase {
+                case .active(let location):
+                    let now = CFAbsoluteTimeGetCurrent()
+                    guard now - lastHoverSampleTime >= (1.0 / 30.0) else { return }
+                    lastHoverSampleTime = now
+                    appState.tatHoverNormalizedLuminance = appState.sampleCanvasToneValue(
+                        atCanvasPoint: location,
+                        canvasSize: canvasSize,
+                        mode: appState.activeToneCurveMode
+                    )
+                case .ended:
+                    appState.tatHoverNormalizedLuminance = nil
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        appState.isToneCurveEditorFocused = true
+                        if !isDraggingTAT {
+                            isDraggingTAT = appState.beginToneCurveTATDrag(
+                                at: gesture.startLocation,
+                                canvasSize: canvasSize
+                            )
+                        }
+                        if isDraggingTAT {
+                            let isFine = NSEvent.modifierFlags.contains(.option)
+                            appState.updateToneCurveTATDrag(
+                                translationY: gesture.translation.height,
+                                fineMode: isFine
+                            )
+                        }
+                    }
+                    .onEnded { _ in
+                        if isDraggingTAT {
+                            isDraggingTAT = false
+                            appState.endToneCurveTATDrag()
+                        }
+                    }
+            )
+    }
+}
+
+private struct PointColorEyedropperCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    let canvasSize: CGSize
+
+    @State private var isCrosshairPushed = false
+    @State private var hoverLocation: CGPoint? = nil
+    @State private var lastHoverSampleTime: CFAbsoluteTime = 0
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    if hovering {
+                        if !isCrosshairPushed {
+                            NSCursor.crosshair.push()
+                            isCrosshairPushed = true
+                        }
+                    } else {
+                        if isCrosshairPushed {
+                            NSCursor.pop()
+                            isCrosshairPushed = false
+                        }
+                        hoverLocation = nil
+                        appState.pointColorHoverSample = nil
+                    }
+                }
+                .onDisappear {
+                    if isCrosshairPushed {
+                        NSCursor.pop()
+                        isCrosshairPushed = false
+                    }
+                    hoverLocation = nil
+                    appState.pointColorHoverSample = nil
+                }
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    switch phase {
+                    case .active(let location):
+                        hoverLocation = location
+                        let now = CFAbsoluteTimeGetCurrent()
+                        guard now - lastHoverSampleTime >= (1.0 / 30.0) else { return }
+                        lastHoverSampleTime = now
+                        appState.pointColorHoverSample = appState.sampleCanvasDisplayP3RGB(
+                            atCanvasPoint: location,
+                            canvasSize: canvasSize
+                        )
+                    case .ended:
+                        hoverLocation = nil
+                        appState.pointColorHoverSample = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { gesture in
+                            _ = appState.addPointColorSample(
+                                atCanvasPoint: gesture.location,
+                                canvasSize: canvasSize
+                            )
+                        }
+                )
+
+            if let loc = hoverLocation, let rgb = appState.pointColorHoverSample {
+                let badgeX = min(max(58, loc.x + 18), max(58, canvasSize.width - 66))
+                let badgeY = min(max(24, loc.y - 24), max(24, canvasSize.height - 24))
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(.displayP3, red: rgb.r, green: rgb.g, blue: rgb.b))
+                        .frame(width: 16, height: 16)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(Color.white.opacity(0.85), lineWidth: 1)
+                        )
+                    Text(
+                        String(
+                            format: "%d  %d  %d",
+                            Int((rgb.r * 255.0).rounded()),
+                            Int((rgb.g * 255.0).rounded()),
+                            Int((rgb.b * 255.0).rounded())
+                        )
+                    )
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.82))
+                .cornerRadius(5)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+                )
+                .position(x: badgeX, y: badgeY)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+    }
+}
+
+private struct DetailLoupePickerCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    let canvasSize: CGSize
+
+    @State private var isCrosshairPushed = false
+
+    var body: some View {
+        Color.clear
+            .frame(width: canvasSize.width, height: canvasSize.height)
+            .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering {
+                    if !isCrosshairPushed {
+                        NSCursor.crosshair.push()
+                        isCrosshairPushed = true
+                    }
+                } else if isCrosshairPushed {
+                    NSCursor.pop()
+                    isCrosshairPushed = false
+                }
+            }
+            .onDisappear {
+                if isCrosshairPushed {
+                    NSCursor.pop()
+                    isCrosshairPushed = false
+                }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onEnded { gesture in
+                        _ = appState.pickDetailLoupeFocus(
+                            atCanvasPoint: gesture.location,
+                            canvasSize: canvasSize
+                        )
+                    }
+            )
     }
 }
 
@@ -884,7 +1201,8 @@ private struct CanvasTrackpadMonitor: NSViewRepresentable {
                   !appState.isCropToolActive,
                   !appState.isExportSheetPresented,
                   !appState.isDeleteConfirmationPresented,
-                  !appState.isWorkspaceSetupPresented else {
+                  !appState.isWorkspaceSetupPresented,
+                  !appState.isSyncSheetPresented else {
                 return false
             }
             if let responder = NSApp.keyWindow?.firstResponder, responder is NSText {

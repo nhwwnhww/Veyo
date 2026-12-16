@@ -730,6 +730,107 @@ final class VideoColorAndRenderTests: XCTestCase {
         renderer.clearFrameAndFlushCache()
     }
 
+    func testGPUDisplayPassLinearDisplayP3ConsistencyAndSDRClamp() throws {
+        let device = try requireMetalDevice()
+        let renderer = try VideoMetalRenderer(device: device, commandQueue: device.makeCommandQueue())
+
+        // 10-bit 4:2:2 video-range C-Log3 mid-grey (Y=351 -> ~0.18 linear) and warm saturated tone
+        let width = 4
+        let height = 2
+        let pb = try makeBiPlanar10BitPixelBuffer(
+            width: width,
+            height: height,
+            pixelFormat: kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
+            matrixAttachment: kCVImageBufferYCbCrMatrix_ITU_R_709_2
+        ) { x, _ in
+            x < 2 ? (351, 512, 512) : (600, 440, 580)
+        }
+
+        // 1) C-Log3 / Cinema Gamut -> Rec.709 with Highlight Roll-Off ON
+        let rec709Grade = VideoGradeSettings(
+            inputSpace: .canonLog3CinemaGamut,
+            outputSpace: .rec709,
+            toneMapping: .softRollOff
+        )
+        let graded709 = try renderer.gradePixelBufferOffscreen(pb, grade: rec709Grade)
+        let graded709Pixels = readRGBA16FloatPixels(from: graded709)
+        let disp709 = try renderer.renderDisplayPassOffscreen(
+            gradedTexture: graded709,
+            outputColorSpace: .rec709,
+            targetWidth: width,
+            targetHeight: height
+        )
+        let disp709Pixels = readRGBA16FloatPixels(from: disp709)
+
+        let rec709ToP3 = ColorScience.gamutMatrix(
+            from: ColorScience.rec709Primaries,
+            to: ColorScience.displayP3Primaries
+        )
+        for idx in [0, 2] {
+            let g = graded709Pixels[idx]
+            let lin709 = SIMD3<Double>(
+                ColorScience.Rec709Transfer.inverseOETF(Double(g.x)),
+                ColorScience.Rec709Transfer.inverseOETF(Double(g.y)),
+                ColorScience.Rec709Transfer.inverseOETF(Double(g.z))
+            )
+            let expectedP3 = rec709ToP3 * lin709
+            let actual = disp709Pixels[idx]
+            XCTAssertEqual(Double(actual.x), min(max(expectedP3.x, 0), 1), accuracy: 2e-3)
+            XCTAssertEqual(Double(actual.y), min(max(expectedP3.y, 0), 1), accuracy: 2e-3)
+            XCTAssertEqual(Double(actual.z), min(max(expectedP3.z, 0), 1), accuracy: 2e-3)
+        }
+        // Neutral 18% C-Log3 mid-grey should land near 0.18 linear Display P3
+        XCTAssertEqual(Double(disp709Pixels[0].x), 0.18, accuracy: 2e-3)
+        XCTAssertEqual(Double(disp709Pixels[0].y), 0.18, accuracy: 2e-3)
+        XCTAssertEqual(Double(disp709Pixels[0].z), 0.18, accuracy: 2e-3)
+
+        // 2) Display P3 output + high exposure (> 1.0 headroom in gradedTexture, clamped to [0, 1] in display pass)
+        var hotP3Grade = VideoGradeSettings(
+            inputSpace: .canonLog3CinemaGamut,
+            outputSpace: .displayP3,
+            toneMapping: .none
+        )
+        hotP3Grade.primary.exposure = 3.0
+        let gradedHotP3 = try renderer.gradePixelBufferOffscreen(pb, grade: hotP3Grade)
+        let gradedHotPixels = readRGBA16FloatPixels(from: gradedHotP3)
+        XCTAssertGreaterThan(gradedHotPixels[2].x, 1.0, "Graded texture must preserve highlight headroom")
+
+        let dispP3 = try renderer.renderDisplayPassOffscreen(
+            gradedTexture: gradedHotP3,
+            outputColorSpace: .displayP3,
+            targetWidth: width,
+            targetHeight: height
+        )
+        let dispP3Pixels = readRGBA16FloatPixels(from: dispP3)
+        for px in dispP3Pixels {
+            XCTAssertGreaterThanOrEqual(px.x, 0.0)
+            XCTAssertGreaterThanOrEqual(px.y, 0.0)
+            XCTAssertGreaterThanOrEqual(px.z, 0.0)
+            XCTAssertLessThanOrEqual(px.x, 1.0)
+            XCTAssertLessThanOrEqual(px.y, 1.0)
+            XCTAssertLessThanOrEqual(px.z, 1.0)
+        }
+        let g0 = gradedHotPixels[0]
+        let expected0 = SIMD3<Double>(
+            min(max(ColorScience.SRGBTransfer.decode(Double(g0.x)), 0), 1),
+            min(max(ColorScience.SRGBTransfer.decode(Double(g0.y)), 0), 1),
+            min(max(ColorScience.SRGBTransfer.decode(Double(g0.z)), 0), 1)
+        )
+        XCTAssertEqual(Double(dispP3Pixels[0].x), expected0.x, accuracy: 2e-3)
+        XCTAssertEqual(Double(dispP3Pixels[0].y), expected0.y, accuracy: 2e-3)
+        XCTAssertEqual(Double(dispP3Pixels[0].z), expected0.z, accuracy: 2e-3)
+
+        // 3) Repeated grade + display passes on identical frame must be bit-for-bit identical
+        let gradedRepeat = try renderer.gradePixelBufferOffscreen(pb, grade: rec709Grade)
+        let dispRepeat = try renderer.renderDisplayPassOffscreen(
+            gradedTexture: gradedRepeat,
+            outputColorSpace: .rec709,
+            targetWidth: width,
+            targetHeight: height
+        )
+        XCTAssertEqual(readRGBA16FloatPixels(from: dispRepeat), disp709Pixels)
+    }
+
     // MARK: - Helpers
 
     private func requireMetalDevice() throws -> MTLDevice {

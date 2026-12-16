@@ -54,6 +54,8 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         var backgroundGray: Float = VideoMetalRenderer.defaultBackgroundGray
         var lastPixelBuffer: CVPixelBuffer?
         var lastPresentationTime: CMTime = .invalid
+        var diagIsPlaying: Bool = false
+        var diagPlayerRate: Float = 0
         var isDirty: Bool = false
     }
 
@@ -72,7 +74,32 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         let isWaveformVisible: Bool
         let backgroundGray: Float
         let pixelBuffer: CVPixelBuffer?
+        let presentationTime: CMTime
+        let diagIsPlaying: Bool
+        let diagPlayerRate: Float
     }
+
+    private struct RenderDiagSignature: Equatable {
+        let isPlaying: Bool
+        let playerRate: Float
+        let fourCC: OSType
+        let isFullRange: Bool
+        let matrix: String
+        let transfer: String
+        let primaries: String
+        let flags: UInt32
+        let ycbcrParams0: SIMD4<Float>
+        let ycbcrParams1: SIMD4<Float>
+        let layerPixelFormat: UInt
+        let layerColorSpaceName: String
+        let layerIsOpaque: Bool
+        let layerWantsEDR: Bool
+        let hasWaveform: Bool
+    }
+
+    /// Owned exclusively by `renderQueue`.
+    private var lastDiagSignature: RenderDiagSignature?
+    private var lastDiagPixelBufferID: ObjectIdentifier?
 
     private let stateLock = OSAllocatedUnfairLock<RenderState>(initialState: RenderState())
 
@@ -266,10 +293,33 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         }
         let cache = textureCache
         renderQueue.async { [weak self] in
+            self?.lastDiagSignature = nil
+            self?.lastDiagPixelBufferID = nil
             if let cache {
                 CVMetalTextureCacheFlush(cache, 0)
             }
             self?.triggerRenderIfAvailable()
+        }
+    }
+
+    public func updatePlaybackDiagnostics(isPlaying: Bool, playerRate: Float) {
+        let shouldTriggerPausedDiag = stateLock.withLockUnchecked { state -> Bool in
+            let wasPlaying = state.diagIsPlaying
+            let changed = (wasPlaying != isPlaying) || (state.diagPlayerRate != playerRate)
+            guard changed else { return false }
+            state.diagIsPlaying = isPlaying
+            state.diagPlayerRate = playerRate
+            // On Play -> Pause, AVPlayerItemVideoOutput often has no new pixel buffer,
+            // so force one re-render to emit the paused [VeyoRenderDiag] sample.
+            // On Pause -> Play, wait for the first live playback frame from pullFrameForDisplay.
+            if wasPlaying && !isPlaying && state.lastPixelBuffer != nil {
+                state.isDirty = true
+                return true
+            }
+            return false
+        }
+        if shouldTriggerPausedDiag {
+            triggerRenderIfAvailable()
         }
     }
 
@@ -352,6 +402,57 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             }
             _ = bound.retained
             return outTexture
+        }
+    }
+
+    /// Headless GPU viewport display pass for testing `video_display_fragment` linear Display P3 conversion.
+    public func renderDisplayPassOffscreen(
+        gradedTexture: MTLTexture,
+        outputColorSpace: VideoOutputColorSpace,
+        targetWidth: Int,
+        targetHeight: Int,
+        effectiveAspect: CGFloat? = nil,
+        backgroundGray: Float = VideoMetalRenderer.defaultBackgroundGray
+    ) throws -> MTLTexture {
+        let safeW = max(1, targetWidth)
+        let safeH = max(1, targetHeight)
+        let aspect = effectiveAspect ?? (CGFloat(max(1, gradedTexture.width)) / CGFloat(max(1, gradedTexture.height)))
+
+        return try renderQueue.sync {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba16Float,
+                width: safeW,
+                height: safeH,
+                mipmapped: false
+            )
+            desc.usage = [.renderTarget, .shaderRead]
+            desc.storageMode = .shared
+            guard let targetTexture = device.makeTexture(descriptor: desc) else {
+                throw VideoEngineError.pipelineCreationFailed("Failed to allocate offscreen display .rgba16Float texture.")
+            }
+            targetTexture.label = "Moving.OffscreenDisplayFrame"
+
+            guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+                throw VideoEngineError.metalUnavailable
+            }
+            commandBuffer.label = "Moving.OffscreenDisplay"
+
+            encodeDisplayPass(
+                commandBuffer: commandBuffer,
+                gradedTexture: gradedTexture,
+                targetTexture: targetTexture,
+                outputColorSpace: outputColorSpace,
+                effectiveAspect: aspect,
+                backgroundGray: backgroundGray
+            )
+
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+
+            if let error = commandBuffer.error {
+                throw error
+            }
+            return targetTexture
         }
     }
 
@@ -493,7 +594,10 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 waveformMode: state.waveformMode,
                 isWaveformVisible: state.isWaveformVisible,
                 backgroundGray: state.backgroundGray,
-                pixelBuffer: state.lastPixelBuffer
+                pixelBuffer: state.lastPixelBuffer,
+                presentationTime: state.lastPresentationTime,
+                diagIsPlaying: state.diagIsPlaying,
+                diagPlayerRate: state.diagPlayerRate
             )
         }
 
@@ -530,6 +634,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         commandBuffer.label = "Moving.VideoFrame"
 
         var retainedObjects: [AnyObject] = []
+        var diagReadback: (buffer: MTLBuffer, width: Int, height: Int, bytesPerRow: Int, prefix: String)?
 
         if let pixelBuffer = snapshot.pixelBuffer,
            let cache = textureCache,
@@ -580,6 +685,16 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                     uniforms: &uniforms
                 )
 
+                diagReadback = prepareDiagReadbackIfChanged(
+                    commandBuffer: commandBuffer,
+                    snapshot: snapshot,
+                    pixelBuffer: pixelBuffer,
+                    descriptor: descriptor,
+                    uniforms: uniforms,
+                    gradedTexture: graded,
+                    hasWaveform: waveformDrawable != nil
+                )
+
                 if let waveformDrawable {
                     let samplesPerColumn = waveformEngine.encodeAccumulate(
                         commandBuffer: commandBuffer,
@@ -610,7 +725,8 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                     encodeDisplayPass(
                         commandBuffer: commandBuffer,
                         gradedTexture: graded,
-                        drawable: mainDrawable,
+                        targetTexture: mainDrawable.texture,
+                        outputColorSpace: snapshot.grade.outputSpace,
                         effectiveAspect: effectiveAspect,
                         backgroundGray: snapshot.backgroundGray
                     )
@@ -643,10 +759,193 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
 
         commandBuffer.addCompletedHandler { [weak self] _ in
             _ = retainedObjects
+            if let diag = diagReadback {
+                let rgb = Self.computeCenterRGBMean(
+                    buffer: diag.buffer,
+                    width: diag.width,
+                    height: diag.height,
+                    bytesPerRow: diag.bytesPerRow
+                )
+                let rStr = String(format: "%.5f", rgb.r)
+                let gStr = String(format: "%.5f", rgb.g)
+                let bStr = String(format: "%.5f", rgb.b)
+                print("[VeyoRenderDiag] \(diag.prefix) gradedCenterRGB=(\(rStr), \(gStr), \(bStr))")
+                fflush(stdout)
+            }
             semaphore.signal()
             self?.retriggerIfDirty()
         }
         commandBuffer.commit()
+    }
+
+    // MARK: - Runtime Diagnostics
+
+    private func prepareDiagReadbackIfChanged(
+        commandBuffer: MTLCommandBuffer,
+        snapshot: RenderSnapshot,
+        pixelBuffer: CVPixelBuffer,
+        descriptor: VideoPixelFormatDescriptor,
+        uniforms: GradingUniforms,
+        gradedTexture: MTLTexture,
+        hasWaveform: Bool
+    ) -> (buffer: MTLBuffer, width: Int, height: Int, bytesPerRow: Int, prefix: String)? {
+        let fourCC = CVPixelBufferGetPixelFormatType(pixelBuffer)
+        let attachments = CVBufferCopyAttachments(pixelBuffer, .shouldPropagate) as? [CFString: Any]
+        let matrixStr = attachments?[kCVImageBufferYCbCrMatrixKey].map { String(describing: $0) } ?? "nil"
+        let transferStr = attachments?[kCVImageBufferTransferFunctionKey].map { String(describing: $0) } ?? "nil"
+        let primariesStr = attachments?[kCVImageBufferColorPrimariesKey].map { String(describing: $0) } ?? "nil"
+
+        let layerFmt = snapshot.mainLayer?.pixelFormat ?? .invalid
+        let layerCSName = (snapshot.mainLayer?.colorspace?.name as String?) ?? "nil"
+        let layerOpaque = snapshot.mainLayer?.isOpaque ?? false
+        let layerEDR = snapshot.mainLayer?.wantsExtendedDynamicRangeContent ?? false
+
+        let signature = RenderDiagSignature(
+            isPlaying: snapshot.diagIsPlaying,
+            playerRate: snapshot.diagPlayerRate,
+            fourCC: fourCC,
+            isFullRange: descriptor.isFullRange,
+            matrix: matrixStr,
+            transfer: transferStr,
+            primaries: primariesStr,
+            flags: uniforms.flags,
+            ycbcrParams0: uniforms.ycbcrParams0,
+            ycbcrParams1: uniforms.ycbcrParams1,
+            layerPixelFormat: layerFmt.rawValue,
+            layerColorSpaceName: layerCSName,
+            layerIsOpaque: layerOpaque,
+            layerWantsEDR: layerEDR,
+            hasWaveform: hasWaveform
+        )
+        guard signature != lastDiagSignature else {
+            return nil
+        }
+        lastDiagSignature = signature
+
+        let pbID = ObjectIdentifier(pixelBuffer)
+        let pbSource = (pbID == lastDiagPixelBufferID) ? "cachedPB" : "newPB"
+        lastDiagPixelBufferID = pbID
+
+        let sampleW = min(8, gradedTexture.width)
+        let sampleH = min(8, gradedTexture.height)
+        guard sampleW > 0, sampleH > 0 else { return nil }
+        let originX = max(0, (gradedTexture.width - sampleW) / 2)
+        let originY = max(0, (gradedTexture.height - sampleH) / 2)
+        let bytesPerRow = 256
+        let bufferLength = bytesPerRow * sampleH
+
+        guard let readbackBuffer = device.makeBuffer(length: bufferLength, options: .storageModeShared),
+              let blit = commandBuffer.makeBlitCommandEncoder() else {
+            return nil
+        }
+        readbackBuffer.label = "Moving.DiagReadback"
+        blit.label = "Moving.DiagBlit"
+        blit.copy(
+            from: gradedTexture,
+            sourceSlice: 0,
+            sourceLevel: 0,
+            sourceOrigin: MTLOrigin(x: originX, y: originY, z: 0),
+            sourceSize: MTLSize(width: sampleW, height: sampleH, depth: 1),
+            to: readbackBuffer,
+            destinationOffset: 0,
+            destinationBytesPerRow: bytesPerRow,
+            destinationBytesPerImage: bufferLength
+        )
+        blit.endEncoding()
+
+        let timeSeconds = snapshot.presentationTime.seconds
+        let timeStr = (snapshot.presentationTime.isValid && timeSeconds.isFinite)
+            ? String(format: "%.3f", timeSeconds)
+            : "invalid"
+        let fourCCStr = Self.fourCCString(fourCC)
+        let flagsHex = String(format: "0x%04X", uniforms.flags)
+        let p0 = uniforms.ycbcrParams0
+        let p1 = uniforms.ycbcrParams1
+        let y0Str = String(format: "(%.1f,%.1f,%.1f,%.1f)", p0.x, p0.y, p0.z, p0.w)
+        let y1Str = String(format: "(%.1f,%.5f,%.5f,%.2f)", p1.x, p1.y, p1.z, p1.w)
+        let fmtStr = Self.metalPixelFormatName(layerFmt)
+
+        let prefix = "isPlaying=\(snapshot.diagIsPlaying) rate=\(snapshot.diagPlayerRate) t=\(timeStr) src=\(pbSource) " +
+            "fourCC=\(fourCCStr) fullRange=\(descriptor.isFullRange) " +
+            "att(M=\(matrixStr),T=\(transferStr),P=\(primariesStr)) " +
+            "flags=\(flagsHex) ycbcr0=\(y0Str) ycbcr1=\(y1Str) " +
+            "layer(fmt=\(fmtStr),cs=\(layerCSName),opaque=\(layerOpaque),edr=\(layerEDR),wave=\(hasWaveform))"
+
+        return (readbackBuffer, sampleW, sampleH, bytesPerRow, prefix)
+    }
+
+    private static func computeCenterRGBMean(
+        buffer: MTLBuffer,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int
+    ) -> (r: Double, g: Double, b: Double) {
+        let count = width * height
+        guard count > 0 else { return (0, 0, 0) }
+        let basePtr = buffer.contents()
+        var sumR = 0.0
+        var sumG = 0.0
+        var sumB = 0.0
+        for y in 0..<height {
+            let rowPtr = basePtr.advanced(by: y * bytesPerRow).assumingMemoryBound(to: UInt16.self)
+            for x in 0..<width {
+                let offset = x * 4
+                sumR += Double(halfToFloat(rowPtr[offset]))
+                sumG += Double(halfToFloat(rowPtr[offset + 1]))
+                sumB += Double(halfToFloat(rowPtr[offset + 2]))
+            }
+        }
+        let inv = 1.0 / Double(count)
+        return (sumR * inv, sumG * inv, sumB * inv)
+    }
+
+    private static func halfToFloat(_ bits: UInt16) -> Float {
+        let sign = UInt32(bits & 0x8000) << 16
+        let exp = UInt32((bits >> 10) & 0x1F)
+        let mant = UInt32(bits & 0x03FF)
+        let fBits: UInt32
+        if exp == 0 {
+            if mant == 0 {
+                fBits = sign
+            } else {
+                var m = mant
+                var e: Int32 = 127 - 14
+                while (m & 0x0400) == 0 {
+                    m <<= 1
+                    e -= 1
+                }
+                m &= 0x03FF
+                fBits = sign | (UInt32(e) << 23) | (m << 13)
+            }
+        } else if exp == 31 {
+            fBits = sign | 0x7F80_0000 | (mant << 13)
+        } else {
+            fBits = sign | ((exp + 112) << 23) | (mant << 13)
+        }
+        return Float(bitPattern: fBits)
+    }
+
+    private static func fourCCString(_ code: OSType) -> String {
+        let bytes: [UInt8] = [
+            UInt8((code >> 24) & 0xFF),
+            UInt8((code >> 16) & 0xFF),
+            UInt8((code >> 8) & 0xFF),
+            UInt8(code & 0xFF),
+        ]
+        let chars = bytes.map { ($0 >= 0x20 && $0 <= 0x7E) ? String(UnicodeScalar($0)) : "?" }.joined()
+        return String(format: "'%@'(0x%08X)", chars, code)
+    }
+
+    private static func metalPixelFormatName(_ fmt: MTLPixelFormat) -> String {
+        switch fmt {
+        case .rgba16Float: return "rgba16Float"
+        case .bgr10a2Unorm: return "bgr10a2Unorm"
+        case .bgra10_xr: return "bgra10_xr"
+        case .bgra10_xr_srgb: return "bgra10_xr_srgb"
+        case .rgba16Unorm: return "rgba16Unorm"
+        case .invalid: return "invalid"
+        default: return "raw(\(fmt.rawValue))"
+        }
     }
 
     // MARK: - Private Metal Helpers
@@ -962,20 +1261,74 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         encoder.endEncoding()
     }
 
+    private func makeViewportDisplayUniforms(
+        outputColorSpace: VideoOutputColorSpace,
+        effectiveAspect: CGFloat,
+        containerSize: CGSize,
+        backgroundGray: Float
+    ) -> (uniforms: ViewportDisplayUniforms, linearBackground: Double) {
+        let fittedRect = VideoViewportGeometry.aspectFitRect(
+            in: containerSize,
+            aspectRatio: effectiveAspect
+        )
+        let ndc = VideoViewportGeometry.ndcTransform(
+            for: fittedRect,
+            in: containerSize
+        )
+
+        let linearBgDouble = ColorScience.SRGBTransfer.decode(Double(max(0, backgroundGray)))
+        let linearBg = Float(linearBgDouble)
+
+        let displayMatrix: simd_float3x3
+        let transferMode: Float
+        switch outputColorSpace {
+        case .rec709:
+            displayMatrix = ColorScience.toFloat3x3(
+                ColorScience.gamutMatrix(
+                    from: ColorScience.rec709Primaries,
+                    to: ColorScience.displayP3Primaries
+                )
+            )
+            transferMode = 0.0
+        case .displayP3:
+            displayMatrix = matrix_identity_float3x3
+            transferMode = 1.0
+        }
+
+        let uniforms = ViewportDisplayUniforms(
+            displayMatrix: displayMatrix,
+            rectTransform: SIMD4<Float>(ndc.scaleX, ndc.scaleY, ndc.offsetX, ndc.offsetY),
+            backgroundColor: SIMD4<Float>(linearBg, linearBg, linearBg, 1.0),
+            displayParams: SIMD4<Float>(transferMode, 0, 0, 0)
+        )
+        return (uniforms, linearBgDouble)
+    }
+
     private func encodeDisplayPass(
         commandBuffer: MTLCommandBuffer,
         gradedTexture: MTLTexture,
-        drawable: CAMetalDrawable,
+        targetTexture: MTLTexture,
+        outputColorSpace: VideoOutputColorSpace,
         effectiveAspect: CGFloat,
         backgroundGray: Float
     ) {
+        let drawableWidth = max(1, targetTexture.width)
+        let drawableHeight = max(1, targetTexture.height)
+        let containerSize = CGSize(width: drawableWidth, height: drawableHeight)
+        var (uniforms, linearBg) = makeViewportDisplayUniforms(
+            outputColorSpace: outputColorSpace,
+            effectiveAspect: effectiveAspect,
+            containerSize: containerSize,
+            backgroundGray: backgroundGray
+        )
+
         let renderPass = MTLRenderPassDescriptor()
-        renderPass.colorAttachments[0].texture = drawable.texture
+        renderPass.colorAttachments[0].texture = targetTexture
         renderPass.colorAttachments[0].loadAction = .clear
         renderPass.colorAttachments[0].clearColor = MTLClearColor(
-            red: Double(backgroundGray),
-            green: Double(backgroundGray),
-            blue: Double(backgroundGray),
+            red: linearBg,
+            green: linearBg,
+            blue: linearBg,
             alpha: 1.0
         )
         renderPass.colorAttachments[0].storeAction = .store
@@ -986,8 +1339,6 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         encoder.label = "Moving.VideoDisplay"
         encoder.setRenderPipelineState(shaderLibrary.displayPipeline)
 
-        let drawableWidth = max(1, drawable.texture.width)
-        let drawableHeight = max(1, drawable.texture.height)
         encoder.setViewport(
             MTLViewport(
                 originX: 0,
@@ -999,20 +1350,6 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             )
         )
 
-        let containerSize = CGSize(width: drawableWidth, height: drawableHeight)
-        let fittedRect = VideoViewportGeometry.aspectFitRect(
-            in: containerSize,
-            aspectRatio: effectiveAspect
-        )
-        let ndc = VideoViewportGeometry.ndcTransform(
-            for: fittedRect,
-            in: containerSize
-        )
-
-        var uniforms = ViewportDisplayUniforms(
-            rectTransform: SIMD4<Float>(ndc.scaleX, ndc.scaleY, ndc.offsetX, ndc.offsetY),
-            backgroundColor: SIMD4<Float>(backgroundGray, backgroundGray, backgroundGray, 1.0)
-        )
         encoder.setVertexBytes(&uniforms, length: MemoryLayout<ViewportDisplayUniforms>.stride, index: 0)
         encoder.setFragmentTexture(gradedTexture, index: 0)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<ViewportDisplayUniforms>.stride, index: 0)
@@ -1028,13 +1365,14 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         backgroundGray: Float
     ) {
         if let mainDrawable {
+            let linearBg = ColorScience.SRGBTransfer.decode(Double(max(0, backgroundGray)))
             let clearPass = MTLRenderPassDescriptor()
             clearPass.colorAttachments[0].texture = mainDrawable.texture
             clearPass.colorAttachments[0].loadAction = .clear
             clearPass.colorAttachments[0].clearColor = MTLClearColor(
-                red: Double(backgroundGray),
-                green: Double(backgroundGray),
-                blue: Double(backgroundGray),
+                red: linearBg,
+                green: linearBg,
+                blue: linearBg,
                 alpha: 1.0
             )
             clearPass.colorAttachments[0].storeAction = .store

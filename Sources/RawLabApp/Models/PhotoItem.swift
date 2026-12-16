@@ -32,7 +32,8 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
     @Published var url: URL
     var bookmarkData: Data?
     var fileSizeBytes: Int64?
-    let importedAt: Date
+    let importedAt: Date?
+    var fileTimestamp: Date?
     private var securityScopedURL: URL?
 
     var filename: String { url.lastPathComponent }
@@ -58,7 +59,8 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         url: URL,
         bookmarkData: Data? = nil,
         fileSizeBytes: Int64? = nil,
-        importedAt: Date = Date()
+        importedAt: Date? = Date(),
+        fileTimestamp: Date? = nil
     ) {
         let standardized = url.standardizedFileURL
         self.id = id
@@ -66,6 +68,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         self.bookmarkData = bookmarkData
         self.fileSizeBytes = fileSizeBytes
         self.importedAt = importedAt
+        self.fileTimestamp = fileTimestamp
         self.settings = .default
         self.rating = 0
         self.flag = .none
@@ -79,13 +82,15 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         record: CatalogPhotoRecord,
         resolvedURL: URL,
         isMissing: Bool,
-        securityScopedURL: URL?
+        securityScopedURL: URL?,
+        fileTimestamp: Date? = nil
     ) {
         self.id = record.id
         self.url = resolvedURL.standardizedFileURL
         self.bookmarkData = record.bookmarkData
         self.fileSizeBytes = record.fileSizeBytes
         self.importedAt = record.importedAt
+        self.fileTimestamp = fileTimestamp
         self.securityScopedURL = securityScopedURL
         self.isMissing = isMissing
         self.metadata = record.metadata?.toPhotoMetadata()
@@ -119,7 +124,8 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         url newURL: URL,
         bookmarkData newBookmark: Data?,
         securityScopedURL newScoped: URL?,
-        fileSizeBytes newFileSizeBytes: Int64? = nil
+        fileSizeBytes newFileSizeBytes: Int64? = nil,
+        fileTimestamp newFileTimestamp: Date? = nil
     ) {
         if let oldScoped = securityScopedURL, oldScoped != newScoped {
             oldScoped.stopAccessingSecurityScopedResource()
@@ -129,6 +135,9 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         self.securityScopedURL = newScoped
         if let newFileSizeBytes {
             self.fileSizeBytes = newFileSizeBytes
+        }
+        if let newFileTimestamp {
+            self.fileTimestamp = newFileTimestamp
         }
         self.isMissing = false
         self.source = nil
@@ -243,17 +252,18 @@ extension EditSettings {
             changes.append(String(format: "Saturation %+.0f", new.saturation))
         }
         if old.toneCurve != new.toneCurve {
-            changes.append("Tone Curve")
+            changes.append(describeToneCurveDelta(from: old.toneCurve, to: new.toneCurve))
         }
-        if old.hsl != new.hsl {
-            changes.append("HSL")
+        if old.colorMixerEnabled != new.colorMixerEnabled ||
+            old.hsl != new.hsl ||
+            old.pointColorSwatches != new.pointColorSwatches {
+            changes.append(describeColorMixerDelta(from: old, to: new))
         }
-        if old.sharpening != new.sharpening {
-            changes.append(String(format: "Sharpening %.0f", new.sharpening))
+        if old.colorGrading != new.colorGrading {
+            changes.append(describeColorGradingDelta(from: old.colorGrading, to: new.colorGrading))
         }
-        if old.luminanceNoiseReduction != new.luminanceNoiseReduction ||
-            old.colorNoiseReduction != new.colorNoiseReduction {
-            changes.append("Noise Reduction")
+        if old.detail != new.detail {
+            changes.append(describeDetailDelta(from: old.detail, to: new.detail))
         }
         if old.lensCorrection != new.lensCorrection {
             changes.append("Lens Correction")
@@ -314,5 +324,164 @@ extension EditSettings {
             return "Edit Mask: \(n.name)"
         }
         return "Edit Masks"
+    }
+
+    private static func describeToneCurveDelta(from old: ToneCurve, to new: ToneCurve) -> String {
+        if old.isEnabled != new.isEnabled &&
+            old.parametric == new.parametric &&
+            old.points == new.points &&
+            old.redPoints == new.redPoints &&
+            old.greenPoints == new.greenPoints &&
+            old.bluePoints == new.bluePoints &&
+            old.refineSaturation == new.refineSaturation {
+            return new.isEnabled ? "Enable Tone Curve" : "Disable Tone Curve"
+        }
+        if new == .linear && old != .linear {
+            return "Reset Tone Curve"
+        }
+        let paramChanged = old.parametric != new.parametric
+        let rgbChanged = old.points != new.points
+        let satChanged = abs(old.refineSaturation - new.refineSaturation) > 1e-4
+        let rChanged = old.redPoints != new.redPoints
+        let gChanged = old.greenPoints != new.greenPoints
+        let bChanged = old.bluePoints != new.bluePoints
+
+        if satChanged && !paramChanged && !rgbChanged && !rChanged && !gChanged && !bChanged {
+            return String(format: "Refine Saturation %.0f", new.refineSaturation)
+        }
+        if paramChanged && !rgbChanged && !satChanged && !rChanged && !gChanged && !bChanged {
+            return "Parametric Curve"
+        }
+        if rChanged && !paramChanged && !rgbChanged && !satChanged && !gChanged && !bChanged {
+            return "Tone Curve (Red)"
+        }
+        if gChanged && !paramChanged && !rgbChanged && !satChanged && !rChanged && !bChanged {
+            return "Tone Curve (Green)"
+        }
+        if bChanged && !paramChanged && !rgbChanged && !satChanged && !rChanged && !gChanged {
+            return "Tone Curve (Blue)"
+        }
+        return "Tone Curve"
+    }
+
+    private static func describeColorMixerDelta(from old: EditSettings, to new: EditSettings) -> String {
+        let enabledChanged = old.colorMixerEnabled != new.colorMixerEnabled
+        let hslChanged = old.hsl != new.hsl
+        let pcChanged = old.pointColorSwatches != new.pointColorSwatches
+
+        if enabledChanged && !hslChanged && !pcChanged {
+            return new.colorMixerEnabled ? "Enable Color Mixer" : "Disable Color Mixer"
+        }
+        if new.colorMixerEnabled && new.hsl == HSLAdjustments() && new.pointColorSwatches.isEmpty &&
+            (!old.colorMixerEnabled || old.hsl != HSLAdjustments() || !old.pointColorSwatches.isEmpty) {
+            return "Reset Color Mixer"
+        }
+        if pcChanged && !hslChanged {
+            if new.pointColorSwatches.count > old.pointColorSwatches.count {
+                return "Add Point Color Sample"
+            }
+            if new.pointColorSwatches.count < old.pointColorSwatches.count {
+                return "Delete Point Color Sample"
+            }
+            return "Point Color"
+        }
+        if hslChanged && !pcChanged {
+            return "Color Mixer (HSL)"
+        }
+        return "Color Mixer"
+    }
+
+    private static func describeColorGradingDelta(from old: ColorGradingSettings, to new: ColorGradingSettings) -> String {
+        if old.isEnabled != new.isEnabled &&
+            old.shadows == new.shadows &&
+            old.midtones == new.midtones &&
+            old.highlights == new.highlights &&
+            old.global == new.global &&
+            old.blending == new.blending &&
+            old.balance == new.balance {
+            return new.isEnabled ? "Enable Color Grading" : "Disable Color Grading"
+        }
+        if new == .default && old != .default {
+            return "Reset Color Grading"
+        }
+        let sChanged = old.shadows != new.shadows
+        let mChanged = old.midtones != new.midtones
+        let hChanged = old.highlights != new.highlights
+        let gChanged = old.global != new.global
+        let blendChanged = abs(old.blending - new.blending) > 1e-4
+        let balChanged = abs(old.balance - new.balance) > 1e-4
+
+        if sChanged && !mChanged && !hChanged && !gChanged && !blendChanged && !balChanged {
+            return "Color Grading (Shadows)"
+        }
+        if mChanged && !sChanged && !hChanged && !gChanged && !blendChanged && !balChanged {
+            return "Color Grading (Midtones)"
+        }
+        if hChanged && !sChanged && !mChanged && !gChanged && !blendChanged && !balChanged {
+            return "Color Grading (Highlights)"
+        }
+        if gChanged && !sChanged && !mChanged && !hChanged && !blendChanged && !balChanged {
+            return "Color Grading (Global)"
+        }
+        if blendChanged && !sChanged && !mChanged && !hChanged && !gChanged && !balChanged {
+            return String(format: "Color Grading Blending %.0f", new.blending)
+        }
+        if balChanged && !sChanged && !mChanged && !hChanged && !gChanged && !blendChanged {
+            return String(format: "Color Grading Balance %+.0f", new.balance)
+        }
+        return "Color Grading"
+    }
+
+    private static func describeDetailDelta(from old: DetailSettings, to new: DetailSettings) -> String {
+        if old.isEnabled != new.isEnabled &&
+            old.sharpeningAmount == new.sharpeningAmount &&
+            old.sharpeningRadius == new.sharpeningRadius &&
+            old.sharpeningDetail == new.sharpeningDetail &&
+            old.sharpeningMasking == new.sharpeningMasking &&
+            old.luminanceNoiseReduction == new.luminanceNoiseReduction &&
+            old.luminanceNoiseDetail == new.luminanceNoiseDetail &&
+            old.luminanceNoiseContrast == new.luminanceNoiseContrast &&
+            old.colorNoiseReduction == new.colorNoiseReduction &&
+            old.colorNoiseDetail == new.colorNoiseDetail &&
+            old.colorNoiseSmoothness == new.colorNoiseSmoothness {
+            return new.isEnabled ? "Enable Detail" : "Disable Detail"
+        }
+        if new == .default && old != .default {
+            return "Reset Detail"
+        }
+
+        let sharpChanged = old.sharpeningAmount != new.sharpeningAmount ||
+            old.sharpeningRadius != new.sharpeningRadius ||
+            old.sharpeningDetail != new.sharpeningDetail ||
+            old.sharpeningMasking != new.sharpeningMasking
+        let lumNRChanged = old.luminanceNoiseReduction != new.luminanceNoiseReduction ||
+            old.luminanceNoiseDetail != new.luminanceNoiseDetail ||
+            old.luminanceNoiseContrast != new.luminanceNoiseContrast
+        let colorNRChanged = old.colorNoiseReduction != new.colorNoiseReduction ||
+            old.colorNoiseDetail != new.colorNoiseDetail ||
+            old.colorNoiseSmoothness != new.colorNoiseSmoothness
+
+        if sharpChanged && !lumNRChanged && !colorNRChanged {
+            if old.sharpeningAmount != new.sharpeningAmount {
+                return String(format: "Sharpening %.0f", new.sharpeningAmount)
+            }
+            if old.sharpeningRadius != new.sharpeningRadius {
+                return String(format: "Sharpening Radius %.1f", new.sharpeningRadius)
+            }
+            if old.sharpeningDetail != new.sharpeningDetail {
+                return String(format: "Sharpening Detail %.0f", new.sharpeningDetail)
+            }
+            return String(format: "Sharpening Masking %.0f", new.sharpeningMasking)
+        }
+        if lumNRChanged && !sharpChanged && !colorNRChanged {
+            return String(format: "Luminance NR %.0f", new.luminanceNoiseReduction)
+        }
+        if colorNRChanged && !sharpChanged && !lumNRChanged {
+            return String(format: "Color NR %.0f", new.colorNoiseReduction)
+        }
+        if (lumNRChanged || colorNRChanged) && !sharpChanged {
+            return "Noise Reduction"
+        }
+        return "Detail"
     }
 }

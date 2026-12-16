@@ -8,7 +8,27 @@ struct RawLabApp: App {
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
+        Self.configureApplicationIcon()
         NSApplication.shared.activate(ignoringOtherApps: true)
+    }
+
+    private static func configureApplicationIcon() {
+        if let bundledURL = Bundle.main.url(forResource: "AppIcon", withExtension: "icns"),
+           let image = NSImage(contentsOf: bundledURL) {
+            NSApplication.shared.applicationIconImage = image
+            return
+        }
+
+        // Fallback for unbundled `swift run` launches
+        let repoIconURL = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Resources/AppIcon.icns")
+        if FileManager.default.fileExists(atPath: repoIconURL.path),
+           let image = NSImage(contentsOf: repoIconURL) {
+            NSApplication.shared.applicationIconImage = image
+        }
     }
 
     private var isVideoMode: Bool {
@@ -20,7 +40,8 @@ struct RawLabApp: App {
             (NSApp.keyWindow?.firstResponder is NSText ||
              appState.isExportSheetPresented ||
              appState.isDeleteConfirmationPresented ||
-             appState.isWorkspaceSetupPresented)
+             appState.isWorkspaceSetupPresented ||
+             appState.isSyncSheetPresented)
     }
 
     var body: some Scene {
@@ -253,26 +274,16 @@ struct RawLabApp: App {
                 .keyboardShortcut("[", modifiers: [.command])
                 .disabled(isVideoMode || appState.targetPhotosForBatchAction.isEmpty)
 
-                Divider()
-                Button("Pick (Flag)") {
-                    if isVideoMode {
+                if isVideoMode {
+                    Divider()
+                    Button("Pick (Flag)") {
                         appState.videoWorkspace.setFlag(.pick)
-                    } else {
-                        appState.setFlag(.pick)
                     }
-                }
-                Button("Reject") {
-                    if isVideoMode {
+                    Button("Reject") {
                         appState.videoWorkspace.setFlag(.reject)
-                    } else {
-                        appState.setFlag(.reject)
                     }
-                }
-                Button("Unflag") {
-                    if isVideoMode {
+                    Button("Unflag") {
                         appState.videoWorkspace.setFlag(.none)
-                    } else {
-                        appState.setFlag(.none)
                     }
                 }
                 Divider()
@@ -314,18 +325,12 @@ struct RawLabApp: App {
                         : appState.targetPhotosForBatchAction.isEmpty
                 )
 
-                Button(isVideoMode ? "Delete Rejected Clips…" : "Delete Rejected Photos…") {
-                    if isVideoMode {
+                if isVideoMode {
+                    Button("Delete Rejected Clips…") {
                         appState.videoWorkspace.requestDeleteRejectedVideos()
-                    } else {
-                        appState.requestDeleteRejectedPhotos()
                     }
+                    .disabled(!appState.videoWorkspace.hasRejectedVideos)
                 }
-                .disabled(
-                    isVideoMode
-                        ? !appState.videoWorkspace.hasRejectedVideos
-                        : !appState.hasRejectedPhotos
-                )
             }
         }
     }

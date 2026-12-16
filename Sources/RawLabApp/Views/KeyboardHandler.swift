@@ -98,7 +98,8 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
             // Do not intercept while a modal sheet/dialog is open or while typing in any text field.
             if appState.isExportSheetPresented ||
                 appState.isDeleteConfirmationPresented ||
-                appState.isWorkspaceSetupPresented {
+                appState.isWorkspaceSetupPresented ||
+                appState.isSyncSheetPresented {
                 return false
             }
             if let responder = NSApp.keyWindow?.firstResponder, responder is NSText {
@@ -110,6 +111,24 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
 
             if (event.keyCode == 51 || event.keyCode == 117),
                (mods.isEmpty || mods == [.command]) {
+                if appState.mediaMode == .photo,
+                   appState.activeModule == .develop,
+                   appState.isToneCurveEditorFocused,
+                   appState.selectedToneCurvePointIndex != nil,
+                   mods.isEmpty {
+                    if appState.deleteSelectedToneCurvePoint() {
+                        return true
+                    }
+                }
+                if appState.mediaMode == .photo,
+                   appState.activeModule == .develop,
+                   appState.isPointColorEditorFocused,
+                   appState.selectedPointColorSwatchID != nil,
+                   mods.isEmpty {
+                    if appState.deleteSelectedPointColorSwatch() {
+                        return true
+                    }
+                }
                 switch appState.mediaMode {
                 case .photo:
                     appState.requestDeleteSelectedPhotos()
@@ -419,7 +438,29 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     return true
                 }
                 return false
-            case 53: // Escape: exit fullscreen preview
+            case 53: // Escape: exit Tone Curve TAT, Point Color Eyedropper, Detail Loupe picker, editor focus, or fullscreen preview
+                if appState.isToneCurveTATActive {
+                    appState.isToneCurveTATActive = false
+                    appState.tatHoverNormalizedLuminance = nil
+                    return true
+                }
+                if appState.isPointColorEyedropperActive {
+                    appState.isPointColorEyedropperActive = false
+                    appState.pointColorHoverSample = nil
+                    return true
+                }
+                if appState.isDetailLoupePickerActive {
+                    appState.isDetailLoupePickerActive = false
+                    return true
+                }
+                if appState.isToneCurveEditorFocused {
+                    appState.isToneCurveEditorFocused = false
+                    return true
+                }
+                if appState.isPointColorEditorFocused {
+                    appState.isPointColorEditorFocused = false
+                    return true
+                }
                 if appState.isFullscreenPreview {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         appState.isFullscreenPreview = false
@@ -428,11 +469,45 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 }
                 return false
             case 123: // Left arrow
+                if appState.activeModule == .develop,
+                   appState.isToneCurveEditorFocused,
+                   appState.selectedToneCurvePointIndex != nil {
+                    let step = hasShift ? 5 : 1
+                    if appState.nudgeSelectedToneCurvePoint(dx255: -step, dy255: 0) {
+                        return true
+                    }
+                }
                 appState.selectPreviousPhoto()
                 return true
             case 124: // Right arrow
+                if appState.activeModule == .develop,
+                   appState.isToneCurveEditorFocused,
+                   appState.selectedToneCurvePointIndex != nil {
+                    let step = hasShift ? 5 : 1
+                    if appState.nudgeSelectedToneCurvePoint(dx255: step, dy255: 0) {
+                        return true
+                    }
+                }
                 appState.selectNextPhoto()
                 return true
+            case 125: // Down arrow
+                if appState.activeModule == .develop,
+                   appState.selectedToneCurvePointIndex != nil {
+                    let step = hasShift ? 5 : 1
+                    if appState.nudgeSelectedToneCurvePoint(dx255: 0, dy255: -step) {
+                        return true
+                    }
+                }
+                return false
+            case 126: // Up arrow
+                if appState.activeModule == .develop,
+                   appState.selectedToneCurvePointIndex != nil {
+                    let step = hasShift ? 5 : 1
+                    if appState.nudgeSelectedToneCurvePoint(dx255: 0, dy255: step) {
+                        return true
+                    }
+                }
+                return false
             default:
                 break
             }
@@ -480,15 +555,6 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 if let rating = Int(chars) {
                     appState.setRating(rating, allowAutoAdvance: true)
                 }
-                return true
-            case "p":
-                appState.setFlag(.pick, allowAutoAdvance: true)
-                return true
-            case "x":
-                appState.setFlag(.reject, allowAutoAdvance: true)
-                return true
-            case "u":
-                appState.setFlag(.none, allowAutoAdvance: true)
                 return true
             case "z":
                 if appState.activeModule == .develop && !appState.isCropToolActive {

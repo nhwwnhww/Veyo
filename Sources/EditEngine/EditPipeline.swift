@@ -7,17 +7,23 @@ import RawCore
 public struct CanvasOverlayOptions: Sendable, Equatable {
     public var showHighlightClipping: Bool
     public var showShadowClipping: Bool
+    public var showSharpeningMask: Bool
+    public var visualizePointColorSwatch: PointColorSwatch?
     public var rubylithMask: MaskLayer?
     public var maskBaseDirectory: URL?
 
     public init(
         showHighlightClipping: Bool = false,
         showShadowClipping: Bool = false,
+        showSharpeningMask: Bool = false,
+        visualizePointColorSwatch: PointColorSwatch? = nil,
         rubylithMask: MaskLayer? = nil,
         maskBaseDirectory: URL? = nil
     ) {
         self.showHighlightClipping = showHighlightClipping
         self.showShadowClipping = showShadowClipping
+        self.showSharpeningMask = showSharpeningMask
+        self.visualizePointColorSwatch = visualizePointColorSwatch
         self.rubylithMask = rubylithMask
         self.maskBaseDirectory = maskBaseDirectory
     }
@@ -44,6 +50,9 @@ public final class EditPipeline: @unchecked Sendable {
         let whitesBits: UInt64
         let blacksBits: UInt64
         let highlightsBits: UInt64
+        let curveEnabled: Bool
+        let refineSaturationBits: UInt64
+        let parametricBits: [UInt64]
         let pointBits: [UInt64]
 
         init(settings: EditSettings) {
@@ -51,11 +60,28 @@ public final class EditPipeline: @unchecked Sendable {
             self.whitesBits = settings.whites.bitPattern
             self.blacksBits = settings.blacks.bitPattern
             self.highlightsBits = settings.highlights.bitPattern
+            let tc = settings.toneCurve
+            self.curveEnabled = tc.isEnabled
+            self.refineSaturationBits = tc.refineSaturation.bitPattern
+            let p = tc.parametric
+            self.parametricBits = [
+                p.highlights.bitPattern,
+                p.lights.bitPattern,
+                p.darks.bitPattern,
+                p.shadows.bitPattern,
+                p.shadowSplit.bitPattern,
+                p.midtoneSplit.bitPattern,
+                p.highlightSplit.bitPattern,
+            ]
             var pts: [UInt64] = []
-            pts.reserveCapacity(settings.toneCurve.points.count * 2)
-            for pt in settings.toneCurve.points {
-                pts.append(pt.x.bitPattern)
-                pts.append(pt.y.bitPattern)
+            let channels = [tc.points, tc.redPoints, tc.greenPoints, tc.bluePoints]
+            pts.reserveCapacity(channels.reduce(0) { $0 + 1 + $1.count * 2 })
+            for ch in channels {
+                pts.append(UInt64(ch.count))
+                for pt in ch {
+                    pts.append(pt.x.bitPattern)
+                    pts.append(pt.y.bitPattern)
+                }
             }
             self.pointBits = pts
         }
@@ -71,7 +97,7 @@ public final class EditPipeline: @unchecked Sendable {
 
     private let lock = NSLock()
     private let baseTextureSingleFlight = SingleFlight<BaseFlightKey, CIImage>()
-    private let cachedToneLUTs = LRUCache<ToneLUTKey, Data>(capacity: 8)
+    private let cachedToneLUTs = LRUCache<ToneLUTKey, ToneCurveLUTPack>(capacity: 8)
     private var cachedPreviewBase: BakedBaseTexture?
     private var cachedFullBase: BakedBaseTexture?
     private var _baseTextureBakeCount: Int = 0
@@ -159,7 +185,20 @@ public final class EditPipeline: @unchecked Sendable {
         overlays: CanvasOverlayOptions = .init(),
         interactive: Bool = false
     ) throws -> CIImage {
-        var image = try renderUncroppedInternal(settings, quality: quality, interactive: interactive)
+        if overlays.showSharpeningMask {
+            var maskImage = try renderSharpeningMaskUncropped(settings, quality: quality)
+            if includeCrop {
+                maskImage = Self.applyCropRect(maskImage, crop: settings.crop)
+            }
+            return Self.normalizedCroppedImage(maskImage)
+        }
+
+        var image = try renderUncroppedInternal(
+            settings,
+            quality: quality,
+            interactive: interactive,
+            visualizePointColorSwatch: overlays.visualizePointColorSwatch
+        )
         if includeCrop {
             image = Self.applyCropRect(image, crop: settings.crop)
         }
@@ -195,6 +234,106 @@ public final class EditPipeline: @unchecked Sendable {
         return image
     }
 
+    /// Renders a 1:1 (native-pixel) tile centered at top-down normalized `focusNormalized` (`0...1`).
+    /// Uses the exact same Metal pipeline as full-resolution export.
+    public func renderDetailLoupe(
+        _ settings: EditSettings,
+        focusNormalized: CGPoint,
+        pixelSize: Int,
+        showSharpeningMask: Bool = false
+    ) throws -> CGImage? {
+        guard pixelSize > 0 else { return nil }
+        let fullImage = try renderForDisplay(
+            settings,
+            quality: .full,
+            includeCrop: true,
+            overlays: CanvasOverlayOptions(showSharpeningMask: showSharpeningMask),
+            interactive: false
+        )
+        let extent = fullImage.extent
+        guard !extent.isEmpty, !extent.isInfinite, extent.width >= 1, extent.height >= 1 else {
+            return nil
+        }
+
+        let tileW = min(CGFloat(pixelSize), extent.width)
+        let tileH = min(CGFloat(pixelSize), extent.height)
+        let normX = min(1.0, max(0.0, Double(focusNormalized.x)))
+        let normY = min(1.0, max(0.0, Double(focusNormalized.y)))
+        let centerX = CGFloat(normX) * extent.width
+        let centerY = CGFloat(1.0 - normY) * extent.height
+        let x0 = min(max(0, (centerX - tileW * 0.5).rounded()), max(0, extent.width - tileW))
+        let y0 = min(max(0, (centerY - tileH * 0.5).rounded()), max(0, extent.height - tileH))
+        let loupeRect = CGRect(
+            x: extent.minX + x0,
+            y: extent.minY + y0,
+            width: tileW,
+            height: tileH
+        ).integral
+        guard !loupeRect.isEmpty else { return nil }
+
+        return RenderContext.shared.ciContext.createCGImage(
+            fullImage,
+            from: loupeRect,
+            format: .RGBA8,
+            colorSpace: RenderContext.shared.displayColorSpace
+        )
+    }
+
+    private func renderSharpeningMaskUncropped(
+        _ settings: EditSettings,
+        quality: RenderQuality
+    ) throws -> CIImage {
+        let scaleFactor = computeScaleFactor(for: quality)
+        let lensMatch = resolvedLensMatch(for: settings)
+        let useBuiltInLensCorrection = source.mode == .nativeRAW
+            && source.usesAppleCIRAW
+            && settings.lensCorrection
+            && (lensMatch?.profile.source == .builtInRAW)
+
+        var image = try baseLinearImage(
+            scaleFactor: scaleFactor,
+            builtInLensCorrection: useBuiltInLensCorrection,
+            quality: quality
+        )
+
+        let rawExtent = image.extent
+        if !rawExtent.isEmpty, !rawExtent.isInfinite, rawExtent.origin != .zero {
+            image = image.transformed(
+                by: CGAffineTransform(translationX: -rawExtent.origin.x, y: -rawExtent.origin.y)
+            )
+        }
+        let baseExtent = CGRect(origin: .zero, size: image.extent.size)
+
+        image = applyWBAndExposure(image, settings: settings)
+        if source.usesCanonFilmicBaseCurve {
+            image = RawImageSource.applyCanonStandardFilmicCurve(image).cropped(to: image.extent)
+        }
+
+        image = DetailProcessor.renderSharpeningMask(
+            from: image,
+            detail: settings.detail,
+            scaleFactor: scaleFactor
+        )
+
+        if settings.lensCorrection,
+           let lensMatch,
+           lensMatch.profile.source != .builtInRAW {
+            image = LensCorrectionProcessor.apply(
+                to: image,
+                parameters: lensMatch.parameters,
+                distortionAmount: settings.lensDistortionAmount,
+                vignettingAmount: settings.lensVignettingAmount,
+                removeChromaticAberration: settings.removeChromaticAberration
+            )
+        }
+
+        if !baseExtent.isEmpty, !baseExtent.isInfinite {
+            image = image.cropped(to: baseExtent)
+        }
+        image = Self.applyPreCropGeometry(image, crop: settings.crop)
+        return Self.normalizedCroppedImage(image)
+    }
+
     /// Full pipeline including geometry (quarterTurns, flip, straighten) except normalized crop rect.
     public func renderUncropped(_ settings: EditSettings, quality: RenderQuality) throws -> CIImage {
         try renderUncroppedInternal(settings, quality: quality, interactive: false)
@@ -203,7 +342,8 @@ public final class EditPipeline: @unchecked Sendable {
     private func renderUncroppedInternal(
         _ settings: EditSettings,
         quality: RenderQuality,
-        interactive: Bool
+        interactive: Bool,
+        visualizePointColorSwatch: PointColorSwatch? = nil
     ) throws -> CIImage {
         let scaleFactor = computeScaleFactor(for: quality)
         let lensMatch = resolvedLensMatch(for: settings)
@@ -233,10 +373,8 @@ public final class EditPipeline: @unchecked Sendable {
             image = RawImageSource.applyCanonStandardFilmicCurve(image).cropped(to: image.extent)
         }
 
-        // GPU Luminance NR & Sharpening (gated to nativeRAW so bitmap defaults stay identity)
-        if source.mode == .nativeRAW {
-            image = applyNativeDetailFilters(image, settings: settings, interactive: interactive)
-        }
+        // GPU Color NR -> Luminance NR -> Sharpening (after WB/Exposure, before Lens/Tone/Color)
+        image = DetailProcessor.apply(to: image, detail: settings.detail, scaleFactor: scaleFactor)
 
         // Optical Lens Correction (distortion, vignetting, chromatic aberration) before tone & local masks
         if settings.lensCorrection,
@@ -263,17 +401,33 @@ public final class EditPipeline: @unchecked Sendable {
         // Vibrance & Saturation
         image = applyColorAdjustments(image, settings: settings)
 
-        // HSL 3D LUT
-        image = applyHSL(image, hsl: settings.hsl)
+        // HSL 3D LUT + Point Color (both gated on settings.colorMixerEnabled)
+        if settings.colorMixerEnabled {
+            image = applyHSL(image, hsl: settings.hsl)
+        }
+        if visualizePointColorSwatch != nil ||
+            (settings.colorMixerEnabled && settings.pointColorSwatches.contains(where: \.hasActiveShift)) {
+            image = applyPointColor(
+                image,
+                swatches: settings.pointColorSwatches,
+                applyShifts: settings.colorMixerEnabled,
+                visualizeSwatch: visualizePointColorSwatch
+            )
+        }
 
-        // Vignette
-        image = applyVignette(image, amount: settings.vignetteAmount)
+        if visualizePointColorSwatch == nil {
+            // Color Grading (3-Way + Global)
+            image = applyColorGrading(image, colorGrading: settings.colorGrading)
 
-        // Grain
-        image = applyGrain(image, amount: settings.grainAmount)
+            // Vignette
+            image = applyVignette(image, amount: settings.vignetteAmount)
 
-        // Local AI Masks (applied in upright pre-crop coordinates)
-        image = applyMasks(image, masks: settings.masks, scaleFactor: scaleFactor)
+            // Grain
+            image = applyGrain(image, amount: settings.grainAmount)
+
+            // Local AI Masks (applied in upright pre-crop coordinates)
+            image = applyMasks(image, masks: settings.masks, scaleFactor: scaleFactor)
+        }
 
         if !baseExtent.isEmpty, !baseExtent.isInfinite {
             image = image.cropped(to: baseExtent)
@@ -483,30 +637,30 @@ public final class EditPipeline: @unchecked Sendable {
             || abs(settings.whites) > 1e-6
             || abs(settings.blacks) > 1e-6
             || abs(settings.highlights) > 1e-6
-            || !settings.toneCurve.isLinear
+            || settings.toneCurve.hasActiveEffect
         guard hasToneAdjustments else {
             return image
         }
 
         let key = ToneLUTKey(settings: settings)
-        let curveData: Data
+        let lutPack: ToneCurveLUTPack
         if let cached = cachedToneLUTs.get(key) {
-            curveData = cached
+            lutPack = cached
         } else {
-            guard let built = ToneCurveLUT.buildCombined1DLUTData(settings: settings) else {
+            guard let built = ToneCurveLUT.buildLUTPack(settings: settings) else {
                 return image
             }
             lock.lock()
             _toneLUTBuildCount += 1
             lock.unlock()
             cachedToneLUTs.set(key, value: built)
-            curveData = built
+            lutPack = built
         }
 
         let highlightRecovery = max(0.0, -settings.highlights / 100.0)
         return WideGamutToneProcessor.apply(
             to: image,
-            lutData: curveData,
+            lutPack: lutPack,
             highlightRecovery: highlightRecovery
         )
     }
@@ -614,6 +768,24 @@ public final class EditPipeline: @unchecked Sendable {
 
     private func applyHSL(_ image: CIImage, hsl: HSLAdjustments) -> CIImage {
         AnalyticHSLProcessor.apply(to: image, hsl: hsl)
+    }
+
+    private func applyPointColor(
+        _ image: CIImage,
+        swatches: [PointColorSwatch],
+        applyShifts: Bool,
+        visualizeSwatch: PointColorSwatch?
+    ) -> CIImage {
+        PointColorProcessor.apply(
+            to: image,
+            swatches: swatches,
+            applyShifts: applyShifts,
+            visualizeSwatch: visualizeSwatch
+        )
+    }
+
+    private func applyColorGrading(_ image: CIImage, colorGrading: ColorGradingSettings) -> CIImage {
+        ColorGradingProcessor.apply(to: image, colorGrading: colorGrading)
     }
 
     private func applyVignette(_ image: CIImage, amount: Double) -> CIImage {

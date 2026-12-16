@@ -1031,7 +1031,20 @@ private struct DaVinciColorWheelControl: View {
     }
 
     private var masterSlider: some View {
-        GeometryReader { geo in
+        let masterBinding = Binding<Double>(
+            get: { value.master },
+            set: { newMaster in
+                let clamped = min(
+                    max(newMaster, ColorWheelValue.valueRange.lowerBound),
+                    ColorWheelValue.valueRange.upperBound
+                )
+                var updated = value
+                updated.master = clamped
+                value = updated
+            }
+        )
+
+        return GeometryReader { geo in
             let trackW = max(geo.size.width, 1)
             let normalized = (value.master - ColorWheelValue.valueRange.lowerBound) /
                 (ColorWheelValue.valueRange.upperBound - ColorWheelValue.valueRange.lowerBound)
@@ -1068,6 +1081,7 @@ private struct DaVinciColorWheelControl: View {
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { drag in
+                        TrackpadScrubRouter.shared.endActiveScrubIfNeeded()
                         let frac = min(max(drag.location.x / trackW, 0), 1)
                         let newMaster = ColorWheelValue.valueRange.lowerBound +
                             frac * (ColorWheelValue.valueRange.upperBound - ColorWheelValue.valueRange.lowerBound)
@@ -1083,6 +1097,12 @@ private struct DaVinciColorWheelControl: View {
             }
         }
         .frame(width: Layout.wheelDiameter, height: Layout.masterTrackHeight)
+        .trackpadHorizontalScrub(
+            value: masterBinding,
+            in: ColorWheelValue.valueRange,
+            step: 0.01,
+            fullRangePoints: 260.0
+        )
         .help("\(title) master luminance; double-click to reset")
     }
 }

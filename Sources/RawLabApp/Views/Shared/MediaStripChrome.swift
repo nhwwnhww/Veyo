@@ -40,6 +40,13 @@ struct MediaStripContainer<Item: Identifiable, Cell: View>: View where Item.ID =
                     }
                 }
             }
+            .onChange(of: items.map(\.id)) { _, ids in
+                if let activeID, ids.contains(activeID) {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        proxy.scrollTo(activeID, anchor: .center)
+                    }
+                }
+            }
         }
         .frame(height: height)
         .background(Color(white: 0.14))

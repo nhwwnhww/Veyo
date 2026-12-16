@@ -90,7 +90,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
     public var originalPath: String
     public var bookmarkData: Data?
     public var filename: String
-    public var importedAt: Date
+    public var importedAt: Date?
     public var fileSizeBytes: Int64?
     public var metadata: CatalogMetadata?
     public var rating: Int
@@ -102,7 +102,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         originalPath: String,
         bookmarkData: Data? = nil,
         filename: String,
-        importedAt: Date = Date(),
+        importedAt: Date? = Date(),
         fileSizeBytes: Int64? = nil,
         metadata: CatalogMetadata? = nil,
         rating: Int = 0,
@@ -127,7 +127,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         self.originalPath = try container.decode(String.self, forKey: .originalPath)
         self.bookmarkData = try container.decodeIfPresent(Data.self, forKey: .bookmarkData)
         self.filename = try container.decode(String.self, forKey: .filename)
-        self.importedAt = try container.decode(Date.self, forKey: .importedAt)
+        self.importedAt = try container.decodeIfPresent(Date.self, forKey: .importedAt)
         self.fileSizeBytes = try container.decodeIfPresent(Int64.self, forKey: .fileSizeBytes)
         self.metadata = try container.decodeIfPresent(CatalogMetadata.self, forKey: .metadata)
         self.rating = try container.decodeIfPresent(Int.self, forKey: .rating) ?? 0

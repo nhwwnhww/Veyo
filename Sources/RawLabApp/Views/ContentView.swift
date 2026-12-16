@@ -72,6 +72,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isWorkspaceSetupPresented) {
             WorkspaceSetupSheet(appState: appState)
         }
+        .sheet(isPresented: $appState.isSyncSheetPresented) {
+            SyncSettingsSheet(appState: appState)
+        }
         .alert(
             appState.pendingDeleteTitle,
             isPresented: $appState.isDeleteConfirmationPresented

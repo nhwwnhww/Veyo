@@ -4,9 +4,11 @@ import Foundation
 import Metal
 import simd
 
-enum ToneCurveLUT {
+public enum ToneCurveLUT {
+    public static let standardEntries = 256
+
     /// Evaluates monotone cubic Hermite interpolation (Fritsch-Carlson) for sorted points in [0, 1].
-    static func evaluateCurve(_ points: [CurvePoint], at xValues: [Double]) -> [Double] {
+    public static func evaluateCurve(_ points: [CurvePoint], at xValues: [Double]) -> [Double] {
         let sorted = sanitizePoints(points)
         guard sorted.count >= 2 else {
             return xValues.map { min(1, max(0, $0)) }
@@ -106,9 +108,9 @@ enum ToneCurveLUT {
         return results
     }
 
-    static func sanitizePoints(_ points: [CurvePoint]) -> [CurvePoint] {
+    public static func sanitizePoints(_ points: [CurvePoint]) -> [CurvePoint] {
         guard !points.isEmpty else {
-            return ToneCurve.linear.points
+            return ToneCurve.linearPoints
         }
         let clamped = points
             .map { CurvePoint(x: min(1.0, max(0.0, $0.x)), y: min(1.0, max(0.0, $0.y))) }
@@ -123,22 +125,99 @@ enum ToneCurveLUT {
                 deduped.append(pt)
             }
         }
-        return deduped.count >= 2 ? deduped : ToneCurve.linear.points
+        return deduped.count >= 2 ? deduped : ToneCurve.linearPoints
     }
 
-    /// Builds a combined 256-entry 1D Float LUT buffer (`entries * MemoryLayout<Float>.size` bytes)
-    /// in perceptual Display P3 space for `WideGamutToneProcessor`.
-    /// Returns `nil` when all tone controls are identity.
-    static func buildCombined1DLUTData(settings: EditSettings, entries: Int = 256) -> Data? {
+    /// Computes raised-cosine basis weights in `[0, 1]` for the four parametric curve regions.
+    public static func parametricBasisWeights(
+        at rawX: Double,
+        parametric: ParametricCurveSettings
+    ) -> (shadows: Double, darks: Double, lights: Double, highlights: Double) {
+        let x = min(1.0, max(0.0, rawX))
+        let (s1, s2, s3) = parametric.clampedSplits()
+        let c0 = 0.5 * s1
+        let c1 = 0.5 * (s1 + s2)
+        let c2 = 0.5 * (s2 + s3)
+        let c3 = 0.5 * (s3 + 1.0)
+
+        return (
+            shadows: raisedCosineBell(x, left: 0.0, center: c0, right: s2),
+            darks: raisedCosineBell(x, left: 0.0, center: c1, right: s3),
+            lights: raisedCosineBell(x, left: s1, center: c2, right: 1.0),
+            highlights: raisedCosineBell(x, left: s2, center: c3, right: 1.0)
+        )
+    }
+
+    private static func raisedCosineBell(_ x: Double, left: Double, center: Double, right: Double) -> Double {
+        guard x > left && x < right else { return 0.0 }
+        let u: Double
+        if x <= center {
+            let span = center - left
+            guard span > 1e-9 else { return 0.0 }
+            u = (x - left) / span
+        } else {
+            let span = right - center
+            guard span > 1e-9 else { return 0.0 }
+            u = (right - x) / span
+        }
+        let s = sin(0.5 * Double.pi * min(1.0, max(0.0, u)))
+        return s * s
+    }
+
+    /// Evaluates the parametric curve in `[0, 1]` using smooth logit-shift basis functions with anchored endpoints.
+    public static func evaluateParametricCurve(
+        _ parametric: ParametricCurveSettings,
+        at xValues: [Double]
+    ) -> [Double] {
+        guard parametric.hasActiveAdjustment else {
+            return xValues.map { min(1.0, max(0.0, $0)) }
+        }
+
+        let p0 = min(1.0, max(-1.0, parametric.shadows / 100.0))
+        let p1 = min(1.0, max(-1.0, parametric.darks / 100.0))
+        let p2 = min(1.0, max(-1.0, parametric.lights / 100.0))
+        let p3 = min(1.0, max(-1.0, parametric.highlights / 100.0))
+
+        var rawY = [Double]()
+        rawY.reserveCapacity(xValues.count)
+
+        for rawX in xValues {
+            let x = min(1.0, max(0.0, rawX))
+            if x <= 1e-6 {
+                rawY.append(0.0)
+                continue
+            }
+            if x >= 1.0 - 1e-6 {
+                rawY.append(1.0)
+                continue
+            }
+            let w = parametricBasisWeights(at: x, parametric: parametric)
+            let delta = p0 * 0.78 * w.shadows
+                + p1 * 0.68 * w.darks
+                + p2 * 0.68 * w.lights
+                + p3 * 0.78 * w.highlights
+            let logit = log(x / (1.0 - x))
+            let y = 1.0 / (1.0 + exp(-(logit + delta)))
+            rawY.append(min(1.0, max(0.0, y)))
+        }
+
+        // Enforce monotonicity when inputs are non-decreasing (e.g. LUT or curve sampling)
+        let isSorted = zip(xValues, xValues.dropFirst()).allSatisfy { $0.0 <= $0.1 + 1e-12 }
+        if isSorted, rawY.count > 1 {
+            for i in 1..<rawY.count {
+                if rawY[i] < rawY[i - 1] {
+                    rawY[i] = rawY[i - 1]
+                }
+            }
+        }
+        return rawY
+    }
+
+    private static func buildBasicToneValues(settings: EditSettings, entries: Int) -> [Double] {
         let hasContrast = abs(settings.contrast) > 1e-6
         let hasWhites = abs(settings.whites) > 1e-6
         let hasBlacks = abs(settings.blacks) > 1e-6
         let hasHighlights = abs(settings.highlights) > 1e-6
-        let hasUserCurve = !settings.toneCurve.isLinear
-
-        guard hasContrast || hasWhites || hasBlacks || hasHighlights || hasUserCurve else {
-            return nil
-        }
 
         let b = settings.blacks / 100.0
         let w = settings.whites / 100.0
@@ -147,7 +226,7 @@ enum ToneCurveLUT {
 
         var xs = [Double](repeating: 0, count: entries)
         for i in 0..<entries {
-            var v = Double(i) / Double(entries - 1)
+            var v = Double(i) / Double(max(1, entries - 1))
 
             // Blacks: affects deep shadows
             if hasBlacks {
@@ -185,6 +264,147 @@ enum ToneCurveLUT {
 
             xs[i] = v
         }
+        return xs
+    }
+
+    private static func makeFloatLUT(from doubles: [Double]) -> [Float] {
+        doubles.map { Float(min(1.0, max(0.0, $0))) }
+    }
+
+    private static func makeIdentityFloatLUT(entries: Int) -> [Float] {
+        let denom = Float(max(1, entries - 1))
+        return (0..<entries).map { Float($0) / denom }
+    }
+
+    private static func computeSlopes(
+        for lut: [Float],
+        minSlope: Float,
+        maxSlope: Float
+    ) -> (bot: Float, top: Float) {
+        let count = lut.count
+        guard count >= 2 else { return (1.0, 1.0) }
+        let denom = Float(count - 1)
+        let topIdx = max(0, count - 9)
+        let topSpan = Float(count - 1 - topIdx) / denom
+        let botIdx = min(count - 1, 5)
+        let botSpan = Float(botIdx) / denom
+        let rawTop = topSpan > 1e-5 ? (lut[count - 1] - lut[topIdx]) / topSpan : 1.0
+        let rawBot = botSpan > 1e-5 ? (lut[botIdx] - lut[0]) / botSpan : 1.0
+        return (
+            min(maxSlope, max(minSlope, rawBot)),
+            min(maxSlope, max(minSlope, rawTop))
+        )
+    }
+
+    /// Builds a multi-stage LUT pack for `WideGamutToneProcessor`:
+    /// Stage 1: Basic tone + Parametric curve (`baseLUT`)
+    /// Stage 2: RGB point curve + Refine Saturation (`rgbPointLUT`)
+    /// Stage 3: Independent Red / Green / Blue channel point curves
+    static func buildLUTPack(settings: EditSettings, entries: Int = 256) -> ToneCurveLUTPack? {
+        let hasContrast = abs(settings.contrast) > 1e-6
+        let hasWhites = abs(settings.whites) > 1e-6
+        let hasBlacks = abs(settings.blacks) > 1e-6
+        let hasHighlights = abs(settings.highlights) > 1e-6
+        let hasBasic = hasContrast || hasWhites || hasBlacks || hasHighlights
+        let hasParametric = settings.toneCurve.hasActiveParametricEffect
+        let hasBase = hasBasic || hasParametric
+
+        let hasRGBPoint = settings.toneCurve.hasActiveRGBPointCurve
+        let hasRed = settings.toneCurve.isEnabled && !ToneCurve.isChannelLinear(settings.toneCurve.redPoints)
+        let hasGreen = settings.toneCurve.isEnabled && !ToneCurve.isChannelLinear(settings.toneCurve.greenPoints)
+        let hasBlue = settings.toneCurve.isEnabled && !ToneCurve.isChannelLinear(settings.toneCurve.bluePoints)
+
+        var stageFlags: UInt32 = 0
+        if hasBase { stageFlags |= 1 << 0 }
+        if hasRGBPoint { stageFlags |= 1 << 1 }
+        if hasRed { stageFlags |= 1 << 2 }
+        if hasGreen { stageFlags |= 1 << 3 }
+        if hasBlue { stageFlags |= 1 << 4 }
+
+        guard stageFlags != 0 else {
+            return nil
+        }
+
+        let identityLUT = makeIdentityFloatLUT(entries: entries)
+        let uniformX = (0..<entries).map { Double($0) / Double(max(1, entries - 1)) }
+
+        let baseLUT: [Float]
+        if hasBase {
+            let basicValues = hasBasic ? buildBasicToneValues(settings: settings, entries: entries) : uniformX
+            let stage1Values = hasParametric
+                ? evaluateParametricCurve(settings.toneCurve.parametric, at: basicValues)
+                : basicValues
+            baseLUT = makeFloatLUT(from: stage1Values)
+        } else {
+            baseLUT = identityLUT
+        }
+
+        let rgbPointLUT = hasRGBPoint
+            ? makeFloatLUT(from: evaluateCurve(settings.toneCurve.points, at: uniformX))
+            : identityLUT
+        let redLUT = hasRed
+            ? makeFloatLUT(from: evaluateCurve(settings.toneCurve.redPoints, at: uniformX))
+            : identityLUT
+        let greenLUT = hasGreen
+            ? makeFloatLUT(from: evaluateCurve(settings.toneCurve.greenPoints, at: uniformX))
+            : identityLUT
+        let blueLUT = hasBlue
+            ? makeFloatLUT(from: evaluateCurve(settings.toneCurve.bluePoints, at: uniformX))
+            : identityLUT
+
+        let baseSlopes = computeSlopes(for: baseLUT, minSlope: 0.25, maxSlope: 1.8)
+        let rgbSlopes = computeSlopes(for: rgbPointLUT, minSlope: 0.15, maxSlope: 2.0)
+        let rSlopes = computeSlopes(for: redLUT, minSlope: 0.15, maxSlope: 2.0)
+        let gSlopes = computeSlopes(for: greenLUT, minSlope: 0.15, maxSlope: 2.0)
+        let bSlopes = computeSlopes(for: blueLUT, minSlope: 0.15, maxSlope: 2.0)
+
+        let refineWeight = Float(min(100.0, max(0.0, settings.toneCurve.refineSaturation)) / 100.0)
+
+        return ToneCurveLUTPack(
+            entries: entries,
+            baseLUT: baseLUT,
+            rgbPointLUT: rgbPointLUT,
+            redLUT: redLUT,
+            greenLUT: greenLUT,
+            blueLUT: blueLUT,
+            stageFlags: stageFlags,
+            refineSaturationWeight: refineWeight,
+            baseBotSlope: baseSlopes.bot,
+            baseTopSlope: baseSlopes.top,
+            rgbBotSlope: rgbSlopes.bot,
+            rgbTopSlope: rgbSlopes.top,
+            rBotSlope: rSlopes.bot,
+            rTopSlope: rSlopes.top,
+            gBotSlope: gSlopes.bot,
+            gTopSlope: gSlopes.top,
+            bBotSlope: bSlopes.bot,
+            bTopSlope: bSlopes.top
+        )
+    }
+
+    /// Builds a combined 256-entry 1D Float LUT buffer (`entries * MemoryLayout<Float>.size` bytes)
+    /// in perceptual Display P3 space for `WideGamutToneProcessor`.
+    /// Returns `nil` when all tone controls are identity.
+    static func buildCombined1DLUTData(settings: EditSettings, entries: Int = 256) -> Data? {
+        let hasContrast = abs(settings.contrast) > 1e-6
+        let hasWhites = abs(settings.whites) > 1e-6
+        let hasBlacks = abs(settings.blacks) > 1e-6
+        let hasHighlights = abs(settings.highlights) > 1e-6
+        let hasParametric = settings.toneCurve.hasActiveParametricEffect
+        let hasUserCurve = settings.toneCurve.hasActiveRGBPointCurve
+
+        guard hasContrast || hasWhites || hasBlacks || hasHighlights || hasParametric || hasUserCurve else {
+            return nil
+        }
+
+        let uniformX = (0..<entries).map { Double($0) / Double(max(1, entries - 1)) }
+        var xs = (hasContrast || hasWhites || hasBlacks || hasHighlights)
+            ? buildBasicToneValues(settings: settings, entries: entries)
+            : uniformX
+
+        if hasParametric {
+            xs = evaluateParametricCurve(settings.toneCurve.parametric, at: xs)
+        }
 
         let finalValues: [Double]
         if hasUserCurve {
@@ -218,8 +438,84 @@ enum ToneCurveLUT {
     }
 }
 
+internal struct ToneCurveLUTPack: Equatable, Sendable {
+    let entries: Int
+    let baseLUT: [Float]
+    let rgbPointLUT: [Float]
+    let redLUT: [Float]
+    let greenLUT: [Float]
+    let blueLUT: [Float]
+    let stageFlags: UInt32
+    let refineSaturationWeight: Float
+    let baseBotSlope: Float
+    let baseTopSlope: Float
+    let rgbBotSlope: Float
+    let rgbTopSlope: Float
+    let rBotSlope: Float
+    let rTopSlope: Float
+    let gBotSlope: Float
+    let gTopSlope: Float
+    let bBotSlope: Float
+    let bTopSlope: Float
+    let stage12Buffer: Data
+    let stage3Buffer: Data
+
+    init(
+        entries: Int = 256,
+        baseLUT: [Float],
+        rgbPointLUT: [Float],
+        redLUT: [Float],
+        greenLUT: [Float],
+        blueLUT: [Float],
+        stageFlags: UInt32,
+        refineSaturationWeight: Float,
+        baseBotSlope: Float,
+        baseTopSlope: Float,
+        rgbBotSlope: Float,
+        rgbTopSlope: Float,
+        rBotSlope: Float,
+        rTopSlope: Float,
+        gBotSlope: Float,
+        gTopSlope: Float,
+        bBotSlope: Float,
+        bTopSlope: Float
+    ) {
+        self.entries = entries
+        self.baseLUT = baseLUT
+        self.rgbPointLUT = rgbPointLUT
+        self.redLUT = redLUT
+        self.greenLUT = greenLUT
+        self.blueLUT = blueLUT
+        self.stageFlags = stageFlags
+        self.refineSaturationWeight = refineSaturationWeight
+        self.baseBotSlope = baseBotSlope
+        self.baseTopSlope = baseTopSlope
+        self.rgbBotSlope = rgbBotSlope
+        self.rgbTopSlope = rgbTopSlope
+        self.rBotSlope = rBotSlope
+        self.rTopSlope = rTopSlope
+        self.gBotSlope = gBotSlope
+        self.gTopSlope = gTopSlope
+        self.bBotSlope = bBotSlope
+        self.bTopSlope = bTopSlope
+
+        var buf12 = [Float]()
+        buf12.reserveCapacity(entries * 2)
+        buf12.append(contentsOf: baseLUT)
+        buf12.append(contentsOf: rgbPointLUT)
+        self.stage12Buffer = buf12.withUnsafeBytes { Data($0) }
+
+        var buf3 = [Float]()
+        buf3.reserveCapacity(entries * 3)
+        buf3.append(contentsOf: redLUT)
+        buf3.append(contentsOf: greenLUT)
+        buf3.append(contentsOf: blueLUT)
+        self.stage3Buffer = buf3.withUnsafeBytes { Data($0) }
+    }
+}
+
 /// Non-clamping wide-gamut Metal `.RGBAh` 1D tone processor operating in `extendedLinearDisplayP3`.
-/// Evaluates the 256-entry perceptual Display P3 LUT over `[0, 1]` and smoothly continues negative
+/// Evaluates the 256-entry perceptual Display P3 LUT stages over `[0, 1]` and smoothly continues negative
 /// out-of-gamut channels and `> 1.0` extended highlight headroom without hard clipping at `1.0`.
 internal enum WideGamutToneProcessor {
     static let lutEntries = 256
@@ -234,17 +530,55 @@ internal enum WideGamutToneProcessor {
         lutData: Data,
         highlightRecovery: Double = 0.0
     ) -> CIImage {
+        guard lutData.count == lutEntries * MemoryLayout<Float>.size else {
+            return image
+        }
+        let baseLUT: [Float] = lutData.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        let identity = (0..<lutEntries).map { Float($0) / Float(lutEntries - 1) }
+        let count = baseLUT.count
+        let rawTop = (baseLUT[count - 1] - baseLUT[max(0, count - 9)]) / (8.0 / Float(max(1, count - 1)))
+        let rawBot = (baseLUT[min(count - 1, 5)] - baseLUT[0]) / (5.0 / Float(max(1, count - 1)))
+        let pack = ToneCurveLUTPack(
+            entries: lutEntries,
+            baseLUT: baseLUT,
+            rgbPointLUT: identity,
+            redLUT: identity,
+            greenLUT: identity,
+            blueLUT: identity,
+            stageFlags: 1,
+            refineSaturationWeight: 1.0,
+            baseBotSlope: min(1.8, max(0.25, rawBot)),
+            baseTopSlope: min(1.8, max(0.25, rawTop)),
+            rgbBotSlope: 1.0,
+            rgbTopSlope: 1.0,
+            rBotSlope: 1.0,
+            rTopSlope: 1.0,
+            gBotSlope: 1.0,
+            gTopSlope: 1.0,
+            bBotSlope: 1.0,
+            bTopSlope: 1.0
+        )
+        return apply(to: image, lutPack: pack, highlightRecovery: highlightRecovery)
+    }
+
+    static func apply(
+        to image: CIImage,
+        lutPack: ToneCurveLUTPack,
+        highlightRecovery: Double = 0.0
+    ) -> CIImage {
         let extent = image.extent
         guard !extent.isEmpty,
               !extent.isInfinite,
-              lutData.count == lutEntries * MemoryLayout<Float>.size else {
+              lutPack.stageFlags != 0,
+              lutPack.stage12Buffer.count == lutEntries * 2 * MemoryLayout<Float>.size,
+              lutPack.stage3Buffer.count == lutEntries * 3 * MemoryLayout<Float>.size else {
             return image
         }
 
         let clampedRecovery = max(0.0, min(1.0, highlightRecovery))
         let args: [String: Any] = [
             "fullExtent": CIVector(cgRect: extent),
-            "lutData": lutData,
+            "lutPack": lutPack,
             "highlightRecovery": NSNumber(value: clampedRecovery),
         ]
         return ((try? WideGamutToneCIKernel.apply(
@@ -260,10 +594,22 @@ private struct WideGamutToneUniforms {
     var fullSize: SIMD2<Float>
     var outputOrigin: SIMD2<Float>
     var outputSize: SIMD2<Float>
-    var topSlope: Float
-    var botSlope: Float
+    var stageFlags: UInt32
+    var refineSaturation: Float
     var highlightRecovery: Float
-    var pad: Float
+    var pad0: Float
+    var baseBotSlope: Float
+    var baseTopSlope: Float
+    var rgbBotSlope: Float
+    var rgbTopSlope: Float
+    var rBotSlope: Float
+    var rTopSlope: Float
+    var gBotSlope: Float
+    var gTopSlope: Float
+    var bBotSlope: Float
+    var bTopSlope: Float
+    var pad1: Float
+    var pad2: Float
 }
 
 private final class WideGamutToneCIKernel: CIImageProcessorKernel {
@@ -291,8 +637,9 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
               let inTex = input.metalTexture,
               let outTex = output.metalTexture,
               let cmdBuf = output.metalCommandBuffer,
-              let lutData = arguments?["lutData"] as? Data,
-              lutData.count == WideGamutToneProcessor.lutEntries * MemoryLayout<Float>.size else {
+              let pack = arguments?["lutPack"] as? ToneCurveLUTPack,
+              pack.stage12Buffer.count == WideGamutToneProcessor.lutEntries * 2 * MemoryLayout<Float>.size,
+              pack.stage3Buffer.count == WideGamutToneProcessor.lutEntries * 3 * MemoryLayout<Float>.size else {
             return
         }
 
@@ -300,26 +647,27 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
         let fullRect = (arguments?["fullExtent"] as? CIVector)?.cgRectValue ?? output.region
         let highlightRecovery = Float((arguments?["highlightRecovery"] as? NSNumber)?.doubleValue ?? 0.0)
 
-        let (botSlope, topSlope) = lutData.withUnsafeBytes { raw -> (Float, Float) in
-            let ptr = raw.bindMemory(to: Float.self)
-            let count = ptr.count
-            let rawTop = (ptr[count - 1] - ptr[max(0, count - 9)]) / (8.0 / Float(max(1, count - 1)))
-            let rawBot = (ptr[min(count - 1, 5)] - ptr[0]) / (5.0 / Float(max(1, count - 1)))
-            return (
-                min(1.8, max(0.25, rawBot)),
-                min(1.8, max(0.25, rawTop))
-            )
-        }
-
         var uniforms = WideGamutToneUniforms(
             fullOrigin: SIMD2<Float>(Float(fullRect.origin.x), Float(fullRect.origin.y)),
             fullSize: SIMD2<Float>(Float(max(1.0, fullRect.width)), Float(max(1.0, fullRect.height))),
             outputOrigin: SIMD2<Float>(Float(output.region.origin.x), Float(output.region.origin.y)),
             outputSize: SIMD2<Float>(Float(max(1.0, output.region.width)), Float(max(1.0, output.region.height))),
-            topSlope: topSlope,
-            botSlope: botSlope,
+            stageFlags: pack.stageFlags,
+            refineSaturation: pack.refineSaturationWeight,
             highlightRecovery: max(0.0, min(1.0, highlightRecovery)),
-            pad: 0.0
+            pad0: 0.0,
+            baseBotSlope: pack.baseBotSlope,
+            baseTopSlope: pack.baseTopSlope,
+            rgbBotSlope: pack.rgbBotSlope,
+            rgbTopSlope: pack.rgbTopSlope,
+            rBotSlope: pack.rBotSlope,
+            rTopSlope: pack.rTopSlope,
+            gBotSlope: pack.gBotSlope,
+            gTopSlope: pack.gTopSlope,
+            bBotSlope: pack.bBotSlope,
+            bTopSlope: pack.bTopSlope,
+            pad1: 0.0,
+            pad2: 0.0
         )
 
         guard let encoder = cmdBuf.makeComputeCommandEncoder() else { return }
@@ -327,9 +675,14 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
         encoder.setTexture(inTex, index: 0)
         encoder.setTexture(outTex, index: 1)
         encoder.setBytes(&uniforms, length: MemoryLayout<WideGamutToneUniforms>.stride, index: 0)
-        lutData.withUnsafeBytes { raw in
+        pack.stage12Buffer.withUnsafeBytes { raw in
             if let base = raw.baseAddress {
-                encoder.setBytes(base, length: lutData.count, index: 1)
+                encoder.setBytes(base, length: pack.stage12Buffer.count, index: 1)
+            }
+        }
+        pack.stage3Buffer.withUnsafeBytes { raw in
+            if let base = raw.baseAddress {
+                encoder.setBytes(base, length: pack.stage3Buffer.count, index: 2)
             }
         }
 
@@ -374,10 +727,22 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
         float2 fullSize;
         float2 outputOrigin;
         float2 outputSize;
-        float topSlope;
-        float botSlope;
+        uint stageFlags;
+        float refineSaturation;
         float highlightRecovery;
-        float pad;
+        float pad0;
+        float baseBotSlope;
+        float baseTopSlope;
+        float rgbBotSlope;
+        float rgbTopSlope;
+        float rBotSlope;
+        float rTopSlope;
+        float gBotSlope;
+        float gTopSlope;
+        float bBotSlope;
+        float bTopSlope;
+        float pad1;
+        float pad2;
     };
 
     inline float sanitizeFinite(float x) {
@@ -396,15 +761,21 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
         return (v < 0.0f) ? -y : y;
     }
 
-    inline float sampleExtendedLUT(float v, constant float *lut, constant WideGamutToneUniforms &u) {
+    inline float sampleExtendedLUT(
+        float v,
+        constant float *lut,
+        float botSlope,
+        float topSlope,
+        float highlightRecovery
+    ) {
         if (v < 0.0f) {
-            return lut[0] + u.botSlope * v;
+            return lut[0] + botSlope * v;
         }
         if (v > 1.0f) {
             float d = v - 1.0f;
-            float baseExt = d + (u.topSlope - 1.0f) * (d / (1.0f + d));
-            float recExt = u.topSlope * (0.45f * d + 0.55f * log(1.0f + d));
-            return lut[255] + mix(baseExt, recExt, u.highlightRecovery);
+            float baseExt = d + (topSlope - 1.0f) * (d / (1.0f + d));
+            float recExt = topSlope * (0.45f * d + 0.55f * log(1.0f + d));
+            return lut[255] + mix(baseExt, recExt, highlightRecovery);
         }
         float pos = v * 255.0f;
         uint idx = min(uint(pos), 254u);
@@ -416,7 +787,8 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
         texture2d<half, access::read> inTex [[texture(0)]],
         texture2d<half, access::write> outTex [[texture(1)]],
         constant WideGamutToneUniforms &u [[buffer(0)]],
-        constant float *lut [[buffer(1)]],
+        constant float *stage12Luts [[buffer(1)]],
+        constant float *stage3Luts [[buffer(2)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
         if (gid.x >= outTex.get_width() || gid.y >= outTex.get_height()) {
@@ -446,21 +818,61 @@ private final class WideGamutToneCIKernel: CIImageProcessorKernel {
             sanitizeFinite(float(src.b) * invA)
         );
 
-        float3 p3 = float3(
+        float3 c = float3(
             linearToP3Perceptual(lin.r),
             linearToP3Perceptual(lin.g),
             linearToP3Perceptual(lin.b)
         );
-        float3 graded = float3(
-            sampleExtendedLUT(p3.r, lut, u),
-            sampleExtendedLUT(p3.g, lut, u),
-            sampleExtendedLUT(p3.b, lut, u)
-        );
+
+        // Stage 1: Basic tone + Parametric curve
+        if ((u.stageFlags & 1u) != 0u) {
+            constant float *baseLut = stage12Luts;
+            c = float3(
+                sampleExtendedLUT(c.r, baseLut, u.baseBotSlope, u.baseTopSlope, u.highlightRecovery),
+                sampleExtendedLUT(c.g, baseLut, u.baseBotSlope, u.baseTopSlope, u.highlightRecovery),
+                sampleExtendedLUT(c.b, baseLut, u.baseBotSlope, u.baseTopSlope, u.highlightRecovery)
+            );
+        }
+
+        // Stage 2: RGB point curve + Refine Saturation
+        if ((u.stageFlags & 2u) != 0u) {
+            constant float *rgbLut = stage12Luts + 256;
+            float3 c_rgb = float3(
+                sampleExtendedLUT(c.r, rgbLut, u.rgbBotSlope, u.rgbTopSlope, 0.0f),
+                sampleExtendedLUT(c.g, rgbLut, u.rgbBotSlope, u.rgbTopSlope, 0.0f),
+                sampleExtendedLUT(c.b, rgbLut, u.rgbBotSlope, u.rgbTopSlope, 0.0f)
+            );
+            if (u.refineSaturation < 0.9999f) {
+                float Y = 0.2290f * c.r + 0.6917f * c.g + 0.0793f * c.b;
+                float fY = sampleExtendedLUT(Y, rgbLut, u.rgbBotSlope, u.rgbTopSlope, 0.0f);
+                float safeY = max(Y, 1e-4f);
+                float blackBlend = smoothstep(0.0f, 1e-4f, Y);
+                float3 c_lum = mix(float3(fY), c * (fY / safeY), blackBlend);
+                c = mix(c_lum, c_rgb, clamp(u.refineSaturation, 0.0f, 1.0f));
+            } else {
+                c = c_rgb;
+            }
+        }
+
+        // Stage 3: Independent R / G / B channel point curves
+        if ((u.stageFlags & 4u) != 0u) {
+            constant float *rLut = stage3Luts;
+            c.r = sampleExtendedLUT(c.r, rLut, u.rBotSlope, u.rTopSlope, 0.0f);
+        }
+        if ((u.stageFlags & 8u) != 0u) {
+            constant float *gLut = stage3Luts + 256;
+            c.g = sampleExtendedLUT(c.g, gLut, u.gBotSlope, u.gTopSlope, 0.0f);
+        }
+        if ((u.stageFlags & 16u) != 0u) {
+            constant float *bLut = stage3Luts + 512;
+            c.b = sampleExtendedLUT(c.b, bLut, u.bBotSlope, u.bTopSlope, 0.0f);
+        }
+
         float3 outLin = clamp(
             float3(
-                p3PerceptualToLinear(graded.r),
-                p3PerceptualToLinear(graded.g),
-                p3PerceptualToLinear(graded.b)
+                p3PerceptualToLinear(c.r),
+                p3PerceptualToLinear(c.g),
+                p3PerceptualToLinear(c.b)
             ),
             float3(-32.0f),
             float3(512.0f)

@@ -12,6 +12,7 @@ public final class VideoMetadataExtractor: VideoMetadataExtracting, Sendable {
     private static let minimumHVCCLength = 22
     private static let hvccChromaByteOffset = 16
     private static let hvccBitDepthByteOffset = 17
+    private static let minimumAVCCLength = 7
     private static let posterToleranceSeconds = 0.5
     private static let posterTimescale: Int32 = 600
 
@@ -212,14 +213,23 @@ public final class VideoMetadataExtractor: VideoMetadataExtracting, Sendable {
         if let atoms = CMFormatDescriptionGetExtension(
             description,
             extensionKey: kCMFormatDescriptionExtension_SampleDescriptionExtensionAtoms
-        ) as? [String: Any],
-           let hvccData = atoms["hvcC"] as? Data {
-            let parsed = parseHVCCConfiguration(hvccData)
-            if let hvccBitDepth = parsed.bitDepth {
-                bitDepth = hvccBitDepth
-            }
-            if let hvccChroma = parsed.chromaSubsampling {
-                chromaSubsampling = hvccChroma
+        ) as? [String: Any] {
+            if let hvccData = atoms["hvcC"] as? Data {
+                let parsed = parseHVCCConfiguration(hvccData)
+                if let hvccBitDepth = parsed.bitDepth {
+                    bitDepth = hvccBitDepth
+                }
+                if let hvccChroma = parsed.chromaSubsampling {
+                    chromaSubsampling = hvccChroma
+                }
+            } else if let avccData = atoms["avcC"] as? Data {
+                let parsed = parseAVCCConfiguration(avccData)
+                if let avccBitDepth = parsed.bitDepth {
+                    bitDepth = avccBitDepth
+                }
+                if let avccChroma = parsed.chromaSubsampling {
+                    chromaSubsampling = avccChroma
+                }
             }
         }
 
@@ -271,6 +281,88 @@ public final class VideoMetadataExtractor: VideoMetadataExtracting, Sendable {
 
         let bitDepth = 8 + Int(bitDepthByte & 0x07)
         return (bitDepth, chroma)
+    }
+
+    /// Parses ISO/IEC 14496-15 `AVCDecoderConfigurationRecord` (`avcC`).
+    /// Reads High-profile chroma/bit-depth extension bytes when present after SPS/PPS tables,
+    /// falling back to standard `AVCProfileIndication` defaults (e.g. 66/77/88/100 -> 8-bit 4:2:0,
+    /// 110 -> 10-bit 4:2:0, 122 -> 10-bit 4:2:2, 244 -> 10-bit 4:4:4).
+    public static func parseAVCCConfiguration(
+        _ data: Data
+    ) -> (bitDepth: Int?, chromaSubsampling: ChromaSubsampling?) {
+        guard data.count >= minimumAVCCLength else {
+            return (nil, nil)
+        }
+        let start = data.startIndex
+        guard data[start] == 1 else {
+            return (nil, nil)
+        }
+
+        let profileIDC = data[start + 1]
+        let numSPS = Int(data[start + 5] & 0x1F)
+        var cursor = start + 6
+
+        for _ in 0..<numSPS {
+            guard cursor + 2 <= data.endIndex else { return (nil, nil) }
+            let spsLen = (Int(data[cursor]) << 8) | Int(data[cursor + 1])
+            cursor += 2
+            guard cursor + spsLen <= data.endIndex else { return (nil, nil) }
+            cursor += spsLen
+        }
+
+        guard cursor < data.endIndex else {
+            return fallbackAVCCProfile(profileIDC)
+        }
+        let numPPS = Int(data[cursor])
+        cursor += 1
+
+        for _ in 0..<numPPS {
+            guard cursor + 2 <= data.endIndex else {
+                return fallbackAVCCProfile(profileIDC)
+            }
+            let ppsLen = (Int(data[cursor]) << 8) | Int(data[cursor + 1])
+            cursor += 2
+            guard cursor + ppsLen <= data.endIndex else {
+                return fallbackAVCCProfile(profileIDC)
+            }
+            cursor += ppsLen
+        }
+
+        let highProfiles: Set<UInt8> = [100, 110, 122, 144, 244]
+        if highProfiles.contains(profileIDC), cursor + 3 <= data.endIndex {
+            let chromaCode = data[cursor] & 0x03
+            let chroma: ChromaSubsampling?
+            switch chromaCode {
+            case 1: chroma = .yuv420
+            case 2: chroma = .yuv422
+            case 3: chroma = .yuv444
+            default: chroma = nil
+            }
+            let bitDepth = 8 + Int(data[cursor + 1] & 0x07)
+            let validBitDepth = (8...14).contains(bitDepth) ? bitDepth : nil
+            if validBitDepth != nil || chroma != nil {
+                return (validBitDepth, chroma)
+            }
+        }
+
+        return fallbackAVCCProfile(profileIDC)
+    }
+
+    private static func fallbackAVCCProfile(
+        _ profileIDC: UInt8
+    ) -> (bitDepth: Int?, chromaSubsampling: ChromaSubsampling?) {
+        switch profileIDC {
+        case 66, 77, 88, 100:
+            return (8, .yuv420)
+        case 110:
+            return (10, .yuv420)
+        case 122:
+            return (10, .yuv422)
+        case 44, 244:
+            return (10, .yuv444)
+        default:
+            return (nil, nil)
+        }
     }
 
     public static func fourCCString(from code: FourCharCode) -> String {

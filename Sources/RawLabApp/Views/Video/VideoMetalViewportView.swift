@@ -7,7 +7,8 @@ import VideoEngine
 
 /// Zero-copy `MTKView` host attached directly to `VideoMetalRenderer` and driven by `VideoPlayerController`.
 /// Binds Combine sinks directly to `playerController.$playbackRate` and `workspace.$activeOutputColorSpace`
-/// so `MTKView.isPaused` and `CAMetalLayer.colorspace` update instantaneously without SwiftUI diff lag.
+/// so `MTKView.isPaused` updates instantaneously without SwiftUI diff lag, while locking the surface to
+/// SDR linear Display P3 (`extendedLinearDisplayP3`) so GPU compositing and direct scanout stay identical.
 struct VideoMetalViewportView: NSViewRepresentable {
     private enum Layout {
         static let fullscreenBackgroundGray: Float = 0.0
@@ -32,9 +33,14 @@ struct VideoMetalViewportView: NSViewRepresentable {
             if let controller = workspace.playerController {
                 view.isPaused = !controller.isPlaying
                 controller.$playbackRate
-                    .receive(on: DispatchQueue.main)
                     .sink { [weak view] rate in
-                        view?.isPaused = (rate == 0)
+                        if Thread.isMainThread {
+                            view?.isPaused = (rate == 0)
+                        } else {
+                            DispatchQueue.main.async { [weak view] in
+                                view?.isPaused = (rate == 0)
+                            }
+                        }
                     }
                     .store(in: &cancellables)
             } else {
@@ -43,21 +49,21 @@ struct VideoMetalViewportView: NSViewRepresentable {
 
             MetalSurfaceHost.updateColorSpace(
                 view,
-                colorSpace: MetalSurfaceHost.colorSpace(for: workspace.activeOutputColorSpace)
+                colorSpace: MetalSurfaceHost.videoViewportColorSpace
             )
 
             // Drop the initial replay so mounting does not schedule a redundant render pass.
             workspace.$activeOutputColorSpace
                 .dropFirst()
                 .removeDuplicates()
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self, weak view] outputSpace in
-                    guard let view else { return }
-                    MetalSurfaceHost.updateColorSpace(
-                        view,
-                        colorSpace: MetalSurfaceHost.colorSpace(for: outputSpace)
-                    )
-                    self?.renderer?.renderCurrentFrame()
+                .sink { [weak self] _ in
+                    if Thread.isMainThread {
+                        self?.renderer?.renderCurrentFrame()
+                    } else {
+                        DispatchQueue.main.async { [weak self] in
+                            self?.renderer?.renderCurrentFrame()
+                        }
+                    }
                 }
                 .store(in: &cancellables)
         }
@@ -85,8 +91,16 @@ struct VideoMetalViewportView: NSViewRepresentable {
 
         func draw(in view: MTKView) {
             let now = CACurrentMediaTime()
-            MainActor.assumeIsolated {
-                playerController?.pullFrameForDisplay(hostTime: now)
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    playerController?.pullFrameForDisplay(hostTime: now)
+                }
+            } else {
+                DispatchQueue.main.async { [weak playerController] in
+                    MainActor.assumeIsolated {
+                        playerController?.pullFrameForDisplay(hostTime: now)
+                    }
+                }
             }
         }
     }
@@ -104,7 +118,7 @@ struct VideoMetalViewportView: NSViewRepresentable {
         view.syncsLayerDrawableSizeImmediately = true
         MetalSurfaceHost.configureHighPrecisionSurface(
             view,
-            colorSpace: MetalSurfaceHost.colorSpace(for: workspace.activeOutputColorSpace),
+            colorSpace: MetalSurfaceHost.videoViewportColorSpace,
             framebufferOnly: true,
             isPaused: true,
             autoResizeDrawable: false,

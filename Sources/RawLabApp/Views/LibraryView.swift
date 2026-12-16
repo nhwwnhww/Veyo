@@ -9,21 +9,26 @@ struct LibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             LibraryFilterBar(
-                flagFilter: $appState.flagFilter,
                 minimumRating: $appState.minimumRating,
+                ratingComparisonMode: $appState.ratingComparisonMode,
                 thumbnailSize: $appState.thumbnailSize,
                 totalCount: appState.photos.count,
                 filteredCount: appState.filteredPhotos.count,
                 selectedCount: appState.selectedPhotoIDs.count,
-                rejectedCount: appState.rejectedPhotos.count,
                 missingCount: appState.missingPhotoCount,
                 isRelinking: appState.isRelinkingMissingMedia,
                 itemNounPlural: "Photos",
                 sizeIconSystemName: "photo",
                 onDeleteSelected: { appState.requestDeleteSelectedPhotos() },
-                onDeleteRejected: { appState.requestDeleteRejectedPhotos() },
                 onRelinkMissing: { appState.presentBatchRelinkPanel(forMode: .photo) }
-            )
+            ) {
+                PhotoLibrarySortControl(
+                    sortOption: appState.photoSortOption,
+                    sortDirection: appState.photoSortDirection,
+                    onSelectOption: { appState.selectPhotoSortOption($0) },
+                    onToggleDirection: { appState.togglePhotoSortDirection() }
+                )
+            }
             Divider().background(Color(white: 0.1))
 
             if appState.photos.isEmpty {
@@ -45,7 +50,6 @@ struct LibraryView: View {
                     actionSystemImage: nil,
                     isProminent: false,
                     action: {
-                        appState.flagFilter = .all
                         appState.minimumRating = 0
                     }
                 )
@@ -59,48 +63,69 @@ struct LibraryView: View {
     private var gridContent: some View {
         let cellSize = appState.thumbnailSize
         let columns = [GridItem(.adaptive(minimum: cellSize, maximum: cellSize + 50), spacing: 12)]
+        let displayed = appState.filteredPhotos
 
-        return ScrollView {
-            LazyVGrid(columns: columns, spacing: 12) {
-                ForEach(appState.filteredPhotos) { photo in
-                    LibraryThumbnailCell(
-                        photo: photo,
-                        cellSize: cellSize,
-                        isSelected: appState.selectedPhotoIDs.contains(photo.id),
-                        isActive: appState.activePhotoID == photo.id,
-                        onSelect: { cmd, shift in
-                            appState.selectPhoto(photo, commandDown: cmd, shiftDown: shift)
-                        },
-                        onDoubleClick: {
-                            appState.openInDevelop(photo)
-                        },
-                        onSetRating: { rating in
-                            appState.setRating(rating, for: photo)
-                        },
-                        onCycleFlag: {
-                            let next: PickFlag = switch photo.flag {
-                            case .none: .pick
-                            case .pick: .reject
-                            case .reject: .none
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 12) {
+                    ForEach(displayed) { photo in
+                        LibraryThumbnailCell(
+                            photo: photo,
+                            cellSize: cellSize,
+                            isSelected: appState.selectedPhotoIDs.contains(photo.id),
+                            isActive: appState.activePhotoID == photo.id,
+                            onSelect: { cmd, shift in
+                                appState.selectPhoto(photo, commandDown: cmd, shiftDown: shift)
+                            },
+                            onDoubleClick: {
+                                appState.openInDevelop(photo)
+                            },
+                            onSetRating: { rating in
+                                appState.setRating(rating, for: photo)
+                            },
+                            contextTargets: {
+                                appState.contextTargets(for: photo)
+                            },
+                            onRemoveFromLibrary: { targets in
+                                appState.removePhotosFromLibrary(targets)
+                            },
+                            onRequestMoveToTrash: { targets in
+                                appState.requestDeletePhotos(targets)
+                            },
+                            onLocateOriginal: { target in
+                                appState.relocateMissingPhoto(target)
                             }
-                            appState.setFlag(next, for: photo)
-                        },
-                        contextTargets: {
-                            appState.contextTargets(for: photo)
-                        },
-                        onRemoveFromLibrary: { targets in
-                            appState.removePhotosFromLibrary(targets)
-                        },
-                        onRequestMoveToTrash: { targets in
-                            appState.requestDeletePhotos(targets)
-                        },
-                        onLocateOriginal: { target in
-                            appState.relocateMissingPhoto(target)
-                        }
-                    )
+                        )
+                        .id(photo.id)
+                    }
                 }
+                .padding(16)
             }
-            .padding(16)
+            .onChange(of: appState.photoSortOption) { _, _ in
+                scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
+            }
+            .onChange(of: appState.photoSortDirection) { _, _ in
+                scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
+            }
+            .onChange(of: appState.ratingComparisonMode) { _, _ in
+                scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
+            }
+            .onChange(of: appState.minimumRating) { _, _ in
+                scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
+            }
+            .onChange(of: appState.activePhotoID) { _, _ in
+                scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
+            }
+        }
+    }
+
+    private func scrollActivePhotoIntoView(proxy: ScrollViewProxy, in displayed: [PhotoItem]) {
+        guard let activeID = appState.activePhotoID,
+              displayed.contains(where: { $0.id == activeID }) else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            proxy.scrollTo(activeID, anchor: .center)
         }
     }
 }
@@ -113,7 +138,6 @@ struct LibraryThumbnailCell: View {
     let onSelect: (Bool, Bool) -> Void
     let onDoubleClick: () -> Void
     let onSetRating: (Int) -> Void
-    let onCycleFlag: () -> Void
     let contextTargets: () -> [PhotoItem]
     let onRemoveFromLibrary: ([PhotoItem]) -> Void
     let onRequestMoveToTrash: ([PhotoItem]) -> Void
@@ -156,11 +180,6 @@ struct LibraryThumbnailCell: View {
                 // Top badges
                 VStack {
                     HStack {
-                        Button(action: onCycleFlag) {
-                            MediaFlagBadgeView(flag: photo.flag)
-                        }
-                        .buttonStyle(.plain)
-
                         Spacer()
 
                         if photo.isMissing {
@@ -204,7 +223,6 @@ struct LibraryThumbnailCell: View {
             .frame(maxWidth: .infinity)
             .aspectRatio(1, contentMode: .fit)
             .clipped()
-            .opacity(photo.flag == .reject ? 0.42 : 1.0)
 
             // Bottom metadata + stars overlay
             VStack(alignment: .leading, spacing: 3) {

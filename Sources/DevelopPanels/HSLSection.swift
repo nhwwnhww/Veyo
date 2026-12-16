@@ -5,32 +5,19 @@ enum HSLTab: String, CaseIterable, Identifiable {
     case hue = "Hue"
     case saturation = "Saturation"
     case luminance = "Luminance"
+    case all = "All"
 
     var id: String { rawValue }
 }
 
-struct HSLSection: View {
+struct MixerHSLTabView: View {
     @Binding var hsl: HSLAdjustments
-    @Binding var isExpanded: Bool
     let onEditingChanged: (Bool) -> Void
 
     @State private var selectedTab: HSLTab = .hue
 
-    private var isModified: Bool {
-        hsl != HSLAdjustments()
-    }
-
     var body: some View {
-        PanelSection(
-            title: "Color / HSL",
-            isExpanded: $isExpanded,
-            isModified: isModified,
-            onReset: {
-                onEditingChanged(true)
-                hsl = HSLAdjustments()
-                onEditingChanged(false)
-            }
-        ) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 2) {
                 ForEach(HSLTab.allCases) { tab in
                     Button {
@@ -56,38 +43,64 @@ struct HSLSection: View {
             )
             .padding(.bottom, 2)
 
+            if selectedTab == .all {
+                allGroupsView
+            } else {
+                bandSliders(for: selectedTab)
+            }
+        }
+    }
+
+    private var allGroupsView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach([HSLTab.hue, .saturation, .luminance]) { tab in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(tab.rawValue)
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                        .padding(.top, tab == .hue ? 0 : 2)
+                    bandSliders(for: tab)
+                }
+            }
+        }
+    }
+
+    private func bandSliders(for tab: HSLTab) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
             ForEach(HSLBand.allCases, id: \.self) { band in
                 ParameterSlider(
                     title: band.displayName,
-                    value: bandBinding(for: band),
+                    value: bandBinding(for: band, tab: tab),
                     range: -100...100,
                     defaultValue: 0,
                     step: 1,
                     decimals: 0,
                     showPlusSign: true,
-                    trackGradient: band.trackGradient(for: selectedTab),
+                    trackGradient: band.trackGradient(for: tab),
                     onEditingChanged: onEditingChanged
                 )
             }
         }
     }
 
-    private func bandBinding(for band: HSLBand) -> Binding<Double> {
+    private func bandBinding(for band: HSLBand, tab: HSLTab) -> Binding<Double> {
         Binding(
             get: {
                 let adj = hsl[band]
-                switch selectedTab {
+                switch tab {
                 case .hue: return adj.hue
                 case .saturation: return adj.saturation
                 case .luminance: return adj.luminance
+                case .all: return adj.hue
                 }
             },
             set: { newValue in
                 var adj = hsl[band]
-                switch selectedTab {
+                switch tab {
                 case .hue: adj.hue = newValue
                 case .saturation: adj.saturation = newValue
                 case .luminance: adj.luminance = newValue
+                case .all: break
                 }
                 hsl[band] = adj
             }
@@ -125,7 +138,7 @@ private extension HSLBand {
     func trackGradient(for tab: HSLTab) -> LinearGradient {
         let baseHue = hueDegrees
         switch tab {
-        case .hue:
+        case .hue, .all:
             let prev = ((baseHue - 35).truncatingRemainder(dividingBy: 360) + 360).truncatingRemainder(dividingBy: 360) / 360.0
             let mid = baseHue / 360.0
             let next = (baseHue + 35).truncatingRemainder(dividingBy: 360) / 360.0

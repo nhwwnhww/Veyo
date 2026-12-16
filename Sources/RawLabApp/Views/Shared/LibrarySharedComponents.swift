@@ -3,55 +3,84 @@ import EditEngine
 import SwiftUI
 
 /// Shared Library filter toolbar used by both Photo `LibraryView` and Video `VideoLibraryView`.
-/// Full refactor of `LibraryView` owned by `hydrogen-3`; consumed by `hydrogen-4`.
-struct LibraryFilterBar: View {
-    @Binding var flagFilter: FlagFilter
+struct LibraryFilterBar<LeadingControl: View>: View {
     @Binding var minimumRating: Int
+    var ratingComparisonMode: Binding<RatingComparisonMode>?
     @Binding var thumbnailSize: Double
 
     let totalCount: Int
     let filteredCount: Int
     let selectedCount: Int
     let rejectedCount: Int
-    var missingCount: Int = 0
-    var isRelinking: Bool = false
+    let missingCount: Int
+    let isRelinking: Bool
     let itemNounPlural: String
     let sizeIconSystemName: String
     let onDeleteSelected: () -> Void
-    let onDeleteRejected: () -> Void
-    var onRelinkMissing: (() -> Void)? = nil
+    let onDeleteRejected: (() -> Void)?
+    let onRelinkMissing: (() -> Void)?
+    @ViewBuilder let leadingControl: () -> LeadingControl
+
+    init(
+        minimumRating: Binding<Int>,
+        ratingComparisonMode: Binding<RatingComparisonMode>? = nil,
+        thumbnailSize: Binding<Double>,
+        totalCount: Int,
+        filteredCount: Int,
+        selectedCount: Int,
+        rejectedCount: Int = 0,
+        missingCount: Int = 0,
+        isRelinking: Bool = false,
+        itemNounPlural: String,
+        sizeIconSystemName: String,
+        onDeleteSelected: @escaping () -> Void,
+        onDeleteRejected: (() -> Void)? = nil,
+        onRelinkMissing: (() -> Void)? = nil,
+        @ViewBuilder leadingControl: @escaping () -> LeadingControl
+    ) {
+        _minimumRating = minimumRating
+        self.ratingComparisonMode = ratingComparisonMode
+        _thumbnailSize = thumbnailSize
+        self.totalCount = totalCount
+        self.filteredCount = filteredCount
+        self.selectedCount = selectedCount
+        self.rejectedCount = rejectedCount
+        self.missingCount = missingCount
+        self.isRelinking = isRelinking
+        self.itemNounPlural = itemNounPlural
+        self.sizeIconSystemName = sizeIconSystemName
+        self.onDeleteSelected = onDeleteSelected
+        self.onDeleteRejected = onDeleteRejected
+        self.onRelinkMissing = onRelinkMissing
+        self.leadingControl = leadingControl
+    }
 
     var body: some View {
         HStack(spacing: 16) {
-            HStack(spacing: 4) {
-                Text("Flag:")
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(white: 0.6))
-                ForEach(FlagFilter.allCases) { filter in
-                    let active = flagFilter == filter
-                    Button {
-                        flagFilter = filter
-                    } label: {
-                        Text(filter.rawValue)
-                            .font(.system(size: 11, weight: active ? .semibold : .regular))
-                            .foregroundColor(active ? .white : Color(white: 0.68))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 3)
-                            .background(active ? Color(white: 0.28) : Color(white: 0.18))
-                            .cornerRadius(4)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
+            leadingControl()
 
             Divider()
                 .frame(height: 16)
                 .background(Color(white: 0.22))
 
             HStack(spacing: 4) {
-                Text("Rating ≥")
-                    .font(.system(size: 11))
-                    .foregroundColor(Color(white: 0.6))
+                if let ratingComparisonMode {
+                    Text("Rating")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(white: 0.6))
+
+                    CompactToolbarToggleButton(helpText: ratingComparisonMode.wrappedValue.tooltip) {
+                        ratingComparisonMode.wrappedValue.toggle()
+                    } label: {
+                        Text(ratingComparisonMode.wrappedValue.symbol)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(Color(white: 0.85))
+                    }
+                } else {
+                    Text("Rating ≥")
+                        .font(.system(size: 11))
+                        .foregroundColor(Color(white: 0.6))
+                }
                 HStack(spacing: 2) {
                     ForEach(1...5, id: \.self) { star in
                         Button {
@@ -127,7 +156,7 @@ struct LibraryFilterBar: View {
                 .disabled(selectedCount == 0)
                 .help("Delete Selected \(itemNounPlural) (Delete / Cmd+Delete)")
 
-                if rejectedCount > 0 {
+                if rejectedCount > 0, let onDeleteRejected {
                     Button(action: onDeleteRejected) {
                         Label("Delete Rejected (\(rejectedCount))", systemImage: "trash.slash")
                             .font(.system(size: 11, weight: .medium))
@@ -157,6 +186,138 @@ struct LibraryFilterBar: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(Color(white: 0.15))
+    }
+}
+
+extension LibraryFilterBar where LeadingControl == LibraryFlagFilterControl {
+    init(
+        flagFilter: Binding<FlagFilter>,
+        minimumRating: Binding<Int>,
+        thumbnailSize: Binding<Double>,
+        totalCount: Int,
+        filteredCount: Int,
+        selectedCount: Int,
+        rejectedCount: Int,
+        missingCount: Int = 0,
+        isRelinking: Bool = false,
+        itemNounPlural: String,
+        sizeIconSystemName: String,
+        onDeleteSelected: @escaping () -> Void,
+        onDeleteRejected: @escaping () -> Void,
+        onRelinkMissing: (() -> Void)? = nil
+    ) {
+        self.init(
+            minimumRating: minimumRating,
+            thumbnailSize: thumbnailSize,
+            totalCount: totalCount,
+            filteredCount: filteredCount,
+            selectedCount: selectedCount,
+            rejectedCount: rejectedCount,
+            missingCount: missingCount,
+            isRelinking: isRelinking,
+            itemNounPlural: itemNounPlural,
+            sizeIconSystemName: sizeIconSystemName,
+            onDeleteSelected: onDeleteSelected,
+            onDeleteRejected: onDeleteRejected,
+            onRelinkMissing: onRelinkMissing
+        ) {
+            LibraryFlagFilterControl(flagFilter: flagFilter)
+        }
+    }
+}
+
+struct LibraryFlagFilterControl: View {
+    @Binding var flagFilter: FlagFilter
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("Flag:")
+                .font(.system(size: 11))
+                .foregroundColor(Color(white: 0.6))
+            ForEach(FlagFilter.allCases) { filter in
+                let active = flagFilter == filter
+                Button {
+                    flagFilter = filter
+                } label: {
+                    Text(filter.rawValue)
+                        .font(.system(size: 11, weight: active ? .semibold : .regular))
+                        .foregroundColor(active ? .white : Color(white: 0.68))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(active ? Color(white: 0.28) : Color(white: 0.18))
+                        .cornerRadius(4)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+}
+
+struct PhotoLibrarySortControl: View {
+    let sortOption: PhotoSortOption
+    let sortDirection: SortDirection
+    let onSelectOption: (PhotoSortOption) -> Void
+    let onToggleDirection: () -> Void
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text("Sort:")
+                .font(.system(size: 11))
+                .foregroundColor(Color(white: 0.6))
+
+            HStack(spacing: 2) {
+                ForEach(PhotoSortOption.allCases) { option in
+                    let active = sortOption == option
+                    Button {
+                        onSelectOption(option)
+                    } label: {
+                        Text(option.displayName)
+                            .font(.system(size: 11, weight: active ? .semibold : .regular))
+                            .foregroundColor(active ? .white : Color(white: 0.68))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2.5)
+                            .background(active ? Color(white: 0.28) : Color.clear)
+                            .cornerRadius(4)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(Color(white: 0.18))
+            .cornerRadius(5)
+
+            CompactToolbarToggleButton(helpText: sortDirection.displayName) {
+                onToggleDirection()
+            } label: {
+                Image(systemName: sortDirection.symbolName)
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundColor(Color(white: 0.85))
+            }
+        }
+    }
+}
+
+private struct CompactToolbarToggleButton<Label: View>: View {
+    let helpText: String
+    let action: () -> Void
+    @ViewBuilder let label: () -> Label
+
+    @State private var isHovering = false
+
+    var body: some View {
+        Button(action: action) {
+            label()
+                .frame(width: 22, height: 22)
+                .background(Color(white: isHovering ? 0.26 : 0.20))
+                .cornerRadius(4)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(Color(white: isHovering ? 0.36 : 0.28), lineWidth: 0.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovering = $0 }
+        .help(helpText)
     }
 }
 

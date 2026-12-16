@@ -6,7 +6,7 @@ struct FilmstripView: View {
     @ObservedObject var appState: AppState
 
     var body: some View {
-        let items = appState.filteredPhotos.isEmpty ? appState.photos : appState.filteredPhotos
+        let items = appState.filteredPhotos.isEmpty ? appState.sortedPhotos : appState.filteredPhotos
 
         MediaStripContainer(items: items, activeID: appState.activePhotoID) { photo in
             FilmstripItemView(
@@ -66,27 +66,14 @@ private struct FilmstripItemView: View {
             }
             .frame(width: 66, height: 66)
             .clipped()
-            .overlay(alignment: .topLeading) {
-                HStack {
-                    if photo.flag == .pick {
-                        Image(systemName: "flag.fill")
-                            .font(.system(size: 8))
-                            .foregroundColor(.green)
-                    } else if photo.flag == .reject {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(.red)
-                    }
-                    Spacer()
-                    if photo.isMissing {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                            .font(.system(size: 9))
-                            .foregroundColor(.orange)
-                    }
+            .overlay(alignment: .topTrailing) {
+                if photo.isMissing {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 9))
+                        .foregroundColor(.orange)
+                        .padding(3)
                 }
-                .padding(3)
             }
-            .opacity(photo.flag == .reject ? 0.45 : 1.0)
 
             HStack(spacing: 2) {
                 Text(photo.filename)

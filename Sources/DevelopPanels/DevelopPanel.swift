@@ -20,15 +20,52 @@ public struct DevelopPanel: View {
     private let activeLensProfileSummary: String
     private let supportsBuiltInRAWProfile: Bool
     private let onImportLensProfile: (() -> Void)?
+    @Binding private var activeToneCurveMode: ToneCurveMode
+    @Binding private var isToneCurveTATActive: Bool
+    private let tatHoverLuminance: Double?
+    @Binding private var selectedToneCurvePointIndex: Int?
+    @Binding private var isToneCurveEditorFocused: Bool
+    @Binding private var activeColorMixerTab: ColorMixerTab
+    @Binding private var selectedPointColorSwatchID: UUID?
+    @Binding private var isPointColorEyedropperActive: Bool
+    @Binding private var isPointColorEditorFocused: Bool
+    @Binding private var visualizePointColorRange: Bool
+    @Binding private var isOptionPreviewingPointColorRange: Bool
+    private let canSync: Bool
+    private let onSync: (() -> Void)?
+    private let externalExpandDetail: Binding<Bool>?
+    @Binding private var isDetailLoupeExpanded: Bool
+    private let detailLoupeImage: CGImage?
+    private let detailLoupeBackingScale: CGFloat
+    @Binding private var isDetailLoupePickerActive: Bool
+    @Binding private var showSharpeningMaskPreview: Bool
+    private let photoISO: Int?
+    private let isNativeRAW: Bool
+    private let onPanDetailLoupe: (CGSize) -> Void
+    private let onRecenterDetailLoupe: () -> Void
     private let onEditingChanged: (Bool) -> Void
 
     @State private var expandHistogram = true
     @State private var expandBasic = true
     @State private var expandToneCurve = false
     @State private var expandHSL = false
-    @State private var expandDetail = false
+    @State private var expandColorGrading = false
+    @State private var localExpandDetail = false
     @State private var expandOptics = false
     @State private var expandCrop = false
+
+    private var expandDetailBinding: Binding<Bool> {
+        Binding(
+            get: { externalExpandDetail?.wrappedValue ?? localExpandDetail },
+            set: { newValue in
+                if let externalExpandDetail {
+                    externalExpandDetail.wrappedValue = newValue
+                } else {
+                    localExpandDetail = newValue
+                }
+            }
+        )
+    }
 
     public init(
         settings: Binding<EditSettings>,
@@ -49,6 +86,29 @@ public struct DevelopPanel: View {
         activeLensProfileSummary: String = "Auto",
         supportsBuiltInRAWProfile: Bool = false,
         onImportLensProfile: (() -> Void)? = nil,
+        activeToneCurveMode: Binding<ToneCurveMode> = .constant(.rgb),
+        isToneCurveTATActive: Binding<Bool> = .constant(false),
+        tatHoverLuminance: Double? = nil,
+        selectedToneCurvePointIndex: Binding<Int?> = .constant(nil),
+        isToneCurveEditorFocused: Binding<Bool> = .constant(false),
+        activeColorMixerTab: Binding<ColorMixerTab> = .constant(.mixer),
+        selectedPointColorSwatchID: Binding<UUID?> = .constant(nil),
+        isPointColorEyedropperActive: Binding<Bool> = .constant(false),
+        isPointColorEditorFocused: Binding<Bool> = .constant(false),
+        visualizePointColorRange: Binding<Bool> = .constant(false),
+        isOptionPreviewingPointColorRange: Binding<Bool> = .constant(false),
+        canSync: Bool = false,
+        onSync: (() -> Void)? = nil,
+        isDetailExpanded: Binding<Bool>? = nil,
+        isDetailLoupeExpanded: Binding<Bool> = .constant(true),
+        detailLoupeImage: CGImage? = nil,
+        detailLoupeBackingScale: CGFloat = 2.0,
+        isDetailLoupePickerActive: Binding<Bool> = .constant(false),
+        showSharpeningMaskPreview: Binding<Bool> = .constant(false),
+        photoISO: Int? = nil,
+        isNativeRAW: Bool = false,
+        onPanDetailLoupe: @escaping (CGSize) -> Void = { _ in },
+        onRecenterDetailLoupe: @escaping () -> Void = {},
         onEditingChanged: @escaping (Bool) -> Void
     ) {
         self._settings = settings
@@ -69,6 +129,29 @@ public struct DevelopPanel: View {
         self.activeLensProfileSummary = activeLensProfileSummary
         self.supportsBuiltInRAWProfile = supportsBuiltInRAWProfile
         self.onImportLensProfile = onImportLensProfile
+        self._activeToneCurveMode = activeToneCurveMode
+        self._isToneCurveTATActive = isToneCurveTATActive
+        self.tatHoverLuminance = tatHoverLuminance
+        self._selectedToneCurvePointIndex = selectedToneCurvePointIndex
+        self._isToneCurveEditorFocused = isToneCurveEditorFocused
+        self._activeColorMixerTab = activeColorMixerTab
+        self._selectedPointColorSwatchID = selectedPointColorSwatchID
+        self._isPointColorEyedropperActive = isPointColorEyedropperActive
+        self._isPointColorEditorFocused = isPointColorEditorFocused
+        self._visualizePointColorRange = visualizePointColorRange
+        self._isOptionPreviewingPointColorRange = isOptionPreviewingPointColorRange
+        self.canSync = canSync
+        self.onSync = onSync
+        self.externalExpandDetail = isDetailExpanded
+        self._isDetailLoupeExpanded = isDetailLoupeExpanded
+        self.detailLoupeImage = detailLoupeImage
+        self.detailLoupeBackingScale = detailLoupeBackingScale
+        self._isDetailLoupePickerActive = isDetailLoupePickerActive
+        self._showSharpeningMaskPreview = showSharpeningMaskPreview
+        self.photoISO = photoISO
+        self.isNativeRAW = isNativeRAW
+        self.onPanDetailLoupe = onPanDetailLoupe
+        self.onRecenterDetailLoupe = onRecenterDetailLoupe
         self.onEditingChanged = onEditingChanged
     }
 
@@ -112,20 +195,46 @@ public struct DevelopPanel: View {
 
                         ToneCurveSection(
                             toneCurve: $settings.toneCurve,
+                            activeMode: $activeToneCurveMode,
+                            isTATActive: $isToneCurveTATActive,
+                            tatHoverLuminance: tatHoverLuminance,
+                            selectedPointIndex: $selectedToneCurvePointIndex,
+                            isEditorFocused: $isToneCurveEditorFocused,
                             histogram: histogram,
                             isExpanded: $expandToneCurve,
                             onEditingChanged: onEditingChanged
                         )
 
-                        HSLSection(
-                            hsl: $settings.hsl,
+                        ColorMixerSection(
+                            settings: $settings,
+                            activeTab: $activeColorMixerTab,
+                            selectedSwatchID: $selectedPointColorSwatchID,
+                            isEyedropperActive: $isPointColorEyedropperActive,
+                            isEditorFocused: $isPointColorEditorFocused,
+                            visualizeRange: $visualizePointColorRange,
+                            isOptionVisualizingRange: $isOptionPreviewingPointColorRange,
                             isExpanded: $expandHSL,
+                            onEditingChanged: onEditingChanged
+                        )
+
+                        ColorGradingSection(
+                            colorGrading: $settings.colorGrading,
+                            isExpanded: $expandColorGrading,
                             onEditingChanged: onEditingChanged
                         )
 
                         DetailSection(
                             settings: $settings,
-                            isExpanded: $expandDetail,
+                            isExpanded: expandDetailBinding,
+                            detailLoupeImage: detailLoupeImage,
+                            detailLoupeBackingScale: detailLoupeBackingScale,
+                            isLoupeExpanded: $isDetailLoupeExpanded,
+                            isLoupePickerActive: $isDetailLoupePickerActive,
+                            showSharpeningMaskPreview: $showSharpeningMaskPreview,
+                            photoISO: photoISO,
+                            isNativeRAW: isNativeRAW,
+                            onPanLoupe: onPanDetailLoupe,
+                            onRecenterLoupe: onRecenterDetailLoupe,
                             onEditingChanged: onEditingChanged
                         )
 
@@ -150,20 +259,22 @@ public struct DevelopPanel: View {
             }
 
             HStack(spacing: 8) {
-                Button("Sync…") {}
-                    .buttonStyle(.plain)
-                    .font(DevelopTheme.smallActionFont)
-                    .foregroundStyle(DevelopTheme.labelMuted)
-                    .disabled(true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 4)
-                    .background(DevelopTheme.wellBackground.opacity(0.6))
-                    .clipShape(RoundedRectangle(cornerRadius: 4))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 4)
-                            .stroke(DevelopTheme.border.opacity(0.6), lineWidth: 0.75)
-                    )
-                    .help("Sync Settings across selected photos (Coming Soon)")
+                Button("Sync…") {
+                    onSync?()
+                }
+                .buttonStyle(.plain)
+                .font(DevelopTheme.smallActionFont)
+                .foregroundStyle((canSync && onSync != nil) ? DevelopTheme.labelPrimary : DevelopTheme.labelMuted)
+                .disabled(!canSync || onSync == nil)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 4)
+                .background(DevelopTheme.wellBackground.opacity((canSync && onSync != nil) ? 1.0 : 0.6))
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(DevelopTheme.border.opacity((canSync && onSync != nil) ? 1.0 : 0.6), lineWidth: 0.75)
+                )
+                .help(canSync ? "Synchronize selected Develop settings to selected photos" : "Select multiple photos to synchronize settings")
 
                 Spacer()
 

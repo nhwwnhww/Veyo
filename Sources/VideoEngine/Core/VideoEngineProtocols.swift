@@ -280,17 +280,25 @@ public struct GradingUniforms: Sendable {
 }
 
 public struct ViewportDisplayUniforms: Sendable {
+    /// Linear gamut conversion matrix (`outputSpace -> Display P3`, identity for `.displayP3`).
+    public var displayMatrix: simd_float3x3
     /// (scaleX, scaleY, offsetX, offsetY) in normalized clip space for aspect-ratio-preserving fit.
     public var rectTransform: SIMD4<Float>
-    /// (r, g, b, a) background clear/letterbox color.
+    /// (r, g, b, a) linear Display P3 background clear/letterbox color.
     public var backgroundColor: SIMD4<Float>
+    /// (transferMode, 0, 0, 0): 0 = Rec.709 inverse OETF, 1 = sRGB decode.
+    public var displayParams: SIMD4<Float>
 
     public init(
+        displayMatrix: simd_float3x3 = matrix_identity_float3x3,
         rectTransform: SIMD4<Float> = SIMD4<Float>(1, 1, 0, 0),
-        backgroundColor: SIMD4<Float> = SIMD4<Float>(0.08, 0.08, 0.08, 1.0)
+        backgroundColor: SIMD4<Float> = SIMD4<Float>(0, 0, 0, 1.0),
+        displayParams: SIMD4<Float> = .zero
     ) {
+        self.displayMatrix = displayMatrix
         self.rectTransform = rectTransform
         self.backgroundColor = backgroundColor
+        self.displayParams = displayParams
     }
 }
 
@@ -448,10 +456,12 @@ public protocol VideoFrameRendering: AnyObject, Sendable {
     func submitPixelBuffer(_ pixelBuffer: CVPixelBuffer, presentationTime: CMTime)
     func renderCurrentFrame()
     func clearFrameAndFlushCache()
+    func updatePlaybackDiagnostics(isPlaying: Bool, playerRate: Float)
 }
 
 public extension VideoFrameRendering {
     func updateBypassGrading(_ bypass: Bool) {}
+    func updatePlaybackDiagnostics(isPlaying: Bool, playerRate: Float) {}
 }
 
 /// Contract implemented by `VideoMetadataExtractor` (`hydrogen-2`).

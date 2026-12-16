@@ -83,6 +83,13 @@ final class NonInteractiveMTKView: MTKView {
 enum MetalSurfaceHost {
     static let defaultMaximumDrawableCount = 3
 
+    /// Canonical linear Display P3 surface colorspace for `.rgba16Float` Video `CAMetalLayer`s.
+    /// Ensures identical EOTF and gamut behavior between macOS WindowServer GPU compositing (paused)
+    /// and Display Plane direct scanout / hardware overlay (live playback).
+    static var videoViewportColorSpace: CGColorSpace {
+        CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? RenderContext.shared.workingColorSpace
+    }
+
     static func colorSpace(for outputSpace: VideoOutputColorSpace) -> CGColorSpace {
         switch outputSpace {
         case .rec709:
@@ -123,6 +130,8 @@ enum MetalSurfaceHost {
             metalLayer.presentsWithTransaction = false
             metalLayer.maximumDrawableCount = maximumDrawableCount
             metalLayer.displaySyncEnabled = true
+            metalLayer.wantsExtendedDynamicRangeContent = false
+            metalLayer.edrMetadata = nil
             if let contentsGravity {
                 metalLayer.contentsGravity = contentsGravity
             }

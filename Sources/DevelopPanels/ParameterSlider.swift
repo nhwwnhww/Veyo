@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-public enum SliderScale {
+public enum SliderScale: Sendable, Equatable {
     case linear
     case logarithmic
 
@@ -45,6 +45,7 @@ public struct ParameterSlider: View {
     var scale: SliderScale = .linear
     var trackGradient: LinearGradient? = nil
     var onReset: (() -> Void)? = nil
+    var onOptionDragStateChanged: ((Bool) -> Void)? = nil
     let onEditingChanged: (Bool) -> Void
 
     public init(
@@ -59,6 +60,7 @@ public struct ParameterSlider: View {
         scale: SliderScale = .linear,
         trackGradient: LinearGradient? = nil,
         onReset: (() -> Void)? = nil,
+        onOptionDragStateChanged: ((Bool) -> Void)? = nil,
         onEditingChanged: @escaping (Bool) -> Void
     ) {
         self.title = title
@@ -72,6 +74,7 @@ public struct ParameterSlider: View {
         self.scale = scale
         self.trackGradient = trackGradient
         self.onReset = onReset
+        self.onOptionDragStateChanged = onOptionDragStateChanged
         self.onEditingChanged = onEditingChanged
     }
 
@@ -79,6 +82,7 @@ public struct ParameterSlider: View {
     @State private var dragStartFraction: Double = 0
     @State private var dragLastTranslationX: CGFloat = 0
     @State private var accumulatedFractionDelta: Double = 0
+    @State private var isOptionDragging = false
 
     @State private var isEditingText = false
     @State private var textBuffer = ""
@@ -211,6 +215,7 @@ public struct ParameterSlider: View {
                                 commitTextEdit()
                             }
                             if !isDragging {
+                                TrackpadScrubRouter.shared.endActiveScrubIfNeeded()
                                 isDragging = true
                                 dragStartFraction = scale.fraction(for: value, in: range)
                                 dragLastTranslationX = 0
@@ -234,6 +239,10 @@ public struct ParameterSlider: View {
                             dragLastTranslationX = gesture.translation.width
 
                             let isFine = NSEvent.modifierFlags.contains(.option)
+                            if isFine != isOptionDragging {
+                                isOptionDragging = isFine
+                                onOptionDragStateChanged?(isFine)
+                            }
                             let sensitivity: Double = isFine ? 0.2 : 1.0
                             accumulatedFractionDelta += (Double(deltaX) / Double(usableWidth)) * sensitivity
 
@@ -244,6 +253,10 @@ public struct ParameterSlider: View {
                             }
                         }
                         .onEnded { gesture in
+                            if isOptionDragging {
+                                isOptionDragging = false
+                                onOptionDragStateChanged?(false)
+                            }
                             if isDragging {
                                 isDragging = false
                                 onEditingChanged(false)
@@ -262,6 +275,22 @@ public struct ParameterSlider: View {
                 )
             }
             .frame(height: 14)
+        }
+        .trackpadHorizontalScrub(
+            value: $value,
+            in: range,
+            step: step,
+            scale: scale,
+            fullRangePoints: 300.0,
+            fineSensitivityMultiplier: 0.2,
+            isActive: !isEditingText && !isDragging,
+            onEditingChanged: onEditingChanged
+        )
+        .onDisappear {
+            if isOptionDragging {
+                isOptionDragging = false
+                onOptionDragStateChanged?(false)
+            }
         }
     }
 
