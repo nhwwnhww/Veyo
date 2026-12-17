@@ -238,15 +238,24 @@ final class VideoWorkspaceState: ObservableObject {
             }
             createdRenderer.updateWaveformMode(waveformMode, isVisible: isWaveformVisible)
             createdRenderer.updateBypassGrading(isBeforeAfterBypass)
-            // Notify SwiftUI observers that non-@Published `renderer`/`playerController` transitioned nil -> non-nil.
-            objectWillChange.send()
             self.renderer = createdRenderer
             self.playerController = controller
-            self.rendererErrorMessage = nil
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                if self.rendererErrorMessage != nil {
+                    self.rendererErrorMessage = nil
+                }
+                self.objectWillChange.send()
+            }
         } catch {
             self.renderer = nil
             self.playerController = nil
-            self.rendererErrorMessage = error.localizedDescription
+            let errorMessage = error.localizedDescription
+            DispatchQueue.main.async { [weak self] in
+                guard let self else { return }
+                self.rendererErrorMessage = errorMessage
+                self.objectWillChange.send()
+            }
         }
     }
 

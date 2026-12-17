@@ -8,6 +8,7 @@ import SwiftUI
 struct VideoCurvesSectionView: View {
     @ObservedObject var workspace: VideoWorkspaceState
     let curves: VideoCurvesSettings
+    var isDeckMode: Bool = false
 
     @State private var selectedChannel: VideoCurveChannel = .luma
     @State private var activePointIndex: Int?
@@ -16,24 +17,27 @@ struct VideoCurvesSectionView: View {
 
     private let hitRadius: CGFloat = 11
     private let minPointSpacing: Double = 0.02
+    private let canvasInset: CGFloat = 6
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("Curves")
-                    .font(DevelopTheme.sectionHeaderFont)
-                    .foregroundStyle(DevelopTheme.labelPrimary)
+        VStack(alignment: .leading, spacing: isDeckMode ? 6 : 10) {
+            if !isDeckMode {
+                HStack(spacing: 6) {
+                    Text("Curves")
+                        .font(DevelopTheme.sectionHeaderFont)
+                        .foregroundStyle(DevelopTheme.labelPrimary)
 
-                Spacer()
+                    Spacer()
 
-                if !curves.isIdentity {
-                    Button("Reset All") {
-                        activePointIndex = nil
-                        workspace.resetActiveCurves()
+                    if !curves.isIdentity {
+                        Button("Reset All") {
+                            activePointIndex = nil
+                            workspace.resetActiveCurves()
+                        }
+                        .font(DevelopTheme.smallActionFont)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(DevelopTheme.accent)
                     }
-                    .font(DevelopTheme.smallActionFont)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(DevelopTheme.accent)
                 }
             }
 
@@ -52,6 +56,7 @@ struct VideoCurvesSectionView: View {
                             Text(channel.displayName)
                                 .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
                                 .foregroundStyle(isSelected ? .white : DevelopTheme.labelSecondary)
+                                .lineLimit(1)
                             if isMod {
                                 Circle()
                                     .fill(DevelopTheme.accent)
@@ -84,41 +89,21 @@ struct VideoCurvesSectionView: View {
                 .buttonStyle(.plain)
                 .disabled(!curves.isChannelModified(selectedChannel))
                 .help("Reset \(selectedChannel.displayName) Curve")
+
+                if isDeckMode && !curves.isIdentity {
+                    Button("Reset") {
+                        activePointIndex = nil
+                        workspace.resetActiveCurves()
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DevelopTheme.accent)
+                    .padding(.horizontal, 4)
+                    .help("Reset All Curves")
+                }
             }
 
-            GeometryReader { geo in
-                let size = geo.size
-                Canvas { context, canvasSize in
-                    drawGrid(in: &context, size: canvasSize)
-                    drawReferenceCurves(in: &context, size: canvasSize)
-                    drawSplineCurve(
-                        points: curves[selectedChannel],
-                        color: color(for: selectedChannel),
-                        lineWidth: 1.75,
-                        in: &context,
-                        size: canvasSize
-                    )
-                    drawControlPoints(points: curves[selectedChannel], in: &context, size: canvasSize)
-                }
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { value in
-                            handleDragChanged(value, size: size)
-                        }
-                        .onEnded { value in
-                            handleDragEnded(value, size: size)
-                        }
-                )
-            }
-            .aspectRatio(0.95, contentMode: .fit)
-            .frame(minHeight: 220)
-            .background(DevelopTheme.wellBackground)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(DevelopTheme.border, lineWidth: 1)
-            )
+            curveCanvasBox
 
             HStack {
                 if let idx = activePointIndex,
@@ -131,11 +116,72 @@ struct VideoCurvesSectionView: View {
                     Text("Click to add · Drag · Double-click point to remove")
                         .font(.system(size: 9.5))
                         .foregroundStyle(DevelopTheme.labelMuted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                 }
                 Spacer()
             }
         }
-        .padding(12)
+        .padding(isDeckMode ? 8 : 12)
+        .frame(maxWidth: .infinity, maxHeight: isDeckMode ? .infinity : nil, alignment: .topLeading)
+    }
+
+    @ViewBuilder
+    private var curveCanvasBox: some View {
+        let plot = GeometryReader { geo in
+            let inset = canvasInset
+            let plotSize = CGSize(
+                width: max(1, geo.size.width - inset * 2),
+                height: max(1, geo.size.height - inset * 2)
+            )
+            Canvas { context, _ in
+                context.translateBy(x: inset, y: inset)
+                drawGrid(in: &context, size: plotSize)
+                drawReferenceCurves(in: &context, size: plotSize)
+                drawSplineCurve(
+                    points: curves[selectedChannel],
+                    color: color(for: selectedChannel),
+                    lineWidth: 1.75,
+                    in: &context,
+                    size: plotSize
+                )
+                drawControlPoints(points: curves[selectedChannel], in: &context, size: plotSize)
+            }
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { value in
+                        let adjusted = CGPoint(
+                            x: value.location.x - inset,
+                            y: value.location.y - inset
+                        )
+                        let adjustedStart = CGPoint(
+                            x: value.startLocation.x - inset,
+                            y: value.startLocation.y - inset
+                        )
+                        handleDragChanged(location: adjusted, startLocation: adjustedStart, size: plotSize)
+                    }
+                    .onEnded { value in
+                        handleDragEnded(value, size: plotSize)
+                    }
+            )
+        }
+        .background(DevelopTheme.wellBackground)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay(
+            RoundedRectangle(cornerRadius: 4)
+                .stroke(DevelopTheme.border, lineWidth: 1)
+        )
+
+        if isDeckMode {
+            plot
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minHeight: 110)
+        } else {
+            plot
+                .aspectRatio(0.95, contentMode: .fit)
+                .frame(minHeight: 220)
+        }
     }
 
     private func color(for channel: VideoCurveChannel) -> Color {
@@ -220,13 +266,13 @@ struct VideoCurvesSectionView: View {
         }
     }
 
-    private func handleDragChanged(_ value: DragGesture.Value, size: CGSize) {
+    private func handleDragChanged(location: CGPoint, startLocation: CGPoint, size: CGSize) {
         let pts = curves[selectedChannel]
-        let nx = min(max(Double(value.location.x / max(size.width, 1)), 0), 1)
-        let ny = min(max(1.0 - Double(value.location.y / max(size.height, 1)), 0), 1)
+        let nx = min(max(Double(location.x / max(size.width, 1)), 0), 1)
+        let ny = min(max(1.0 - Double(location.y / max(size.height, 1)), 0), 1)
 
         if activePointIndex == nil {
-            if let hitIdx = nearestPointIndex(to: value.startLocation, in: pts, size: size) {
+            if let hitIdx = nearestPointIndex(to: startLocation, in: pts, size: size) {
                 activePointIndex = hitIdx
             } else {
                 var inserted = pts
@@ -306,25 +352,28 @@ struct VideoCurvesSectionView: View {
 struct VideoHSLSectionView: View {
     @ObservedObject var workspace: VideoWorkspaceState
     let hsl: VideoHSLSettings
+    var isDeckMode: Bool = false
 
     @State private var selectedBand: VideoHSLColorBand = .red
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                Text("HSL Secondary")
-                    .font(DevelopTheme.sectionHeaderFont)
-                    .foregroundStyle(DevelopTheme.labelPrimary)
+        VStack(alignment: .leading, spacing: isDeckMode ? 7 : 10) {
+            if !isDeckMode {
+                HStack(spacing: 6) {
+                    Text("HSL Secondary")
+                        .font(DevelopTheme.sectionHeaderFont)
+                        .foregroundStyle(DevelopTheme.labelPrimary)
 
-                Spacer()
+                    Spacer()
 
-                if !hsl.isDefault {
-                    Button("Reset All") {
-                        workspace.resetActiveHSL()
+                    if !hsl.isDefault {
+                        Button("Reset All") {
+                            workspace.resetActiveHSL()
+                        }
+                        .font(DevelopTheme.smallActionFont)
+                        .buttonStyle(.borderless)
+                        .foregroundStyle(DevelopTheme.accent)
                     }
-                    .font(DevelopTheme.smallActionFont)
-                    .buttonStyle(.borderless)
-                    .foregroundStyle(DevelopTheme.accent)
                 }
             }
 
@@ -345,7 +394,7 @@ struct VideoHSLSectionView: View {
                                 .lineLimit(1)
                             if isMod {
                                 Circle()
-                                    .fill(Color.orange)
+                                    .fill(DevelopTheme.accent)
                                     .frame(width: 4, height: 4)
                             }
                         }
@@ -363,7 +412,7 @@ struct VideoHSLSectionView: View {
                 }
             }
 
-            HStack {
+            HStack(spacing: 8) {
                 Text("\(selectedBand.displayName) Range")
                     .font(.system(size: 10.5, weight: .semibold))
                     .foregroundStyle(DevelopTheme.labelSecondary)
@@ -374,6 +423,14 @@ struct VideoHSLSectionView: View {
                     }
                     .font(.system(size: 10))
                     .buttonStyle(.borderless)
+                }
+                if isDeckMode && !hsl.isDefault {
+                    Button("Reset All") {
+                        workspace.resetActiveHSL()
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(DevelopTheme.accent)
                 }
             }
 

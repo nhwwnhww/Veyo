@@ -45,7 +45,7 @@ targets:
         HEADER_SEARCH_PATHS: ["$(inherited)", /opt/homebrew/opt/libraw/include]
         LIBRARY_SEARCH_PATHS: ["$(inherited)", /opt/homebrew/opt/libraw/lib]
         OTHER_LDFLAGS: ["$(inherited)", -lraw_r]
-        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", /opt/homebrew/opt/libraw/lib]
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks"]
         COMBINE_HIDPI_IMAGES: YES
 schemes:
   Veyo:

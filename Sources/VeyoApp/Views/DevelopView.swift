@@ -566,6 +566,9 @@ private struct DevelopPanelHost: View {
             showSharpeningMaskPreview: $appState.showSharpeningMaskPreview,
             photoISO: photo.metadata?.iso,
             isNativeRAW: photo.source?.mode == .nativeRAW,
+            onSmartEnhance: {
+                appState.applySmartEnhance()
+            },
             onPanDetailLoupe: { delta in
                 appState.panDetailLoupe(deltaPoints: delta)
             },

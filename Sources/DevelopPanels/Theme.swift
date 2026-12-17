@@ -68,6 +68,11 @@ public struct PanelSection<Content: View>: View {
                         Text(title)
                             .font(DevelopTheme.sectionHeaderFont)
                             .foregroundStyle(DevelopTheme.labelPrimary)
+                        if isModified {
+                            Circle()
+                                .fill(DevelopTheme.accent)
+                                .frame(width: 5, height: 5)
+                        }
                     }
                     .contentShape(Rectangle())
                 }

@@ -3,12 +3,12 @@
   <h1>Veyo（微影）</h1>
   <p>面向 Apple Silicon 的原生 macOS（14+）RAW 摄影暗房与 10-bit 视频调色剪辑应用，基于 Swift、SwiftUI、Core Image 与 Metal 构建</p>
   <p>
-    <img src="https://img.shields.io/badge/version-v1.1.1-blue" alt="v1.1.1" />
+    <img src="https://img.shields.io/badge/version-v1.2.0-blue" alt="v1.2.0" />
     <img src="https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-lightgrey" alt="macOS 14+ (Apple Silicon)" />
   </p>
 </div>
 
-> **最新版本（`v1.1.1`）**：前往 GitHub Releases 下载 `Veyo-1.1.1-macOS-arm64.dmg`（附 `Veyo-1.1.1-macOS-arm64.dmg.sha256` 校验文件，内置依赖库，开箱即用）。  
+> **最新版本（`v1.2.0`）**：前往 GitHub Releases 下载 `Veyo-1.2.0-macOS-arm64.dmg`（附 `Veyo-1.2.0-macOS-arm64.dmg.sha256` 校验文件，内置依赖库，开箱即用）。  
 > 系统本地化名称：**Veyo**（英文）/ **微影**（简体中文，由 `zh-Hans.lproj/InfoPlist.strings` 提供）。
 
 ---
@@ -27,11 +27,13 @@
   - **色彩分级（Color Grading）**：提供 `Shadows` / `Midtones` / `Highlights` 三向视图、单轮精调视图与 `Global` 全局色轮，每个色轮均配备独立明度滑块与旁路开关，并支持全局 `Blending` 与 `Balance`。
   - **胶片预设、黑柔光晕（Bloom）与智能优化**：精选 6 款胶片风格（`日系空气`、`富士经典 NC`、`柯达人像 Portra`、`怀旧琥珀 NN`、`黑柔朦胧 Bloom`、`胶片黑白`），支持 0%–100% 强度混合、亮度加权高光黑柔光晕（`Bloom`）以及直方图驱动的高光保护 `智能优化`。
   - **AI 智慧遮罩、智能框选与局部画笔**：支持主体／天空／背景一键 AI 遮罩、**智能框选（Box Select）**（ROI 前景实例分割 + 引导滤波边缘精修）与双模式画笔（`+ 添加 / − 擦除`、`精细画笔` / `边缘吸附 Auto Mask`、实时双环光标），局部调色覆盖 `Texture`、`Dehaze`、`Vibrance` 等核心参数。
+  - **Lightroom 风格暗房工作区**：置顶常驻直方图、紧凑图标工具条（`编辑 | 裁剪 | 蒙版` 互斥切换）、`Basic` 上方内联展开式裁剪抽屉、`自动 | 黑白` 快捷栏，以及各面板统一的已修改状态指示点。
   - **细节、流畅画布与场景化导出**：交互式 `1:1` 实时放大镜、锐化（按住 `Option` 预览 `Masking` 黑白边缘遮罩）与降噪；采用 `CanvasQuadBlitPipeline` 直接 Metal 贴图呈现与双层级 `GradedCanvasCache`（全幅基础纹理 + 静止态 1:1 锐利瓦片），缩放平移流畅零卡顿；导出面板内置 `原图高画质` / `社交直出` / `快速分享` / `自定义` 4 套预设、EXIF 隐私开关与实时尺寸／体积估算。
 
 - **Apple Log & C-Log 3 / 10-bit 4:2:2 HEVC 视频工作流**
   - 全程零拷贝 10-bit Metal 调色管线：支持官方 **Apple Log**（BT.2020 → Rec.709 色域转换与 `Highlight Roll-Off`，自动识别 `Apple Log` / `C-Log3` 徽标）与 **Canon Log 3** & Cinema Gamut Input/Output CST、四面体／三线性 `.cube` 3D LUT、达芬奇风格一级色轮、Luma/RGB 曲线、HSL 与 Look 预设。
-  - 实时 GPU 示波器（`Waveform`、`RGB Overlay`、`RGB Parade`、`Vectorscope`）、基于 `AVMutableComposition` 的 **V1 / A1 + Audio** 双轨时间线、交互式无损裁切，以及 VideoToolbox 硬件编码导出 **10-bit HEVC (H.265)** 与 **Apple ProRes 422**。
+  - **达芬奇风格桌面调色工作台与独立悬浮示波器**：`Color` 模式采用上下分屏宽屏调色台——上半区配备可折叠 `镜头 (Clips) / 预设 (Presets)` 左侧抽屉、大屏 10-bit 监看与精简播控条；下半区提供三栏可自由拖拽边界的响应式调色台（`PRIMARY` 自适应三色轮与双/单列 `Basic` 滑块、`Curves / HSL / Mask` 全自适应曲线画布与统一眼睛旁路开关、`SCOPES` 通高示波器），支持将实时 GPU 示波器（`Luma`、`RGB`、`Parade`、`Vectorscope`）弹出为独立悬浮窗口（`NSPanel`），并在底部状态栏一键切换 `调色台 / 时间线`。
+  - 基于 `AVMutableComposition` 的 **V1 / A1 + Audio** 双轨时间线、交互式无损裁切，以及 VideoToolbox 硬件编码导出 **10-bit HEVC (H.265)** 与 **Apple ProRes 422**。
 
 - **外接硬盘自动重连与批量 Relink**
   - 后台 `NSWorkspace` 卷宗挂载监听（`VolumeMonitor`，400ms 防抖且完全脱离 `@MainActor`），外接硬盘重新接入后自动刷新失效的 Security-Scoped Bookmarks，即时恢复离线照片与视频素材。
@@ -44,6 +46,13 @@
 ---
 
 ## 更新日志 (Changelog)
+
+### v1.2.0
+- **达芬奇风格桌面视频调色工作台（`Video → Develop → Color`）**：重构为上下分屏宽屏调色台——上半区提供可折叠 `Clips / Presets` 左侧抽屉、居中大屏 10-bit 监看与精简播控条（`J/K/L` 穿梭、逐帧步进、进度条拖拽、SMPTE 时间码、循环与静音）；下半区为三栏可自由拖拽边界且持久化比例的宽屏调色台（`PRIMARY`、`Curves / HSL / Mask`、`SCOPES`），并支持在底部状态栏一键切换回完整 `V1 / A1` 时间线。
+- **独立悬浮示波器窗口（多窗口支持）**：新增 `FloatingScopesWindowController`（暗色 `NSPanel`），支持将实时 GPU 示波器（`Luma` / `RGB` / `Parade` / `Vectorscope`）弹出为独立悬浮窗，自由拖放至桌面任意位置或副屏，收回时无缝切回工作台。
+- **响应式曲线、色轮与基础滑块布局**：重构 `VideoCurvesSectionView`、`VideoHSLSectionView` 与 `DaVinciColorWheelControl`——曲线画布与三色轮直径均随工作台高度和列宽实时自适应缩放，彻底消除窄栏裁切与垂直滚动遮挡；`Basic` 滑块随列宽自动在双列与单列间切换。
+- **Lightroom 风格照片暗房面板重构**：将直方图置顶常驻，顶部工具栏收拢为紧凑图标工具条（`编辑 | 裁剪 | 蒙版`，裁剪与蒙版互斥），裁剪面板改为 `Basic` 上方内联展开式抽屉，新增 `自动 | 黑白` 快捷栏与各面板统一已修改青色指示点。
+- **视频切页渲染稳定性与构建清理**：在 `VideoMetalRenderer` 引入按实例校验的 `detachMainLayerIfCurrent` / `detachWaveformLayerIfCurrent`，修复 `Edit / Color / Export` 切换及示波器弹出/收回时旧视口误清空新 `CAMetalLayer` 导致的画面卡死；修复引擎初始化触发的 SwiftUI 视图更新期状态发布警告与 `project.yml` 重复 `libraw` rpath 警告。
 
 ### v1.1.1
 - **品牌视觉统一**：全面对齐 Veyo（微影）暗色品牌视觉规范，统一照片库、暗房、视频库、时间线与工作区引导页的配色层级与交互控件。
@@ -111,7 +120,7 @@
    # 快速增量构建本地开发版 .app
    ./scripts/build_app.sh --quick
 
-   # 构建完整发布版（生成 dist/Veyo.app、dist/Veyo-1.1.1-macOS-arm64.dmg 与 .sha256）
+   # 构建完整发布版（生成 dist/Veyo.app、dist/Veyo-1.2.0-macOS-arm64.dmg 与 .sha256）
    ./scripts/build_app.sh
    ```
 

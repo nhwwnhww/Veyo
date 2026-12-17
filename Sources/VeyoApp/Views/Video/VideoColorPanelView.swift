@@ -926,9 +926,9 @@ private struct VideoColorInspectorContent: View {
     }
 }
 
-private struct DaVinciColorWheelControl: View {
+struct DaVinciColorWheelControl: View {
     private enum Layout {
-        static let wheelDiameter: CGFloat = 74
+        static let defaultWheelDiameter: CGFloat = 74
         static let puckDiameter: CGFloat = 10
         static let masterTrackHeight: CGFloat = 14
         static let masterThumbWidth: CGFloat = 8
@@ -937,6 +937,7 @@ private struct DaVinciColorWheelControl: View {
 
     let title: String
     @Binding var value: ColorWheelValue
+    var wheelDiameter: CGFloat = Layout.defaultWheelDiameter
 
     var body: some View {
         VStack(spacing: 5) {
@@ -956,7 +957,7 @@ private struct DaVinciColorWheelControl: View {
     }
 
     private var wheelDisc: some View {
-        let radius = Layout.wheelDiameter * 0.5
+        let radius = wheelDiameter * 0.5
         let puckTravelRadius = radius - Layout.puckDiameter * 0.5 - 2
         let offset = value.wheelOffset
         let puckX = CGFloat(offset.x) * puckTravelRadius
@@ -995,9 +996,9 @@ private struct DaVinciColorWheelControl: View {
 
             Path { path in
                 path.move(to: CGPoint(x: radius, y: 4))
-                path.addLine(to: CGPoint(x: radius, y: Layout.wheelDiameter - 4))
+                path.addLine(to: CGPoint(x: radius, y: wheelDiameter - 4))
                 path.move(to: CGPoint(x: 4, y: radius))
-                path.addLine(to: CGPoint(x: Layout.wheelDiameter - 4, y: radius))
+                path.addLine(to: CGPoint(x: wheelDiameter - 4, y: radius))
             }
             .stroke(Color.black.opacity(0.28), lineWidth: 0.75)
 
@@ -1011,7 +1012,7 @@ private struct DaVinciColorWheelControl: View {
                 .shadow(color: Color.black.opacity(0.5), radius: 1.5)
                 .offset(x: puckX, y: puckY)
         }
-        .frame(width: Layout.wheelDiameter, height: Layout.wheelDiameter)
+        .frame(width: wheelDiameter, height: wheelDiameter)
         .contentShape(Circle())
         .gesture(
             DragGesture(minimumDistance: 0)
@@ -1097,7 +1098,7 @@ private struct DaVinciColorWheelControl: View {
                 value = updated
             }
         }
-        .frame(width: Layout.wheelDiameter, height: Layout.masterTrackHeight)
+        .frame(width: wheelDiameter, height: Layout.masterTrackHeight)
         .trackpadHorizontalScrub(
             value: masterBinding,
             in: ColorWheelValue.valueRange,

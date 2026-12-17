@@ -68,9 +68,9 @@ struct VideoMetalViewportView: NSViewRepresentable {
                 .store(in: &cancellables)
         }
 
-        func detach() {
+        func detach(layer: CAMetalLayer?) {
             cancellables.removeAll()
-            renderer?.attachMainLayer(nil, drawableSize: .zero)
+            renderer?.detachMainLayerIfCurrent(layer)
             renderer = nil
             playerController = nil
             mtkView = nil
@@ -164,6 +164,6 @@ struct VideoMetalViewportView: NSViewRepresentable {
         nsView.isPaused = true
         nsView.delegate = nil
         (nsView as? NonInteractiveMTKView)?.onDrawableSizeDidChange = nil
-        coordinator.detach()
+        coordinator.detach(layer: nsView.layer as? CAMetalLayer)
     }
 }

@@ -5,9 +5,9 @@ import MetalKit
 import SwiftUI
 import VideoEngine
 
-/// Top-right GPU-driven live Waveform scope (Luma / RGB Overlay / RGB Parade) with zero CPU readback.
-/// Hosts a `framebufferOnly: true` `MTKView` whose `CAMetalLayer` is driven directly by
-/// `VideoMetalRenderer`'s single command buffer, overlaid with crisp 0–100 IRE scale labels.
+/// GPU-driven live Scopes view (Luma Waveform / RGB Overlay / RGB Parade / Vectorscope)
+/// with zero CPU readback. Supports both compact inspector mode and full-height Color Deck
+/// or Floating Window (`NSPanel`) mode.
 struct VideoWaveformView: View {
     private enum Layout {
         static let headerHorizontalPadding: CGFloat = 10
@@ -23,77 +23,160 @@ struct VideoWaveformView: View {
     }
 
     @ObservedObject var workspace: VideoWorkspaceState
+    var isDeckMode: Bool = false
+    var isPoppedOut: Bool = false
+    var onTogglePopOut: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 6) {
-                Button {
-                    workspace.setWaveformVisible(!workspace.isWaveformVisible)
-                } label: {
-                    HStack(spacing: 5) {
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: Layout.chevronSize, weight: .bold))
-                            .foregroundStyle(DevelopTheme.labelSecondary)
-                            .rotationEffect(.degrees(workspace.isWaveformVisible ? 90 : 0))
-                            .frame(width: Layout.chevronBoxSize, height: Layout.chevronBoxSize)
-                        Text("Waveform")
-                            .font(DevelopTheme.sectionHeaderFont)
-                            .foregroundStyle(DevelopTheme.labelPrimary)
-                    }
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                Spacer()
-
-                if workspace.isWaveformVisible {
-                    Picker("", selection: Binding(
-                        get: { workspace.waveformMode },
-                        set: { workspace.setWaveformMode($0) }
-                    )) {
-                        ForEach(WaveformDisplayMode.allCases) { mode in
-                            Text(mode.displayName).tag(mode)
-                        }
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .controlSize(.mini)
-                    .frame(width: Layout.modePickerWidth)
-                }
+            if isDeckMode {
+                deckHeader
+            } else {
+                compactHeader
             }
-            .padding(.horizontal, Layout.headerHorizontalPadding)
-            .padding(.vertical, Layout.headerVerticalPadding)
-            .background(DevelopTheme.sectionHeaderBackground)
 
-            if workspace.isWaveformVisible {
+            if isDeckMode || workspace.isWaveformVisible {
                 ZStack(alignment: .leading) {
                     WaveformMetalSurfaceView(workspace: workspace)
-                        .frame(height: Layout.scopeHeight)
+                        .frame(maxWidth: .infinity, maxHeight: isDeckMode ? .infinity : Layout.scopeHeight)
                         .background(DevelopTheme.wellBackground)
 
                     if workspace.waveformMode == .vectorscope {
                         VectorscopeGraticuleOverlay()
-                            .frame(height: Layout.scopeHeight)
+                            .frame(maxWidth: .infinity, maxHeight: isDeckMode ? .infinity : Layout.scopeHeight)
                             .allowsHitTesting(false)
                     } else {
                         ireScaleOverlay
-                            .frame(width: Layout.ireColumnWidth, height: Layout.scopeHeight)
+                            .frame(width: Layout.ireColumnWidth)
+                            .frame(maxHeight: isDeckMode ? .infinity : Layout.scopeHeight)
                             .allowsHitTesting(false)
                     }
                 }
-                .frame(height: Layout.scopeHeight)
+                .frame(maxWidth: .infinity)
+                .frame(height: isDeckMode ? nil : Layout.scopeHeight)
+                .frame(maxHeight: isDeckMode ? .infinity : nil)
             }
+
+            if !isDeckMode {
+                Rectangle()
+                    .fill(DevelopTheme.divider)
+                    .frame(height: 1)
+            }
+        }
+        .background(DevelopTheme.panelBackground)
+        .onAppear {
+            if isDeckMode && !workspace.isWaveformVisible {
+                workspace.setWaveformVisible(true)
+            } else {
+                workspace.renderer?.updateWaveformMode(
+                    workspace.waveformMode,
+                    isVisible: isDeckMode ? true : workspace.isWaveformVisible
+                )
+            }
+        }
+    }
+
+    private var deckHeader: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text("SCOPES")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .tracking(0.6)
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+
+                Spacer()
+
+                if let onTogglePopOut {
+                    Button(action: onTogglePopOut) {
+                        Image(systemName: isPoppedOut ? "arrow.down.right.and.arrow.up.left" : "macwindow.on.rectangle")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .frame(width: 24, height: 20)
+                            .background(DevelopTheme.wellBackground.opacity(0.75))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(DevelopTheme.border, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(isPoppedOut ? "收回示波器至工作台" : "弹出为独立悬浮示波器窗口")
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.top, 6)
+            .padding(.bottom, 4)
+            .background(DevelopTheme.sectionHeaderBackground)
+
+            HStack(spacing: 12) {
+                ForEach(WaveformDisplayMode.allCases) { mode in
+                    let isSelected = workspace.waveformMode == mode
+                    Button {
+                        workspace.setWaveformMode(mode)
+                    } label: {
+                        VStack(spacing: 3) {
+                            Text(mode.displayName)
+                                .font(.system(size: 10.5, weight: isSelected ? .semibold : .regular))
+                                .foregroundStyle(isSelected ? DevelopTheme.accent : DevelopTheme.labelSecondary)
+                                .lineLimit(1)
+                            Rectangle()
+                                .fill(isSelected ? DevelopTheme.accent : Color.clear)
+                                .frame(height: 1.8)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .background(DevelopTheme.sectionHeaderBackground)
 
             Rectangle()
                 .fill(DevelopTheme.divider)
                 .frame(height: 1)
         }
-        .onAppear {
-            workspace.renderer?.updateWaveformMode(
-                workspace.waveformMode,
-                isVisible: workspace.isWaveformVisible
-            )
+    }
+
+    private var compactHeader: some View {
+        HStack(spacing: 6) {
+            Button {
+                workspace.setWaveformVisible(!workspace.isWaveformVisible)
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: Layout.chevronSize, weight: .bold))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                        .rotationEffect(.degrees(workspace.isWaveformVisible ? 90 : 0))
+                        .frame(width: Layout.chevronBoxSize, height: Layout.chevronBoxSize)
+                    Text("Waveform")
+                        .font(DevelopTheme.sectionHeaderFont)
+                        .foregroundStyle(DevelopTheme.labelPrimary)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Spacer()
+
+            if workspace.isWaveformVisible {
+                Picker("", selection: Binding(
+                    get: { workspace.waveformMode },
+                    set: { workspace.setWaveformMode($0) }
+                )) {
+                    ForEach(WaveformDisplayMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+                .frame(width: Layout.modePickerWidth)
+            }
         }
+        .padding(.horizontal, Layout.headerHorizontalPadding)
+        .padding(.vertical, Layout.headerVerticalPadding)
+        .background(DevelopTheme.sectionHeaderBackground)
     }
 
     private var ireScaleOverlay: some View {
@@ -111,6 +194,83 @@ struct VideoWaveformView: View {
         .padding(.vertical, Layout.ireTopBottomPadding)
         .padding(.horizontal, 4)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .trailing)
+    }
+}
+
+/// Manages an independent floating macOS `NSPanel` for live GPU Scopes so users
+/// can place Waveform / Parade / Vectorscope anywhere on desktop or a secondary display.
+@MainActor
+final class FloatingScopesWindowController: NSObject, ObservableObject, NSWindowDelegate {
+    @Published private(set) var isOpen: Bool = false
+
+    private var panel: NSPanel?
+
+    func toggle(workspace: VideoWorkspaceState) {
+        if isOpen {
+            close()
+        } else {
+            open(workspace: workspace)
+        }
+    }
+
+    func open(workspace: VideoWorkspaceState) {
+        if let existing = panel {
+            existing.makeKeyAndOrderFront(nil)
+            isOpen = true
+            return
+        }
+
+        let contentRect = NSRect(x: 0, y: 0, width: 420, height: 290)
+        let floating = NSPanel(
+            contentRect: contentRect,
+            styleMask: [.titled, .closable, .resizable, .utilityWindow, .nonactivatingPanel],
+            backing: .buffered,
+            defer: false
+        )
+        floating.title = "Veyo · Live Scopes"
+        floating.isFloatingPanel = true
+        floating.level = .floating
+        floating.hidesOnDeactivate = false
+        floating.isReleasedWhenClosed = false
+        floating.appearance = NSAppearance(named: .darkAqua)
+        floating.backgroundColor = NSColor(red: 0.094, green: 0.106, blue: 0.114, alpha: 1.0)
+        floating.minSize = NSSize(width: 280, height: 200)
+        floating.delegate = self
+
+        let rootView = VideoWaveformView(
+            workspace: workspace,
+            isDeckMode: true,
+            isPoppedOut: true,
+            onTogglePopOut: { [weak self] in
+                self?.close()
+            }
+        )
+        .preferredColorScheme(.dark)
+
+        floating.contentView = NSHostingView(rootView: rootView)
+        floating.center()
+        floating.makeKeyAndOrderFront(nil)
+        self.panel = floating
+        self.isOpen = true
+    }
+
+    func close() {
+        guard let existing = panel else {
+            isOpen = false
+            return
+        }
+        existing.delegate = nil
+        existing.orderOut(nil)
+        existing.contentView = nil
+        panel = nil
+        isOpen = false
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        panel?.delegate = nil
+        panel?.contentView = nil
+        panel = nil
+        isOpen = false
     }
 }
 
@@ -189,8 +349,6 @@ private struct WaveformMetalSurfaceView: NSViewRepresentable {
         }
 
         func draw(in view: MTKView) {
-            // Live waveform frames are pushed directly inside VideoMetalRenderer's grading pass;
-            // `draw(in:)` only satisfies MTKViewDelegate when an explicit redraw is needed.
             renderer?.renderCurrentFrame()
         }
     }
@@ -252,7 +410,7 @@ private struct WaveformMetalSurfaceView: NSViewRepresentable {
         nsView.isPaused = true
         nsView.delegate = nil
         (nsView as? NonInteractiveMTKView)?.onDrawableSizeDidChange = nil
-        coordinator.renderer?.attachWaveformLayer(nil, drawableSize: .zero)
+        coordinator.renderer?.detachWaveformLayerIfCurrent(nsView.layer as? CAMetalLayer)
         coordinator.renderer = nil
     }
 }

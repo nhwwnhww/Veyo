@@ -155,6 +155,23 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         }
     }
 
+    /// Detaches `mainLayer` only if `layer` is still the currently attached layer.
+    /// Prevents SwiftUI branch swaps (`makeNSView` of new view running before `dismantleNSView`
+    /// of old view) from wiping out the newly attached `CAMetalLayer`.
+    public func detachMainLayerIfCurrent(_ layer: CAMetalLayer?) {
+        guard let layer else { return }
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard state.mainLayer === layer else { return false }
+            state.mainLayer = nil
+            state.mainDrawableSize = .zero
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
+    }
+
     public func attachWaveformLayer(_ layer: CAMetalLayer?, drawableSize: CGSize) {
         let changed = stateLock.withLockUnchecked { state -> Bool in
             guard state.waveformLayer !== layer || state.waveformDrawableSize != drawableSize else {
@@ -162,6 +179,21 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             }
             state.waveformLayer = layer
             state.waveformDrawableSize = drawableSize
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
+    }
+
+    /// Detaches `waveformLayer` only if `layer` is still the currently attached layer.
+    public func detachWaveformLayerIfCurrent(_ layer: CAMetalLayer?) {
+        guard let layer else { return }
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard state.waveformLayer === layer else { return false }
+            state.waveformLayer = nil
+            state.waveformDrawableSize = .zero
             state.isDirty = true
             return true
         }

@@ -168,6 +168,7 @@ final class AppState: ObservableObject {
         didSet {
             if oldValue != isCropToolActive {
                 if isCropToolActive {
+                    if isMaskingMode { isMaskingMode = false }
                     isToneCurveTATActive = false
                     tatHoverNormalizedLuminance = nil
                     isDetailLoupePickerActive = false
@@ -250,6 +251,7 @@ final class AppState: ObservableObject {
         didSet {
             if oldValue != isMaskingMode {
                 if isMaskingMode {
+                    if isCropToolActive { isCropToolActive = false }
                     isToneCurveTATActive = false
                     tatHoverNormalizedLuminance = nil
                     isDetailLoupePickerActive = false

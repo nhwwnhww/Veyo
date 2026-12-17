@@ -6,7 +6,12 @@ struct BasicSection: View {
     let asShotTemperature: Double?
     let asShotTint: Double?
     @Binding var isExpanded: Bool
+    var onSmartEnhance: (() -> Void)? = nil
     let onEditingChanged: (Bool) -> Void
+
+    private var isBlackAndWhite: Bool {
+        settings.saturation <= -99.5
+    }
 
     private var defaultTemp: Double {
         let raw = asShotTemperature ?? 6500
@@ -55,6 +60,53 @@ struct BasicSection: View {
             isModified: isModified,
             onReset: resetBasic
         ) {
+            // Quick Treatment Strip (自动 | 黑白)
+            HStack(spacing: 6) {
+                Spacer()
+
+                if let onSmartEnhance {
+                    Button {
+                        onSmartEnhance()
+                    } label: {
+                        Text("自动")
+                            .font(DevelopTheme.smallActionFont)
+                            .foregroundStyle(DevelopTheme.labelPrimary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 3)
+                            .background(DevelopTheme.surfaceSlate)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(DevelopTheme.border, lineWidth: 0.75)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help("一键智能优化（高光保护）")
+                }
+
+                Button {
+                    onEditingChanged(true)
+                    settings.saturation = isBlackAndWhite ? 0 : -100
+                    onEditingChanged(false)
+                } label: {
+                    Text("黑白")
+                        .font(DevelopTheme.smallActionFont)
+                        .foregroundStyle(isBlackAndWhite ? DevelopTheme.accentForeground : DevelopTheme.labelPrimary)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 3)
+                        .background(isBlackAndWhite ? DevelopTheme.accent : DevelopTheme.surfaceSlate)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(isBlackAndWhite ? DevelopTheme.accent : DevelopTheme.border, lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help(isBlackAndWhite ? "恢复彩色（饱和度归零）" : "切换黑白模式")
+            }
+
+            sectionDivider
+
             // White Balance
             HStack {
                 Text("White Balance")

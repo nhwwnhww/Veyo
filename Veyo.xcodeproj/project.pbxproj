@@ -40,6 +40,7 @@
 		B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B471885CA96314C0C57E7027 /* VeyoApp.swift */; };
 		B336E24EE9EF763916A0D7D1 /* VideoLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3512C7340FC9F787B5AE21C /* VideoLibraryView.swift */; };
 		BBFDD6763DC0BEA19EBF4EF7 /* WorkspaceSetupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF4DDE0D0B90085402B0980F /* WorkspaceSetupSheet.swift */; };
+		C4D642C86003CA10077F3FD2 /* VideoColorWorkbenchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20396CB41176FE273677C10A /* VideoColorWorkbenchView.swift */; };
 		CBCCF212306C2955EBF00514 /* RawCore in Frameworks */ = {isa = PBXBuildFile; productRef = B4AB5B9EF258F4B01C113D59 /* RawCore */; };
 		CE3C3E4ACE0BCCBFB7150712 /* VideoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1991DA2C5032B19F481DBE2F /* VideoItem.swift */; };
 		D63FC20A6C9CF6944735FD1B /* VideoDevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */; };
@@ -58,6 +59,7 @@
 		0BBE7503A28620EA91B2F495 /* VideoWorkspaceState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoWorkspaceState.swift; sourceTree = "<group>"; };
 		1555C9F1ED158F0D3D160D11 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
 		1991DA2C5032B19F481DBE2F /* VideoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoItem.swift; sourceTree = "<group>"; };
+		20396CB41176FE273677C10A /* VideoColorWorkbenchView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoColorWorkbenchView.swift; sourceTree = "<group>"; };
 		3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoColorPanelView.swift; sourceTree = "<group>"; };
 		3E26C7A6F155244A3ABB58B2 /* VideoExportPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoExportPanelView.swift; sourceTree = "<group>"; };
 		4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalCanvasView.swift; sourceTree = "<group>"; };
@@ -185,6 +187,7 @@
 			children = (
 				7DA19348BDED8781D27D33B8 /* VideoClipsStripView.swift */,
 				3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */,
+				20396CB41176FE273677C10A /* VideoColorWorkbenchView.swift */,
 				A1E05F3B2B52DDB69EAF7832 /* VideoCropOverlayView.swift */,
 				B3146CB3725D399A8E5D7932 /* VideoCurvesAndHSLViews.swift */,
 				D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */,
@@ -347,6 +350,7 @@
 				B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */,
 				FA06F6684A6CBB6790362234 /* VideoClipsStripView.swift in Sources */,
 				DAC2490609786E9F43D4B00A /* VideoColorPanelView.swift in Sources */,
+				C4D642C86003CA10077F3FD2 /* VideoColorWorkbenchView.swift in Sources */,
 				D87F74FA0611223470CA404F /* VideoCropOverlayView.swift in Sources */,
 				2B4CC2A5241A861382BC66AB /* VideoCurvesAndHSLViews.swift in Sources */,
 				D63FC20A6C9CF6944735FD1B /* VideoDevelopView.swift in Sources */,
@@ -399,7 +403,6 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
-					/opt/homebrew/opt/libraw/lib,
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",
@@ -495,7 +498,6 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../Frameworks",
-					/opt/homebrew/opt/libraw/lib,
 				);
 				LIBRARY_SEARCH_PATHS = (
 					"$(inherited)",

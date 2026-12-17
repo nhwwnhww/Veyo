@@ -61,47 +61,58 @@ struct VideoDevelopView: View {
                     Divider().background(DevelopTheme.divider)
                 }
 
-                HStack(spacing: 0) {
-                    if workspace.developTab == .edit && !areSidebarsHidden && !isFullscreenPreview {
-                        VideoMediaBinView(workspace: workspace)
-                            .frame(width: clampedMediaBinWidth)
-                        ResizableDivider(
-                            axis: .horizontal,
-                            value: $mediaBinWidth,
-                            range: Layout.mediaBinRange,
-                            invertDelta: false
-                        )
+                if workspace.developTab == .color {
+                    VideoColorWorkbenchView(
+                        workspace: workspace,
+                        areSidebarsHidden: areSidebarsHidden,
+                        isFullscreenPreview: isFullscreenPreview
+                    ) {
+                        viewportStage(for: displayedSourceClip)
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    HStack(spacing: 0) {
+                        if workspace.developTab == .edit && !areSidebarsHidden && !isFullscreenPreview {
+                            VideoMediaBinView(workspace: workspace)
+                                .frame(width: clampedMediaBinWidth)
+                            ResizableDivider(
+                                axis: .horizontal,
+                                value: $mediaBinWidth,
+                                range: Layout.mediaBinRange,
+                                invertDelta: false
+                            )
+                        }
 
-                    viewportStage(for: displayedSourceClip)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        viewportStage(for: displayedSourceClip)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    if !areSidebarsHidden && !isFullscreenPreview {
-                        ResizableDivider(
-                            axis: .horizontal,
-                            value: $inspectorWidth,
-                            range: Layout.inspectorRange,
-                            invertDelta: true
-                        )
-                        rightInspector
-                            .frame(width: clampedInspectorWidth)
+                        if !areSidebarsHidden && !isFullscreenPreview {
+                            ResizableDivider(
+                                axis: .horizontal,
+                                value: $inspectorWidth,
+                                range: Layout.inspectorRange,
+                                invertDelta: true
+                            )
+                            rightInspector
+                                .frame(width: clampedInspectorWidth)
+                        }
                     }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                if !isFullscreenPreview {
-                    if workspace.developTab == .export {
-                        Divider().background(DevelopTheme.divider)
-                        VideoExportPreviewScrubberView(workspace: workspace)
-                    } else {
-                        ResizableDivider(
-                            axis: .vertical,
-                            value: $timelineHeight,
-                            range: Layout.timelineRange,
-                            invertDelta: true
-                        )
-                        VideoTimelineView(workspace: workspace)
-                            .frame(height: clampedTimelineHeight)
+                    if !isFullscreenPreview {
+                        if workspace.developTab == .export {
+                            Divider().background(DevelopTheme.divider)
+                            VideoExportPreviewScrubberView(workspace: workspace)
+                        } else {
+                            ResizableDivider(
+                                axis: .vertical,
+                                value: $timelineHeight,
+                                range: Layout.timelineRange,
+                                invertDelta: true
+                            )
+                            VideoTimelineView(workspace: workspace)
+                                .frame(height: clampedTimelineHeight)
+                        }
                     }
                 }
             }

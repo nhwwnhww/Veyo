@@ -43,6 +43,7 @@ public struct DevelopPanel: View {
     @Binding private var showSharpeningMaskPreview: Bool
     private let photoISO: Int?
     private let isNativeRAW: Bool
+    private let onSmartEnhance: (() -> Void)?
     private let onPanDetailLoupe: (CGSize) -> Void
     private let onRecenterDetailLoupe: () -> Void
     private let onEditingChanged: (Bool) -> Void
@@ -54,7 +55,6 @@ public struct DevelopPanel: View {
     @State private var expandColorGrading = false
     @State private var localExpandDetail = false
     @State private var expandOptics = false
-    @State private var expandCrop = false
 
     private var expandDetailBinding: Binding<Bool> {
         Binding(
@@ -111,6 +111,7 @@ public struct DevelopPanel: View {
         showSharpeningMaskPreview: Binding<Bool> = .constant(false),
         photoISO: Int? = nil,
         isNativeRAW: Bool = false,
+        onSmartEnhance: (() -> Void)? = nil,
         onPanDetailLoupe: @escaping (CGSize) -> Void = { _ in },
         onRecenterDetailLoupe: @escaping () -> Void = {},
         onEditingChanged: @escaping (Bool) -> Void
@@ -156,6 +157,7 @@ public struct DevelopPanel: View {
         self._showSharpeningMaskPreview = showSharpeningMaskPreview
         self.photoISO = photoISO
         self.isNativeRAW = isNativeRAW
+        self.onSmartEnhance = onSmartEnhance
         self.onPanDetailLoupe = onPanDetailLoupe
         self.onRecenterDetailLoupe = onRecenterDetailLoupe
         self.onEditingChanged = onEditingChanged
@@ -163,18 +165,18 @@ public struct DevelopPanel: View {
 
     public var body: some View {
         VStack(spacing: 0) {
-            modeBar
+            PanelSection(title: "Histogram", isExpanded: $expandHistogram) {
+                HistogramView(
+                    histogram: histogram,
+                    showShadowClipping: $showShadowClipping,
+                    showHighlightClipping: $showHighlightClipping
+                )
+            }
+
+            toolStrip
 
             ScrollView(.vertical) {
                 LazyVStack(spacing: 0) {
-                    PanelSection(title: "Histogram", isExpanded: $expandHistogram) {
-                        HistogramView(
-                            histogram: histogram,
-                            showShadowClipping: $showShadowClipping,
-                            showHighlightClipping: $showHighlightClipping
-                        )
-                    }
-
                     if isMaskingMode {
                         MaskingSection(
                             masks: $settings.masks,
@@ -193,11 +195,20 @@ public struct DevelopPanel: View {
                             onEditingChanged: onEditingChanged
                         )
                     } else {
+                        if isCropToolActive {
+                            CropDrawerSection(
+                                crop: $settings.crop,
+                                isCropToolActive: $isCropToolActive,
+                                onEditingChanged: onEditingChanged
+                            )
+                        }
+
                         BasicSection(
                             settings: $settings,
                             asShotTemperature: asShotTemperature,
                             asShotTint: asShotTint,
                             isExpanded: $expandBasic,
+                            onSmartEnhance: onSmartEnhance,
                             onEditingChanged: onEditingChanged
                         )
 
@@ -253,13 +264,6 @@ public struct DevelopPanel: View {
                             activeLensProfileSummary: activeLensProfileSummary,
                             supportsBuiltInRAWProfile: supportsBuiltInRAWProfile,
                             onImportLensProfile: onImportLensProfile,
-                            onEditingChanged: onEditingChanged
-                        )
-
-                        CropSection(
-                            crop: $settings.crop,
-                            isCropToolActive: $isCropToolActive,
-                            isExpanded: $expandCrop,
                             onEditingChanged: onEditingChanged
                         )
                     }
@@ -318,23 +322,61 @@ public struct DevelopPanel: View {
         .preferredColorScheme(.dark)
     }
 
-    private var modeBar: some View {
-        HStack(spacing: 6) {
-            modeButton(title: "Edit", systemImage: "slider.horizontal.3", active: !isMaskingMode) {
-                isMaskingMode = false
+    private var toolStrip: some View {
+        HStack(spacing: 10) {
+            Spacer()
+
+            toolStripButton(
+                systemImage: "slider.horizontal.3",
+                active: !isMaskingMode && !isCropToolActive,
+                hasIndicator: false,
+                badgeText: nil,
+                help: "编辑面板 (Edit)"
+            ) {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    isCropToolActive = false
+                    isMaskingMode = false
+                }
             }
 
-            modeButton(
-                title: settings.masks.isEmpty ? "Masking" : "Masking (\(settings.masks.count))",
-                systemImage: "circle.dotted.circle",
-                active: isMaskingMode
+            toolStripButton(
+                systemImage: "crop",
+                active: isCropToolActive,
+                hasIndicator: settings.crop != .none,
+                badgeText: nil,
+                help: "裁剪并修齐 (R)"
             ) {
-                isMaskingMode = true
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    if isCropToolActive {
+                        isCropToolActive = false
+                    } else {
+                        isMaskingMode = false
+                        isCropToolActive = true
+                    }
+                }
             }
-            .help("Toggle AI Masking Panel (Shift+W)")
+
+            toolStripButton(
+                systemImage: "circle.dotted.circle",
+                active: isMaskingMode,
+                hasIndicator: false,
+                badgeText: settings.masks.isEmpty ? nil : "\(settings.masks.count)",
+                help: "AI 蒙版与画笔 (Shift+W)"
+            ) {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    if isMaskingMode {
+                        isMaskingMode = false
+                    } else {
+                        isCropToolActive = false
+                        isMaskingMode = true
+                    }
+                }
+            }
+
+            Spacer()
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .background(DevelopTheme.sectionHeaderBackground)
         .overlay(alignment: .bottom) {
             Rectangle()
@@ -343,26 +385,47 @@ public struct DevelopPanel: View {
         }
     }
 
-    private func modeButton(title: String, systemImage: String, active: Bool, action: @escaping () -> Void) -> some View {
+    private func toolStripButton(
+        systemImage: String,
+        active: Bool,
+        hasIndicator: Bool,
+        badgeText: String?,
+        help: String,
+        action: @escaping () -> Void
+    ) -> some View {
         Button(action: action) {
-            HStack(spacing: 5) {
+            ZStack(alignment: .topTrailing) {
                 Image(systemName: systemImage)
-                    .font(.system(size: 11))
-                Text(title)
-                    .font(.system(size: 11, weight: active ? .semibold : .regular))
-                    .lineLimit(1)
+                    .font(.system(size: 13.5, weight: active ? .semibold : .regular))
+                    .foregroundStyle(active ? DevelopTheme.accent : DevelopTheme.labelSecondary)
+                    .frame(width: 34, height: 24)
+                    .background(active ? DevelopTheme.wellBackground : Color.clear)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(active ? DevelopTheme.accent.opacity(0.85) : Color.clear, lineWidth: 0.9)
+                    )
+
+                if let badgeText {
+                    Text(badgeText)
+                        .font(.system(size: 8.5, weight: .bold).monospacedDigit())
+                        .foregroundStyle(DevelopTheme.accentForeground)
+                        .padding(.horizontal, 3.5)
+                        .padding(.vertical, 0.5)
+                        .background(DevelopTheme.accent)
+                        .clipShape(Capsule())
+                        .offset(x: 3, y: -3)
+                } else if hasIndicator {
+                    Circle()
+                        .fill(DevelopTheme.accent)
+                        .frame(width: 5, height: 5)
+                        .offset(x: -3, y: 3)
+                }
             }
-            .foregroundStyle(active ? .white : DevelopTheme.labelSecondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 5)
-            .background(active ? Color.white.opacity(0.14) : DevelopTheme.wellBackground.opacity(0.6))
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(active ? DevelopTheme.accent.opacity(0.8) : DevelopTheme.border.opacity(0.6), lineWidth: 0.75)
-            )
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(help)
     }
 }
 
