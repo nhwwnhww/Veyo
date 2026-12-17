@@ -1,21 +1,27 @@
 import SwiftUI
 
 public enum DevelopTheme {
-    public static let panelBackground = Color(red: 0.149, green: 0.149, blue: 0.149) // #262626
-    public static let sectionHeaderBackground = Color(red: 0.184, green: 0.184, blue: 0.184) // #2F2F2F
-    public static let wellBackground = Color(red: 0.102, green: 0.102, blue: 0.102) // #1A1A1A
-    public static let fieldBackground = Color(red: 0.118, green: 0.118, blue: 0.118) // #1E1E1E
-    public static let border = Color.white.opacity(0.08)
-    public static let divider = Color.black.opacity(0.45)
+    // VEYO 微影 — 专业深色暗房色板
+    public static let canvasBackground = Color(red: 0.094, green: 0.106, blue: 0.114) // #181B1D 深空石墨
+    public static let panelBackground = Color(red: 0.141, green: 0.161, blue: 0.176) // #24292D 雾面炭灰
+    public static let surfaceSlate = Color(red: 0.196, green: 0.224, blue: 0.247) // #32393F 深邃板岩
+    public static let sectionHeaderBackground = Color(red: 0.173, green: 0.196, blue: 0.216) // #2C3237
+    public static let wellBackground = Color(red: 0.094, green: 0.106, blue: 0.114) // #181B1D 深空石墨
+    public static let fieldBackground = Color(red: 0.114, green: 0.129, blue: 0.141) // #1D2124
+    public static let border = Color(red: 0.196, green: 0.224, blue: 0.247) // #32393F
+    public static let divider = Color(red: 0.094, green: 0.106, blue: 0.114).opacity(0.92)
 
-    public static let labelPrimary = Color(white: 0.85)
-    public static let labelSecondary = Color(white: 0.65)
-    public static let labelMuted = Color(white: 0.45)
-    public static let accent = Color(red: 0.35, green: 0.62, blue: 0.95)
+    public static let labelPrimary = Color(red: 0.973, green: 0.980, blue: 0.980) // #F8FAFA 柔和云白
+    public static let labelSecondary = Color(red: 0.847, green: 0.875, blue: 0.886) // #D8DFE2 雾面铝灰
+    public static let labelMuted = Color(red: 0.306, green: 0.365, blue: 0.400) // #4E5D66 理性岩灰
 
-    public static let sliderTrackDefault = Color(white: 0.30)
-    public static let sliderTrackFill = Color(white: 0.56)
-    public static let sliderThumb = Color(white: 0.90)
+    public static let accent = Color(red: 0.039, green: 0.729, blue: 0.710) // #0ABAB5 Tiffany Blue
+    public static let accentSoft = Color(red: 0.851, green: 0.949, blue: 0.941) // #D9F2F0 轻雾薄荷
+    public static let accentForeground = Color(red: 0.094, green: 0.106, blue: 0.114) // #181B1D
+
+    public static let sliderTrackDefault = Color(red: 0.196, green: 0.224, blue: 0.247) // #32393F
+    public static let sliderTrackFill = Color(red: 0.039, green: 0.729, blue: 0.710) // #0ABAB5
+    public static let sliderThumb = Color(red: 0.973, green: 0.980, blue: 0.980) // #F8FAFA
 
     public static let sectionHeaderFont = Font.system(size: 11.5, weight: .semibold)
     public static let subheaderFont = Font.system(size: 10.5, weight: .semibold)

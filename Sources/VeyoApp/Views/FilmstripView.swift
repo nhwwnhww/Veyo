@@ -1,4 +1,5 @@
 import AppKit
+import DevelopPanels
 import EditEngine
 import SwiftUI
 
@@ -90,11 +91,11 @@ private struct FilmstripItemView: View {
             .frame(width: 70)
         }
         .padding(3)
-        .background(isActive ? Color(white: 0.28) : (isSelected ? Color(white: 0.22) : Color(white: 0.16)))
+        .background(isActive ? DevelopTheme.surfaceSlate : (isSelected ? DevelopTheme.panelBackground : DevelopTheme.canvasBackground))
         .cornerRadius(5)
         .overlay(
             RoundedRectangle(cornerRadius: 5)
-                .stroke(isActive ? Color.accentColor : (isSelected ? Color(white: 0.6) : Color.clear), lineWidth: 1.5)
+                .stroke(isActive ? DevelopTheme.accent : (isSelected ? DevelopTheme.labelSecondary.opacity(0.6) : Color.clear), lineWidth: 1.5)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2) {

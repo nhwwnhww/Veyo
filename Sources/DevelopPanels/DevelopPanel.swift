@@ -13,6 +13,8 @@ public struct DevelopPanel: View {
     @Binding private var selectedMaskID: UUID?
     @Binding private var hoveredMaskID: UUID?
     @Binding private var showMaskOverlay: Bool
+    @Binding private var maskBrushSettings: MaskBrushSettings
+    @Binding private var isBoxSelectMaskActive: Bool
     private let isGeneratingMask: Bool
     private let onCreateMask: ((MaskKind) -> Void)?
     private let onMasksMutated: ((String) -> Void)?
@@ -79,6 +81,8 @@ public struct DevelopPanel: View {
         selectedMaskID: Binding<UUID?> = .constant(nil),
         hoveredMaskID: Binding<UUID?> = .constant(nil),
         showMaskOverlay: Binding<Bool> = .constant(false),
+        maskBrushSettings: Binding<MaskBrushSettings> = .constant(MaskBrushSettings()),
+        isBoxSelectMaskActive: Binding<Bool> = .constant(false),
         isGeneratingMask: Bool = false,
         onCreateMask: ((MaskKind) -> Void)? = nil,
         onMasksMutated: ((String) -> Void)? = nil,
@@ -122,6 +126,8 @@ public struct DevelopPanel: View {
         self._selectedMaskID = selectedMaskID
         self._hoveredMaskID = hoveredMaskID
         self._showMaskOverlay = showMaskOverlay
+        self._maskBrushSettings = maskBrushSettings
+        self._isBoxSelectMaskActive = isBoxSelectMaskActive
         self.isGeneratingMask = isGeneratingMask
         self.onCreateMask = onCreateMask
         self.onMasksMutated = onMasksMutated
@@ -175,6 +181,8 @@ public struct DevelopPanel: View {
                             selectedMaskID: $selectedMaskID,
                             hoveredMaskID: $hoveredMaskID,
                             showMaskOverlay: $showMaskOverlay,
+                            brushSettings: $maskBrushSettings,
+                            isBoxSelectActive: $isBoxSelectMaskActive,
                             isGeneratingMask: isGeneratingMask,
                             onCreateMask: { kind in
                                 onCreateMask?(kind)

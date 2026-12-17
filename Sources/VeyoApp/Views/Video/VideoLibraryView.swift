@@ -74,7 +74,7 @@ struct VideoLibraryView: View {
                 gridContent
             }
         }
-        .background(Color(white: 0.12))
+        .background(DevelopTheme.canvasBackground)
     }
 
     private var secondarySearchAndTechFilterBar: some View {
@@ -109,7 +109,7 @@ struct VideoLibraryView: View {
             .cornerRadius(4)
 
             filterPill(
-                title: "C-Log3",
+                title: "Log",
                 isActive: workspace.filterOnlyCLog3,
                 activeColor: .orange
             ) {
@@ -132,7 +132,7 @@ struct VideoLibraryView: View {
         }
         .padding(.horizontal, Layout.secondaryBarHorizontalPadding)
         .padding(.vertical, Layout.secondaryBarVerticalPadding)
-        .background(Color(white: 0.14))
+        .background(DevelopTheme.panelBackground)
     }
 
     private func filterPill(
@@ -266,7 +266,7 @@ private struct VideoLibraryCard: View {
         .overlay(
             RoundedRectangle(cornerRadius: Layout.cardCornerRadius)
                 .stroke(
-                    isActive ? Color.accentColor : (isSelected ? Color(white: 0.65) : Color(white: 0.24)),
+                    isActive ? DevelopTheme.accent : (isSelected ? DevelopTheme.labelSecondary.opacity(0.65) : DevelopTheme.surfaceSlate),
                     lineWidth: isActive ? 2.5 : (isSelected ? 1.5 : 1)
                 )
         )
@@ -496,12 +496,12 @@ private struct VideoLibraryCard: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)
-        .background(Color(white: 0.16))
+        .background(DevelopTheme.panelBackground)
     }
 
     private var logBadgeInfo: (text: String, confirmed: Bool)? {
-        if clip.grade.inputSpace.isLog {
-            return ("C-Log3", true)
+        if let badge = clip.grade.inputSpace.logBadgeText {
+            return (badge, true)
         }
         guard let hint = clip.metadata?.logProfileHint, hint != .none else { return nil }
         switch hint {
@@ -511,6 +511,8 @@ private struct VideoLibraryCard: View {
             return ("C-Log3?", false)
         case .canonLog3Confirmed:
             return ("C-Log3", true)
+        case .appleLogConfirmed:
+            return ("Apple Log", true)
         }
     }
 

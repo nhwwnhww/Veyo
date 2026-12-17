@@ -419,6 +419,9 @@ public final class EditPipeline: @unchecked Sendable {
             // Color Grading (3-Way + Global)
             image = applyColorGrading(image, colorGrading: settings.colorGrading)
 
+            // Black Mist / Bloom (highlight-thresholded soft glow)
+            image = applyBloom(image, amount: settings.bloomAmount, scaleFactor: scaleFactor)
+
             // Vignette
             image = applyVignette(image, amount: settings.vignetteAmount)
 
@@ -788,6 +791,102 @@ public final class EditPipeline: @unchecked Sendable {
         ColorGradingProcessor.apply(to: image, colorGrading: colorGrading)
     }
 
+    private func applyBloom(_ image: CIImage, amount: Double, scaleFactor: Double) -> CIImage {
+        guard amount > 1e-6 else {
+            return image
+        }
+        let extent = image.extent
+        guard !extent.isEmpty, !extent.isInfinite else {
+            return image
+        }
+
+        let s = min(1.0, max(0.0, amount / 100.0))
+
+        // 1. Luminance-based soft highlight matte (avoids single-channel neon shifts in extended linear space)
+        let threshold = 0.48 - s * 0.14
+        let kneeGain = 2.2
+        let rW = 0.2126 * kneeGain
+        let gW = 0.7152 * kneeGain
+        let bW = 0.0722 * kneeGain
+        let bias = -threshold * kneeGain
+
+        guard let lumMatteFilter = CIFilter(name: "CIColorMatrix") else {
+            return image
+        }
+        lumMatteFilter.setValue(image, forKey: kCIInputImageKey)
+        lumMatteFilter.setValue(CIVector(x: rW, y: gW, z: bW, w: 0), forKey: "inputRVector")
+        lumMatteFilter.setValue(CIVector(x: rW, y: gW, z: bW, w: 0), forKey: "inputGVector")
+        lumMatteFilter.setValue(CIVector(x: rW, y: gW, z: bW, w: 0), forKey: "inputBVector")
+        lumMatteFilter.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputAVector")
+        lumMatteFilter.setValue(CIVector(x: bias, y: bias, z: bias, w: 1), forKey: "inputBiasVector")
+        guard let rawMatte = lumMatteFilter.outputImage else {
+            return image
+        }
+
+        guard let clampMatte = CIFilter(name: "CIColorClamp") else {
+            return image
+        }
+        clampMatte.setValue(rawMatte, forKey: kCIInputImageKey)
+        clampMatte.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputMinComponents")
+        clampMatte.setValue(CIVector(x: 1, y: 1, z: 1, w: 1), forKey: "inputMaxComponents")
+        guard let highlightMatte = clampMatte.outputImage?.cropped(to: extent) else {
+            return image
+        }
+
+        // 2. Weight original RGB by luminance matte and softly cap extreme HDR spikes
+        guard let mul = CIFilter(name: "CIMultiplyCompositing") else {
+            return image
+        }
+        mul.setValue(highlightMatte, forKey: kCIInputImageKey)
+        mul.setValue(image, forKey: kCIInputBackgroundImageKey)
+        guard let weightedHighlights = mul.outputImage else {
+            return image
+        }
+
+        guard let capHighlights = CIFilter(name: "CIColorClamp") else {
+            return image
+        }
+        capHighlights.setValue(weightedHighlights, forKey: kCIInputImageKey)
+        capHighlights.setValue(CIVector(x: 0, y: 0, z: 0, w: 1), forKey: "inputMinComponents")
+        capHighlights.setValue(CIVector(x: 2.5, y: 2.5, z: 2.5, w: 1), forKey: "inputMaxComponents")
+        guard let highlightsOnly = capHighlights.outputImage?.cropped(to: extent) else {
+            return image
+        }
+
+        // 3. Soft Black Mist diffusion halo scaled cleanly by render scaleFactor
+        let radius = max(2.0, (8.0 + s * 18.0) * scaleFactor)
+        guard let blur = CIFilter(name: "CIGaussianBlur") else {
+            return image
+        }
+        blur.setValue(highlightsOnly.clampedToExtent(), forKey: kCIInputImageKey)
+        blur.setValue(radius, forKey: kCIInputRadiusKey)
+        guard let halo = blur.outputImage?.cropped(to: extent) else {
+            return image
+        }
+
+        // 4. Attenuate RGB glow and zero out halo alpha so CIAdditionCompositing keeps alpha strictly 1.0
+        let glowStrength = s * 0.28
+        guard let atten = CIFilter(name: "CIColorMatrix") else {
+            return image
+        }
+        atten.setValue(halo, forKey: kCIInputImageKey)
+        atten.setValue(CIVector(x: glowStrength, y: 0, z: 0, w: 0), forKey: "inputRVector")
+        atten.setValue(CIVector(x: 0, y: glowStrength, z: 0, w: 0), forKey: "inputGVector")
+        atten.setValue(CIVector(x: 0, y: 0, z: glowStrength, w: 0), forKey: "inputBVector")
+        atten.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputAVector")
+        atten.setValue(CIVector(x: 0, y: 0, z: 0, w: 0), forKey: "inputBiasVector")
+        guard let scaledHalo = atten.outputImage?.cropped(to: extent) else {
+            return image
+        }
+
+        guard let add = CIFilter(name: "CIAdditionCompositing") else {
+            return image
+        }
+        add.setValue(scaledHalo, forKey: kCIInputImageKey)
+        add.setValue(image, forKey: kCIInputBackgroundImageKey)
+        return add.outputImage?.cropped(to: extent) ?? image
+    }
+
     private func applyVignette(_ image: CIImage, amount: Double) -> CIImage {
         guard abs(amount) > 1e-6, let filter = CIFilter(name: "CIVignette") else {
             return image
@@ -922,7 +1021,10 @@ public final class EditPipeline: @unchecked Sendable {
         localSettings.contrast = adjustments.contrast
         localSettings.whites = adjustments.whites
         localSettings.blacks = adjustments.blacks
+        localSettings.texture = adjustments.texture
         localSettings.clarity = adjustments.clarity
+        localSettings.dehaze = adjustments.dehaze
+        localSettings.vibrance = adjustments.vibrance
         localSettings.saturation = adjustments.saturation
 
         current = applyHighlightsAndShadows(current, settings: localSettings)

@@ -226,6 +226,40 @@ public enum ColorScience {
         }
     }
 
+    // MARK: - Apple Log (Apple Log Profile White Paper, Sept 2023)
+
+    /// Operates on normalized legal-range `[0, 1]` pixel values `P` with BT.2020 primaries.
+    /// Linear output `R` is scene reflectance (`0.18` for 18% middle grey, corresponding to `P ≈ 0.4883`).
+    public enum AppleLog {
+        public static let r0 = -0.05641088
+        public static let rt = 0.01
+        public static let c = 47.28711236
+        public static let beta = 0.00964052
+        public static let gamma = 0.08550479
+        public static let delta = 0.69336945
+        /// Toe breakpoint `Pt = c * (Rt - R0)^2`.
+        public static let pt = c * (rt - r0) * (rt - r0)
+
+        public static func decode(_ p: Double) -> Double {
+            if p >= pt {
+                return pow(2.0, (p - delta) / gamma) - beta
+            } else if p >= 0.0 {
+                return sqrt(p / c) + r0
+            }
+            return r0
+        }
+
+        public static func encode(_ linear: Double) -> Double {
+            if linear >= rt {
+                return gamma * log2(linear + beta) + delta
+            } else if linear >= r0 {
+                let diff = linear - r0
+                return c * diff * diff
+            }
+            return 0.0
+        }
+    }
+
     // MARK: - Highlight Roll-Off
 
     /// C2-continuous smooth highlight compression mapping `[kneeStart, +inf) -> [kneeStart, 1.0)`
@@ -284,7 +318,7 @@ public enum ColorScience {
     public static func primaries(for input: VideoInputColorSpace) -> Primaries {
         switch input {
         case .rec709, .canonLog3Rec709Gamut: rec709Primaries
-        case .rec2020, .canonLog3Rec2020Gamut: rec2020Primaries
+        case .rec2020, .appleLog, .canonLog3Rec2020Gamut: rec2020Primaries
         case .canonLog3CinemaGamut: cinemaGamutPrimaries
         }
     }
@@ -326,6 +360,12 @@ public enum ColorScience {
                 CanonLog3.decode(codeNorm.x),
                 CanonLog3.decode(codeNorm.y),
                 CanonLog3.decode(codeNorm.z)
+            )
+        case .appleLog:
+            linearInput = SIMD3(
+                AppleLog.decode(rgbPrime.x),
+                AppleLog.decode(rgbPrime.y),
+                AppleLog.decode(rgbPrime.z)
             )
         case .rec709, .rec2020:
             linearInput = SIMD3(

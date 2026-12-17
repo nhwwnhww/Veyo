@@ -60,6 +60,16 @@ public final class GradedCanvasCache: @unchecked Sendable {
         public let cachedRegion: CGRect?
     }
 
+    public struct DisplayTextureResult {
+        public let texture: MTLTexture
+        /// Sub-region of the photo (in bottom-up CI coordinates `[0, fullSize.width] x [0, fullSize.height]`) represented by `texture`.
+        public let contentRectInPhoto: CGRect
+        /// Normalized UV sub-rect within `texture` corresponding to `contentRectInPhoto`.
+        public let uvRect: CGRect
+        /// True when returning the full-frame Tier 1 proxy while zoomed in during active interaction.
+        public let isBaseFallback: Bool
+    }
+
     public let maxFullBakePixels: Int
     public let overscanFactor: CGFloat
 
@@ -69,6 +79,17 @@ public final class GradedCanvasCache: @unchecked Sendable {
     private var cachedRegion: CGRect = .zero
     private var cachedTexture: MTLTexture?
     private var cachedImage: CIImage?
+    // Two-tier display-space (.displayP3) texture cache for zero-CoreImage Metal quad presentation.
+    private var baseContentKey: UInt64?
+    private var baseFullSize: CGSize = .zero
+    private var baseTexture: MTLTexture?
+    private var baseUVRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private var tileContentKey: UInt64?
+    private var tileFullSize: CGSize = .zero
+    private var tileRegion: CGRect = .zero
+    private var tileValidContentRect: CGRect = .zero
+    private var tileUVRect: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+    private var tileTexture: MTLTexture?
     private var _hitCount: Int = 0
     private var _bakeCount: Int = 0
 
@@ -99,7 +120,248 @@ public final class GradedCanvasCache: @unchecked Sendable {
         cachedRegion = .zero
         cachedTexture = nil
         cachedImage = nil
+        baseContentKey = nil
+        baseFullSize = .zero
+        baseTexture = nil
+        baseUVRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        tileContentKey = nil
+        tileFullSize = .zero
+        tileRegion = .zero
+        tileValidContentRect = .zero
+        tileUVRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        tileTexture = nil
         lock.unlock()
+    }
+
+    /// Two-tier display-space (`displayColorSpace`, `.rgba16Float`) texture resolver for direct Metal quad blitting.
+    /// - Tier 1 (`baseTexture`): always covers 100% of the photo (downscaled to `<= maxFullBakePixels` if needed) so
+    ///   pinch-zoom and pan NEVER stall or drop back to re-evaluating the full Core Image filter graph.
+    /// - Tier 2 (`tileTexture`): 1:1 sharp overscanned tile baked only when idle at high zoom on >8.5MP photos.
+    public func resolveDisplayTexture(
+        contentKey: UInt64,
+        fullSize: CGSize,
+        visibleImageRect: CGRect,
+        allowCaching: Bool,
+        isViewportInteracting: Bool,
+        commandBuffer: MTLCommandBuffer,
+        context: RenderContext = .shared,
+        buildGradedImage: () -> CIImage
+    ) -> DisplayTextureResult? {
+        let fullExtent = CGRect(
+            x: 0,
+            y: 0,
+            width: max(1.0, fullSize.width),
+            height: max(1.0, fullSize.height)
+        )
+        let normWidth = max(1.0, ceil(fullExtent.width))
+        let normHeight = max(1.0, ceil(fullExtent.height))
+        let normExtent = CGRect(x: 0, y: 0, width: normWidth, height: normHeight)
+
+        guard allowCaching, let device = context.metalDevice else {
+            if !allowCaching { invalidate() }
+            return nil
+        }
+
+        let clampedVisible = Self.clampedVisibleRect(visibleImageRect, within: normExtent)
+        let paddedVisible = Self.integerExpandedRect(clampedVisible, pad: 2.0, within: normExtent)
+        let fullPixels = Int(normWidth.rounded()) * Int(normHeight.rounded())
+        let visiblePixels = Int(paddedVisible.width.rounded()) * Int(paddedVisible.height.rounded())
+
+        // Fast lock-only hit check
+        lock.lock()
+        if fullPixels <= maxFullBakePixels {
+            if baseContentKey == contentKey,
+               baseFullSize == normExtent.size,
+               let tex = baseTexture {
+                _hitCount += 1
+                let uv = baseUVRect
+                lock.unlock()
+                return DisplayTextureResult(
+                    texture: tex,
+                    contentRectInPhoto: fullExtent,
+                    uvRect: uv,
+                    isBaseFallback: false
+                )
+            }
+        } else {
+            // 1. Prefer existing 1:1 sharp tile if it covers the visible viewport
+            if tileContentKey == contentKey,
+               tileFullSize == normExtent.size,
+               let tileTex = tileTexture,
+               tileRegion.contains(paddedVisible) {
+                _hitCount += 1
+                let validRect = tileValidContentRect
+                let uv = tileUVRect
+                lock.unlock()
+                return DisplayTextureResult(
+                    texture: tileTex,
+                    contentRectInPhoto: validRect,
+                    uvRect: uv,
+                    isBaseFallback: false
+                )
+            }
+            // 2. During active pinch/pan (or when zoomed out beyond tile budget), use Tier 1 full-frame texture with zero stall!
+            if (isViewportInteracting || visiblePixels > maxFullBakePixels),
+               baseContentKey == contentKey,
+               baseFullSize == normExtent.size,
+               let baseTex = baseTexture {
+                _hitCount += 1
+                let uv = baseUVRect
+                lock.unlock()
+                return DisplayTextureResult(
+                    texture: baseTex,
+                    contentRectInPhoto: fullExtent,
+                    uvRect: uv,
+                    isBaseFallback: true
+                )
+            }
+        }
+        lock.unlock()
+
+        let normalized = Self.normalizeAndCrop(buildGradedImage(), to: fullExtent)
+
+        // Decide whether to bake Tier 2 (1:1 tile) or Tier 1 (full-frame base)
+        let shouldBakeTile = (fullPixels > maxFullBakePixels) && !isViewportInteracting && (visiblePixels <= maxFullBakePixels)
+        if shouldBakeTile {
+            let bakeRect = Self.computeBakeRect(
+                fullExtent: normExtent,
+                visibleRect: paddedVisible,
+                maxFullBakePixels: maxFullBakePixels,
+                overscanFactor: overscanFactor
+            )
+            let texW = Int(bakeRect.width.rounded())
+            let texH = Int(bakeRect.height.rounded())
+            if texW >= 1, texH >= 1,
+               let tex = Self.makePrivateDisplayTexture(device: device, width: texW, height: texH) {
+                let validContentRect = bakeRect.intersection(fullExtent)
+                let validLocalRect = CGRect(
+                    x: max(0.0, validContentRect.minX - bakeRect.minX),
+                    y: max(0.0, validContentRect.minY - bakeRect.minY),
+                    width: validContentRect.isNull ? 0.0 : validContentRect.width,
+                    height: validContentRect.isNull ? 0.0 : validContentRect.height
+                )
+                if !validContentRect.isNull, !validLocalRect.isEmpty {
+                    let shiftedInput: CIImage = (bakeRect.origin != .zero)
+                        ? normalized.transformed(by: CGAffineTransform(translationX: -bakeRect.origin.x, y: -bakeRect.origin.y)).cropped(to: validLocalRect)
+                        : normalized.cropped(to: validLocalRect)
+                    let renderBounds = CGRect(x: 0, y: 0, width: texW, height: texH)
+                    if Self.renderCIImageToDisplayTexture(
+                        shiftedInput,
+                        texture: tex,
+                        bounds: renderBounds,
+                        commandBuffer: commandBuffer,
+                        context: context
+                    ) {
+                        let uv = CGRect(
+                            x: validLocalRect.minX / CGFloat(texW),
+                            y: validLocalRect.minY / CGFloat(texH),
+                            width: validLocalRect.width / CGFloat(texW),
+                            height: validLocalRect.height / CGFloat(texH)
+                        )
+                        lock.lock()
+                        tileContentKey = contentKey
+                        tileFullSize = normExtent.size
+                        tileRegion = bakeRect
+                        tileValidContentRect = validContentRect
+                        tileUVRect = uv
+                        tileTexture = tex
+                        _bakeCount += 1
+                        lock.unlock()
+                        return DisplayTextureResult(
+                            texture: tex,
+                            contentRectInPhoto: validContentRect,
+                            uvRect: uv,
+                            isBaseFallback: false
+                        )
+                    }
+                }
+            }
+        }
+
+        // Bake Tier 1 full-frame base texture (1:1 if <= maxFullBakePixels, smoothly downscaled otherwise)
+        let scale: CGFloat
+        if fullPixels <= maxFullBakePixels {
+            scale = 1.0
+        } else {
+            scale = sqrt(Double(maxFullBakePixels) / Double(max(1, fullPixels)))
+        }
+        let texW = max(1, Int((fullExtent.width * scale).rounded()))
+        let texH = max(1, Int((fullExtent.height * scale).rounded()))
+        guard let baseTex = Self.makePrivateDisplayTexture(device: device, width: texW, height: texH) else {
+            return nil
+        }
+        let sx = CGFloat(texW) / fullExtent.width
+        let sy = CGFloat(texH) / fullExtent.height
+        let scaledInput = (abs(sx - 1.0) < 1e-4 && abs(sy - 1.0) < 1e-4)
+            ? normalized
+            : normalized.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+        let renderBounds = CGRect(x: 0, y: 0, width: texW, height: texH)
+        guard Self.renderCIImageToDisplayTexture(
+            scaledInput.cropped(to: renderBounds),
+            texture: baseTex,
+            bounds: renderBounds,
+            commandBuffer: commandBuffer,
+            context: context
+        ) else {
+            return nil
+        }
+        let fullUV = CGRect(x: 0, y: 0, width: 1, height: 1)
+        lock.lock()
+        baseContentKey = contentKey
+        baseFullSize = normExtent.size
+        baseTexture = baseTex
+        baseUVRect = fullUV
+        _bakeCount += 1
+        lock.unlock()
+        return DisplayTextureResult(
+            texture: baseTex,
+            contentRectInPhoto: fullExtent,
+            uvRect: fullUV,
+            isBaseFallback: fullPixels > maxFullBakePixels
+        )
+    }
+
+    private static func renderCIImageToDisplayTexture(
+        _ image: CIImage,
+        texture: MTLTexture,
+        bounds: CGRect,
+        commandBuffer: MTLCommandBuffer,
+        context: RenderContext
+    ) -> Bool {
+        let dest = CIRenderDestination(
+            width: texture.width,
+            height: texture.height,
+            pixelFormat: .rgba16Float,
+            commandBuffer: commandBuffer,
+            mtlTextureProvider: { texture }
+        )
+        dest.colorSpace = context.displayColorSpace
+        dest.alphaMode = .premultiplied
+        dest.isFlipped = false
+        do {
+            _ = try context.displayCIContext.startTask(
+                toRender: image,
+                from: bounds,
+                to: dest,
+                at: .zero
+            )
+            return true
+        } catch {
+            NSLog("Veyo: GradedCanvasCache startTask failed: %@", error.localizedDescription)
+            return false
+        }
+    }
+
+    private static func makePrivateDisplayTexture(device: MTLDevice, width: Int, height: Int) -> MTLTexture? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: width,
+            height: height,
+            mipmapped: false
+        )
+        descriptor.usage = [.shaderRead, .shaderWrite, .renderTarget]
+        descriptor.storageMode = .private
+        return device.makeTexture(descriptor: descriptor)
     }
 
     public func resolve(

@@ -197,7 +197,7 @@ struct VideoDevelopView: View {
                 VStack(spacing: 8) {
                     HStack(alignment: .top, spacing: 8) {
                         if let clip {
-                            ClipViewportMetadataPill(clip: clip, isLogGrade: displayedGrade.inputSpace.isLog)
+                            ClipViewportMetadataPill(clip: clip, logBadgeText: displayedGrade.inputSpace.logBadgeText)
                         }
                         Spacer()
                         HStack(spacing: 6) {
@@ -380,7 +380,7 @@ struct VideoDevelopView: View {
 
 private struct ClipViewportMetadataPill: View {
     @ObservedObject var clip: VideoItem
-    let isLogGrade: Bool
+    let logBadgeText: String?
 
     var body: some View {
         HStack(spacing: 6) {
@@ -404,8 +404,8 @@ private struct ClipViewportMetadataPill: View {
                     .foregroundStyle(DevelopTheme.labelSecondary)
             }
 
-            if isLogGrade {
-                Text("C-Log3")
+            if let logBadgeText {
+                Text(logBadgeText)
                     .font(.system(size: 9.5, weight: .bold))
                     .foregroundStyle(.black)
                     .padding(.horizontal, 5)

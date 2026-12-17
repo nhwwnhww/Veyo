@@ -30,6 +30,14 @@ public enum MaskStore {
         return "\(photoID.uuidString)_\(canonicalKind.rawValue)"
     }
 
+    public static func brushCacheKey(photoID: UUID, maskID: UUID) -> String {
+        "\(photoID.uuidString)_brush_\(maskID.uuidString)"
+    }
+
+    public static func objectBoxCacheKey(photoID: UUID, maskID: UUID) -> String {
+        "\(photoID.uuidString)_box_\(maskID.uuidString)"
+    }
+
     public static func maskURL(forKey key: String, in baseDirectory: URL? = SidecarStore.storageDirectory) -> URL {
         let base = resolveBaseDirectory(baseDirectory)
         return masksDirectory(in: base)
@@ -71,6 +79,18 @@ public enum MaskStore {
             try fm.moveItem(at: tempURL, to: target)
         }
 
+        let linearCI = makeLinearMaskCIImage(from: grayImage)
+        memoryCache.set(memoryKey(key, base: base), value: linearCI)
+    }
+
+    /// Updates the in-memory GPU mask cache immediately without touching disk (for 60fps brush strokes).
+    public static func updateMemoryMask(
+        _ maskCGImage: CGImage,
+        forKey key: String,
+        in baseDirectory: URL? = SidecarStore.storageDirectory
+    ) {
+        let base = resolveBaseDirectory(baseDirectory)
+        let grayImage = convertToSingleChannelGray(maskCGImage) ?? maskCGImage
         let linearCI = makeLinearMaskCIImage(from: grayImage)
         memoryCache.set(memoryKey(key, base: base), value: linearCI)
     }

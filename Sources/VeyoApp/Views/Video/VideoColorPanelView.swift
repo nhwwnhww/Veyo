@@ -246,9 +246,9 @@ private struct VideoColorInspectorContent: View {
             onReset: { workspace.resetActiveColorManagement() }
         ) {
             if let hint = sourceClip?.metadata?.logProfileHint,
-               hint == .canonLog3Probable,
+               (hint == .canonLog3Probable || hint == .appleLogConfirmed),
                !activeGrade.inputSpace.isLog {
-                clog3SuggestionBanner
+                logSuggestionBanner(for: hint)
             }
 
             inspectorRow("Input Space") {
@@ -310,16 +310,17 @@ private struct VideoColorInspectorContent: View {
         }
     }
 
-    private var clog3SuggestionBanner: some View {
-        HStack(spacing: 8) {
+    private func logSuggestionBanner(for hint: LogProfileHint) -> some View {
+        let isAppleLog = (hint == .appleLogConfirmed)
+        return HStack(spacing: 8) {
             Image(systemName: "sparkles")
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(.orange)
             VStack(alignment: .leading, spacing: 2) {
-                Text("C-Log3 Detected")
+                Text(isAppleLog ? "Apple Log Detected" : "C-Log3 Detected")
                     .font(DevelopTheme.subheaderFont)
                     .foregroundStyle(DevelopTheme.labelPrimary)
-                Text("10-bit 4:2:2 Canon profile")
+                Text(isAppleLog ? "10-bit BT.2020 Apple Log profile" : "10-bit 4:2:2 Canon profile")
                     .font(.system(size: 10))
                     .foregroundStyle(DevelopTheme.labelSecondary)
             }

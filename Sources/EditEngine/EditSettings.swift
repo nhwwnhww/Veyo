@@ -954,6 +954,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
     public var lensVignettingAmount: Double = 100.0
     public var vignetteAmount: Double = 0.0
     public var grainAmount: Double = 0.0
+    public var bloomAmount: Double = 0.0
     public var crop: CropSettings = .none
     public var masks: [MaskLayer] = []
 
@@ -1016,7 +1017,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         case colorNoiseReduction, colorNoiseDetail, colorNoiseSmoothness
         case lensCorrection
         case lensProfileID, removeChromaticAberration, lensDistortionAmount, lensVignettingAmount
-        case vignetteAmount, grainAmount
+        case vignetteAmount, grainAmount, bloomAmount
         case crop
         case masks
     }
@@ -1061,6 +1062,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         self.lensVignettingAmount = try c.decodeIfPresent(Double.self, forKey: .lensVignettingAmount) ?? 100.0
         self.vignetteAmount = try c.decodeIfPresent(Double.self, forKey: .vignetteAmount) ?? 0.0
         self.grainAmount = try c.decodeIfPresent(Double.self, forKey: .grainAmount) ?? 0.0
+        self.bloomAmount = min(100.0, max(0.0, try c.decodeIfPresent(Double.self, forKey: .bloomAmount) ?? 0.0))
         self.crop = try c.decodeIfPresent(CropSettings.self, forKey: .crop) ?? .none
         self.masks = try c.decodeIfPresent([MaskLayer].self, forKey: .masks) ?? []
     }
@@ -1184,6 +1186,7 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
             result.lensVignettingAmount = source.lensVignettingAmount
             result.vignetteAmount = source.vignetteAmount
             result.grainAmount = source.grainAmount
+            result.bloomAmount = source.bloomAmount
         }
         if crop {
             result.crop = source.crop
@@ -1198,11 +1201,25 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
 public struct Preset: Codable, Identifiable, Equatable, Sendable {
     public var id: String
     public var name: String
+    public var category: String
     public var settings: EditSettings
 
-    public init(id: String, name: String, settings: EditSettings) {
+    public init(id: String, name: String, category: String = "Classic", settings: EditSettings) {
         self.id = id
         self.name = name
+        self.category = category
         self.settings = settings
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, category, settings
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try c.decode(String.self, forKey: .id)
+        self.name = try c.decode(String.self, forKey: .name)
+        self.category = try c.decodeIfPresent(String.self, forKey: .category) ?? "Classic"
+        self.settings = try c.decode(EditSettings.self, forKey: .settings)
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import DevelopPanels
 import EditEngine
 import SwiftUI
 
@@ -38,7 +39,7 @@ struct WorkspaceSetupSheet: View {
             HStack(spacing: 10) {
                 Image(systemName: "folder.badge.gearshape")
                     .font(.system(size: 22))
-                    .foregroundColor(.accentColor)
+                    .foregroundColor(DevelopTheme.accent)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Choose \(BrandIdentity.displayName) Data Folder")
                         .font(.system(size: 16, weight: .semibold))

@@ -22,7 +22,146 @@ public enum ExportError: Error, LocalizedError, Sendable {
     }
 }
 
+public enum ExportScenarioPreset: String, CaseIterable, Identifiable, Sendable {
+    case originalHighQuality
+    case socialDirect
+    case quickShare
+    case custom
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .originalHighQuality: "原图高画质"
+        case .socialDirect: "社交直出"
+        case .quickShare: "快速分享"
+        case .custom: "自定义"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .originalHighQuality: "原尺寸 · Display P3 · JPEG 95%"
+        case .socialDirect: "2560px · sRGB · JPEG 88% · 无定位"
+        case .quickShare: "1600px · sRGB · JPEG 78% · 轻量"
+        case .custom: "按下方详细参数导出"
+        }
+    }
+
+    public func apply(to options: inout ExportOptions) {
+        switch self {
+        case .originalHighQuality:
+            options.format = .jpeg
+            options.quality = 0.95
+            options.colorSpace = .displayP3
+            options.longEdge = nil
+            options.includeMetadata = true
+        case .socialDirect:
+            options.format = .jpeg
+            options.quality = 0.88
+            options.colorSpace = .sRGB
+            options.longEdge = 2560
+            options.includeMetadata = false
+        case .quickShare:
+            options.format = .jpeg
+            options.quality = 0.78
+            options.colorSpace = .sRGB
+            options.longEdge = 1600
+            options.includeMetadata = false
+        case .custom:
+            break
+        }
+    }
+
+    public static func detect(from options: ExportOptions) -> ExportScenarioPreset {
+        if options.format == .jpeg &&
+            abs(options.quality - 0.95) < 0.01 &&
+            options.colorSpace == .displayP3 &&
+            options.longEdge == nil &&
+            options.includeMetadata == true {
+            return .originalHighQuality
+        }
+        if options.format == .jpeg &&
+            abs(options.quality - 0.88) < 0.01 &&
+            options.colorSpace == .sRGB &&
+            options.longEdge == 2560 &&
+            options.includeMetadata == false {
+            return .socialDirect
+        }
+        if options.format == .jpeg &&
+            abs(options.quality - 0.78) < 0.01 &&
+            options.colorSpace == .sRGB &&
+            options.longEdge == 1600 &&
+            options.includeMetadata == false {
+            return .quickShare
+        }
+        return .custom
+    }
+}
+
 public enum Exporter {
+    public static func estimatedOutputDimensions(
+        nativeSize: CGSize,
+        crop: CropSettings,
+        longEdge: Int?
+    ) -> CGSize {
+        guard nativeSize.width > 0, nativeSize.height > 0 else {
+            return CGSize(width: 4000, height: 3000)
+        }
+        let turns = ((crop.quarterTurns % 4) + 4) % 4
+        let oriented = (turns % 2 == 1)
+            ? CGSize(width: nativeSize.height, height: nativeSize.width)
+            : nativeSize
+        var w = max(1.0, (oriented.width * max(0.01, crop.rect.width)).rounded())
+        var h = max(1.0, (oriented.height * max(0.01, crop.rect.height)).rounded())
+
+        if let targetLong = longEdge, targetLong > 0 {
+            let currentLong = max(w, h)
+            if currentLong > 0 {
+                let scale = CGFloat(targetLong) / currentLong
+                if abs(scale - 1.0) > 1e-4 {
+                    if w >= h {
+                        w = CGFloat(targetLong)
+                        h = max(1.0, (h * scale).rounded())
+                    } else {
+                        h = CGFloat(targetLong)
+                        w = max(1.0, (w * scale).rounded())
+                    }
+                }
+            }
+        }
+        return CGSize(width: w, height: h)
+    }
+
+    public static func estimatedFileSizeBytes(
+        outputDimensions: CGSize,
+        options: ExportOptions
+    ) -> Int64 {
+        let pixels = max(1.0, Double(outputDimensions.width * outputDimensions.height))
+        let q = min(1.0, max(0.1, options.quality))
+        let bytesPerPixel: Double
+        switch options.format {
+        case .jpeg:
+            bytesPerPixel = 0.07 + 0.56 * pow(q, 2.35)
+        case .heic:
+            bytesPerPixel = 0.045 + 0.30 * pow(q, 2.2)
+        case .png:
+            bytesPerPixel = 3.2
+        case .tiff16:
+            bytesPerPixel = 4.6
+        }
+        let metadataOverhead: Double = options.includeMetadata ? 32_000.0 : 4_000.0
+        return Int64((pixels * bytesPerPixel + metadataOverhead).rounded())
+    }
+
+    public static func formattedByteCount(_ bytes: Int64) -> String {
+        let formatter = ByteCountFormatter()
+        formatter.allowedUnits = [.useKB, .useMB, .useGB]
+        formatter.countStyle = .file
+        formatter.includesUnit = true
+        formatter.isAdaptive = true
+        return formatter.string(fromByteCount: max(0, bytes))
+    }
     public static func export(
         source: RawImageSource,
         settings: EditSettings,

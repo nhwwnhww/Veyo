@@ -6,6 +6,8 @@ struct MaskingSection: View {
     @Binding var selectedMaskID: UUID?
     @Binding var hoveredMaskID: UUID?
     @Binding var showMaskOverlay: Bool
+    @Binding var brushSettings: MaskBrushSettings
+    @Binding var isBoxSelectActive: Bool
     let isGeneratingMask: Bool
     let onCreateMask: (MaskKind) -> Void
     let onMasksMutated: (String) -> Void
@@ -39,6 +41,32 @@ struct MaskingSection: View {
         VStack(alignment: .leading, spacing: 10) {
             createAndOverlayHeader
 
+            if isBoxSelectActive {
+                HStack(spacing: 6) {
+                    Image(systemName: "rectangle.dashed")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(DevelopTheme.accent)
+                    Text("在画布上拖拽框选物体")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(DevelopTheme.labelPrimary)
+                    Spacer()
+                    Button("取消") {
+                        isBoxSelectActive = false
+                    }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 6)
+                .background(DevelopTheme.accent.opacity(0.14))
+                .clipShape(RoundedRectangle(cornerRadius: 5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(DevelopTheme.accent.opacity(0.55), lineWidth: 0.75)
+                )
+            }
+
             if masks.isEmpty {
                 emptyState
             } else {
@@ -46,6 +74,8 @@ struct MaskingSection: View {
             }
 
             if let maskBinding = activeMaskBinding {
+                Divider().background(DevelopTheme.divider)
+                brushToolsSection
                 Divider().background(DevelopTheme.divider)
                 selectedMaskControls(mask: maskBinding)
             }
@@ -56,6 +86,20 @@ struct MaskingSection: View {
     private var createAndOverlayHeader: some View {
         HStack(spacing: 8) {
             Menu {
+                Button {
+                    onCreateMask(.objectBox)
+                } label: {
+                    Label("智能框选 (Box Select)", systemImage: MaskKind.objectBox.systemImageName)
+                }
+
+                Button {
+                    onCreateMask(.brush)
+                } label: {
+                    Label("画笔蒙版 (Brush)", systemImage: MaskKind.brush.systemImageName)
+                }
+
+                Divider()
+
                 Button {
                     onCreateMask(.subject)
                 } label: {
@@ -133,7 +177,7 @@ struct MaskingSection: View {
             Text("No Masks Created")
                 .font(.system(size: 11.5, weight: .medium))
                 .foregroundStyle(DevelopTheme.labelSecondary)
-            Text("Use + Create Mask to isolate Subject, Background, People, or Sky for local edits.")
+            Text("Use + Create Mask to paint a Brush mask or isolate Subject, Background, People, or Sky.")
                 .font(.system(size: 10))
                 .foregroundStyle(DevelopTheme.labelMuted)
                 .multilineTextAlignment(.center)
@@ -149,6 +193,126 @@ struct MaskingSection: View {
         VStack(spacing: 4) {
             ForEach(masks) { mask in
                 maskRow(mask)
+            }
+        }
+    }
+
+    private var brushToolsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Button {
+                    brushSettings.isActive.toggle()
+                    if brushSettings.isActive {
+                        showMaskOverlay = true
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "paintbrush.pointed.fill")
+                            .font(.system(size: 10.5))
+                        Text(brushSettings.isActive ? "正在画笔涂抹（点击完成）" : "画笔微调蒙版")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(brushSettings.isActive ? DevelopTheme.accentForeground : DevelopTheme.labelPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 5)
+                    .background(brushSettings.isActive ? DevelopTheme.accent : DevelopTheme.wellBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(brushSettings.isActive ? DevelopTheme.accent : DevelopTheme.border, lineWidth: 0.8)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("在画布上手动添加或擦除当前选中蒙版区域（支持 AI 蒙版二次精修）")
+            }
+
+            if brushSettings.isActive {
+                // Mode: + Add / - Erase
+                HStack(spacing: 4) {
+                    ForEach(MaskBrushMode.allCases) { mode in
+                        let selected = (brushSettings.mode == mode)
+                        Button {
+                            brushSettings.mode = mode
+                        } label: {
+                            Text(mode.title)
+                                .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                                .foregroundStyle(selected ? .white : DevelopTheme.labelSecondary)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 4)
+                                .background(
+                                    selected
+                                        ? (mode == .add ? DevelopTheme.accent.opacity(0.85) : Color(red: 0.80, green: 0.22, blue: 0.24))
+                                        : DevelopTheme.wellBackground
+                                )
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                // Style: Fine Brush vs Auto Mask Edge-Snapping
+                HStack(spacing: 4) {
+                    ForEach(MaskBrushStyle.allCases) { style in
+                        let selected = (brushSettings.style == style)
+                        Button {
+                            brushSettings.style = style
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: style == .autoMask ? "wand.and.rays" : "scribble.variable")
+                                    .font(.system(size: 9.5))
+                                Text(style.title)
+                                    .font(.system(size: 10.5, weight: selected ? .semibold : .medium))
+                            }
+                            .foregroundStyle(selected ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 4)
+                            .background(selected ? DevelopTheme.accentSoft : DevelopTheme.wellBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(selected ? DevelopTheme.accent.opacity(0.75) : DevelopTheme.border.opacity(0.6), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help(style == .autoMask ? "自动检测色彩与明度边界，涂抹时吸附边缘不溢出" : "平滑柔边画笔自由涂抹")
+                    }
+                }
+
+                ParameterSlider(
+                    title: "画笔大小",
+                    value: Binding(
+                        get: { brushSettings.size * 100.0 },
+                        set: { brushSettings.size = min(0.30, max(0.01, $0 / 100.0)) }
+                    ),
+                    range: 1...30,
+                    defaultValue: 8,
+                    step: 0.5,
+                    decimals: 1,
+                    unitSuffix: "%",
+                    onEditingChanged: { _ in }
+                )
+
+                ParameterSlider(
+                    title: "画笔羽化",
+                    value: $brushSettings.feather,
+                    range: 0...100,
+                    defaultValue: 50,
+                    step: 1,
+                    decimals: 0,
+                    unitSuffix: "%",
+                    onEditingChanged: { _ in }
+                )
+
+                ParameterSlider(
+                    title: "流量",
+                    value: $brushSettings.flow,
+                    range: 10...100,
+                    defaultValue: 80,
+                    step: 1,
+                    decimals: 0,
+                    unitSuffix: "%",
+                    onEditingChanged: { _ in }
+                )
             }
         }
     }
@@ -373,8 +537,11 @@ struct MaskingSection: View {
             ParameterSlider(title: "Shadows", value: mask.adjustments.shadows, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
             ParameterSlider(title: "Whites", value: mask.adjustments.whites, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
             ParameterSlider(title: "Blacks", value: mask.adjustments.blacks, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
-            ParameterSlider(title: "Saturation", value: mask.adjustments.saturation, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
+            ParameterSlider(title: "Texture", value: mask.adjustments.texture, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
             ParameterSlider(title: "Clarity", value: mask.adjustments.clarity, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
+            ParameterSlider(title: "Dehaze", value: mask.adjustments.dehaze, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
+            ParameterSlider(title: "Vibrance", value: mask.adjustments.vibrance, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
+            ParameterSlider(title: "Saturation", value: mask.adjustments.saturation, range: -100...100, defaultValue: 0, step: 1, decimals: 0, showPlusSign: true, onEditingChanged: onEditingChanged)
         }
     }
 
@@ -397,6 +564,9 @@ struct MaskingSection: View {
         masks.remove(at: idx)
         if selectedMaskID == id {
             selectedMaskID = masks.isEmpty ? nil : masks[min(idx, masks.count - 1)].id
+        }
+        if masks.isEmpty {
+            brushSettings.isActive = false
         }
         onMasksMutated("Delete Mask: \(name)")
     }

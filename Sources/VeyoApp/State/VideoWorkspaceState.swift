@@ -707,14 +707,21 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     private func applyAutoLogInputIfUntouched(to item: VideoItem, metadata: VideoAssetMetadata) {
-        guard metadata.logProfileHint == .canonLog3Probable || metadata.logProfileHint == .canonLog3Confirmed,
+        guard metadata.logProfileHint != .none,
               item.grade.isDefault else {
             return
         }
-        let suggestedInput: VideoInputColorSpace =
-            (metadata.colorPrimaries?.contains("2020") == true)
-            ? .canonLog3Rec2020Gamut
-            : .canonLog3CinemaGamut
+        let suggestedInput: VideoInputColorSpace
+        switch metadata.logProfileHint {
+        case .appleLogConfirmed:
+            suggestedInput = .appleLog
+        case .canonLog3Probable, .canonLog3Confirmed:
+            suggestedInput = (metadata.colorPrimaries?.contains("2020") == true)
+                ? .canonLog3Rec2020Gamut
+                : .canonLog3CinemaGamut
+        case .none:
+            return
+        }
 
         var updated = item.grade
         updated.inputSpace = suggestedInput
@@ -1601,10 +1608,14 @@ final class VideoWorkspaceState: ObservableObject {
             mutate(&clips[idx].grade)
             if clips[idx].grade.inputSpace.isLog,
                let source = sourceVideo(for: clips[idx]),
-               var meta = source.metadata,
-               meta.logProfileHint != .canonLog3Confirmed {
-                meta.logProfileHint = .canonLog3Confirmed
-                source.metadata = meta
+               var meta = source.metadata {
+                let confirmedHint: LogProfileHint = (clips[idx].grade.inputSpace == .appleLog)
+                    ? .appleLogConfirmed
+                    : .canonLog3Confirmed
+                if meta.logProfileHint != confirmedHint {
+                    meta.logProfileHint = confirmedHint
+                    source.metadata = meta
+                }
             }
             if clips[idx].id == playingTimelineClipID {
                 updatedPlayingClip = clips[idx]
@@ -1776,9 +1787,14 @@ final class VideoWorkspaceState: ObservableObject {
     func applySuggestedCanonLog3Input() {
         let targetClip = activeTimelineClip
         let source = targetClip.flatMap { sourceVideo(for: $0) } ?? activeVideo
-        let suggested: VideoInputColorSpace = (source?.metadata?.colorPrimaries?.contains("2020") == true)
-            ? .canonLog3Rec2020Gamut
-            : .canonLog3CinemaGamut
+        let suggested: VideoInputColorSpace
+        if source?.metadata?.logProfileHint == .appleLogConfirmed {
+            suggested = .appleLog
+        } else if source?.metadata?.colorPrimaries?.contains("2020") == true {
+            suggested = .canonLog3Rec2020Gamut
+        } else {
+            suggested = .canonLog3CinemaGamut
+        }
         updateActiveTimelineGrade { $0.inputSpace = suggested }
     }
 
@@ -1918,10 +1934,14 @@ final class VideoWorkspaceState: ObservableObject {
             clips[idx].grade = copied.grade
             if copied.grade.inputSpace.isLog,
                let source = sourceVideo(for: clips[idx]),
-               var meta = source.metadata,
-               meta.logProfileHint != .canonLog3Confirmed {
-                meta.logProfileHint = .canonLog3Confirmed
-                source.metadata = meta
+               var meta = source.metadata {
+                let confirmedHint: LogProfileHint = (copied.grade.inputSpace == .appleLog)
+                    ? .appleLogConfirmed
+                    : .canonLog3Confirmed
+                if meta.logProfileHint != confirmedHint {
+                    meta.logProfileHint = confirmedHint
+                    source.metadata = meta
+                }
             }
             if clips[idx].id == playingTimelineClipID {
                 updatedPlayingClip = clips[idx]

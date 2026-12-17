@@ -302,8 +302,8 @@ private struct MediaBinClipCard: View {
                             .cornerRadius(3)
                     }
 
-                    if clip.grade.inputSpace.isLog || (clip.metadata?.logProfileHint ?? .none) != .none {
-                        Text("C-Log3")
+                    if let logBadge = clip.grade.inputSpace.logBadgeText ?? clip.metadata?.logProfileHint.badgeText {
+                        Text(logBadge)
                             .font(.system(size: 8.5, weight: .bold))
                             .foregroundStyle(.black)
                             .padding(.horizontal, 4)

@@ -1,3 +1,4 @@
+import DevelopPanels
 import EditEngine
 import SwiftUI
 import UniformTypeIdentifiers
@@ -50,12 +51,12 @@ struct ContentView: View {
                     }
                 }
             }
-            .background(appState.isFullscreenPreview ? Color.black : Color(white: 0.12))
+            .background(appState.isFullscreenPreview ? Color.black : DevelopTheme.canvasBackground)
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 8)
-                    .stroke(Color.accentColor, lineWidth: 3)
-                    .background(Color.accentColor.opacity(0.08))
+                    .stroke(DevelopTheme.accent, lineWidth: 3)
+                    .background(DevelopTheme.accent.opacity(0.10))
                     .padding(6)
                     .allowsHitTesting(false)
             }
@@ -63,6 +64,7 @@ struct ContentView: View {
             KeyboardShortcutMonitor(appState: appState)
                 .frame(width: 0, height: 0)
         }
+        .tint(DevelopTheme.accent)
         .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers: providers)
         }

@@ -4,6 +4,7 @@ import Foundation
 public enum VideoInputColorSpace: String, Codable, CaseIterable, Identifiable, Sendable {
     case rec709
     case rec2020
+    case appleLog
     case canonLog3CinemaGamut
     case canonLog3Rec2020Gamut
     case canonLog3Rec709Gamut
@@ -14,6 +15,7 @@ public enum VideoInputColorSpace: String, Codable, CaseIterable, Identifiable, S
         switch self {
         case .rec709: "Rec.709"
         case .rec2020: "Rec.2020"
+        case .appleLog: "Apple Log / BT.2020"
         case .canonLog3CinemaGamut: "Canon Log 3 / Cinema Gamut"
         case .canonLog3Rec2020Gamut: "Canon Log 3 / BT.2020 Gamut"
         case .canonLog3Rec709Gamut: "Canon Log 3 / BT.709 Gamut"
@@ -22,8 +24,16 @@ public enum VideoInputColorSpace: String, Codable, CaseIterable, Identifiable, S
 
     public var isLog: Bool {
         switch self {
-        case .canonLog3CinemaGamut, .canonLog3Rec2020Gamut, .canonLog3Rec709Gamut: true
+        case .appleLog, .canonLog3CinemaGamut, .canonLog3Rec2020Gamut, .canonLog3Rec709Gamut: true
         case .rec709, .rec2020: false
+        }
+    }
+
+    public var logBadgeText: String? {
+        switch self {
+        case .appleLog: "Apple Log"
+        case .canonLog3CinemaGamut, .canonLog3Rec2020Gamut, .canonLog3Rec709Gamut: "C-Log3"
+        case .rec709, .rec2020: nil
         }
     }
 }

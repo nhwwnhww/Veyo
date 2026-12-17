@@ -12,6 +12,7 @@ final class ZoomController: ObservableObject {
     struct Viewport: Equatable {
         var zoomScale: CGFloat
         var panOffset: CGSize
+        var isInteracting: Bool = false
     }
 
     @Published var zoomScale: CGFloat = 1.0 {
@@ -22,11 +23,16 @@ final class ZoomController: ObservableObject {
     @Published var panOffset: CGSize = .zero {
         didSet { emitViewportIfNeeded() }
     }
+    /// Non-published viewport interaction flag so toggling it never triggers SwiftUI body diffing.
+    var isInteracting: Bool = false {
+        didSet { emitViewportIfNeeded() }
+    }
     var dragStartPan: CGSize = .zero
 
     let viewportSubject = PassthroughSubject<Viewport, Never>()
     private var batchDepth: Int = 0
-    private var lastEmittedViewport = Viewport(zoomScale: 1.0, panOffset: .zero)
+    private var lastEmittedViewport = Viewport(zoomScale: 1.0, panOffset: .zero, isInteracting: false)
+    private var scrollIdleResetTask: Task<Void, Never>?
 
     func updateViewport(_ mutate: (ZoomController) -> Void) {
         batchDepth += 1
@@ -35,9 +41,27 @@ final class ZoomController: ObservableObject {
         emitViewportIfNeeded()
     }
 
+    func markTransientScrollInteraction() {
+        if !isInteracting {
+            isInteracting = true
+        }
+        scrollIdleResetTask?.cancel()
+        scrollIdleResetTask = Task { [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(120))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled else { return }
+            if self.isInteracting && !self.isPinchingZoom {
+                self.isInteracting = false
+            }
+        }
+    }
+
     private func emitViewportIfNeeded() {
         guard batchDepth == 0 else { return }
-        let current = Viewport(zoomScale: zoomScale, panOffset: panOffset)
+        let current = Viewport(zoomScale: zoomScale, panOffset: panOffset, isInteracting: isInteracting)
         guard current != lastEmittedViewport else { return }
         lastEmittedViewport = current
         viewportSubject.send(current)
@@ -235,6 +259,9 @@ final class AppState: ObservableObject {
                         selectedMaskID = activePhoto?.settings.masks.first?.id
                     }
                 } else {
+                    maskBrushSettings.isActive = false
+                    isMaskBoxSelectActive = false
+                    activeBrushStroke = nil
                     scheduleDetailLoupeRender(immediate: true)
                 }
                 refreshDisplayOverlay()
@@ -387,7 +414,25 @@ final class AppState: ObservableObject {
         }
     }
     @Published var isGeneratingMask: Bool = false
+    @Published var maskBrushSettings: MaskBrushSettings = MaskBrushSettings() {
+        didSet {
+            if maskBrushSettings.isActive && isMaskBoxSelectActive {
+                isMaskBoxSelectActive = false
+            }
+        }
+    }
+    @Published var isMaskBoxSelectActive: Bool = false {
+        didSet {
+            if isMaskBoxSelectActive && maskBrushSettings.isActive {
+                maskBrushSettings.isActive = false
+                activeBrushStroke = nil
+            }
+        }
+    }
     @Published var lensProfiles: [LensProfile] = []
+    @Published var activePresetID: String? = nil
+    @Published var presetIntensity: Double = 1.0
+    private var presetBaselineSettings: EditSettings? = nil
 
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
@@ -523,6 +568,18 @@ final class AppState: ObservableObject {
     private var navigatorPreviewTask: Task<Void, Never>?
     private var detailLoupeTask: Task<Void, Never>?
     private var maskGenerationTask: Task<Void, Never>?
+    private struct MaskBrushStrokeSession {
+        let photoID: UUID
+        let maskID: UUID
+        let cacheKey: String
+        let width: Int
+        let height: Int
+        var maskBytes: [UInt8]
+        var guideRGBA: [UInt8]?
+        var lastNormPoint: CGPoint
+        var lastFlushTime: CFAbsoluteTime
+    }
+    private var activeBrushStroke: MaskBrushStrokeSession?
     private var fullQualityRenderedKey: FullQualityKey?
     private var renderGeneration: UInt64 = 0
     private var lastHistogramTime: CFAbsoluteTime = 0
@@ -1084,6 +1141,12 @@ final class AppState: ObservableObject {
         hoveredMaskID = nil
         showMaskOverlay = false
         isMaskingMode = false
+        maskBrushSettings.isActive = false
+        isMaskBoxSelectActive = false
+        activeBrushStroke = nil
+        activePresetID = nil
+        presetIntensity = 1.0
+        presetBaselineSettings = nil
 
         videoWorkspace.resetForCatalogLoad()
 
@@ -2347,7 +2410,13 @@ final class AppState: ObservableObject {
         detailLoupeImage = nil
         hoveredMaskID = nil
         showMaskOverlay = false
+        maskBrushSettings.isActive = false
+        isMaskBoxSelectActive = false
+        activeBrushStroke = nil
         selectedMaskID = activePhoto?.settings.masks.first?.id
+        activePresetID = nil
+        presetIntensity = 1.0
+        presetBaselineSettings = nil
         if activeModule == .develop {
             histogram = nil
             if let photo = activePhoto {
@@ -2459,15 +2528,68 @@ final class AppState: ObservableObject {
         }
         guard !isGeneratingMask else { return }
 
-        maskGenerationTask?.cancel()
-        isGeneratingMask = true
-        isMaskingMode = true
-        if areSidebarsHidden { areSidebarsHidden = false }
-
         let targetPhotoID = photo.id
         let workspaceDir = self.workspaceDirectory
         let existingCount = photo.settings.masks.filter { $0.kind == kind }.count
         let layerName = existingCount == 0 ? kind.defaultName : "\(kind.defaultName) \(existingCount + 1)"
+
+        if kind == .objectBox {
+            isMaskingMode = true
+            if areSidebarsHidden { areSidebarsHidden = false }
+            maskBrushSettings.isActive = false
+            activeBrushStroke = nil
+            isMaskBoxSelectActive = true
+            showToast("在画布上拖拽框选要抠取的物体")
+            return
+        }
+
+        if kind == .brush {
+            isMaskingMode = true
+            isMaskBoxSelectActive = false
+            if areSidebarsHidden { areSidebarsHidden = false }
+
+            let rawNative = effectiveNativeSize(for: photo) ?? renderedImageSize
+            let nativeSize = (rawNative.width > 1 && rawNative.height > 1)
+                ? rawNative
+                : CGSize(width: 1400, height: 933)
+            let dims = MaskBrushEngine.resolvedMaskDimensions(for: nativeSize)
+            let maskID = UUID()
+            let cacheKey = MaskStore.brushCacheKey(photoID: targetPhotoID, maskID: maskID)
+
+            if let blankCG = MaskBrushEngine.createBlankMask(width: dims.width, height: dims.height) {
+                MaskStore.updateMemoryMask(blankCG, forKey: cacheKey, in: workspaceDir)
+                Task.detached(priority: .utility) {
+                    try? MaskStore.saveMask(blankCG, forKey: cacheKey, in: workspaceDir)
+                }
+            }
+
+            let layer = MaskLayer(
+                id: maskID,
+                name: layerName,
+                kind: .brush,
+                maskCacheKey: cacheKey,
+                isEnabled: true,
+                isInverted: false
+            )
+            photo.settings.masks.append(layer)
+            photo.recordHistory(label: "Add Mask: \(layer.name)", newSettings: photo.settings)
+            selectedMaskID = layer.id
+            showMaskOverlay = true
+            maskBrushSettings.isActive = true
+            maskBrushSettings.mode = .add
+            scheduleSidecarSave(for: photo)
+            scheduleCatalogSave()
+            objectWillChange.send()
+            scheduleRender(immediatePreview: true)
+            refreshDisplayOverlay()
+            showToast("已创建画笔蒙版：在画布上涂抹")
+            return
+        }
+
+        maskGenerationTask?.cancel()
+        isGeneratingMask = true
+        isMaskingMode = true
+        if areSidebarsHidden { areSidebarsHidden = false }
 
         maskGenerationTask = Task { [weak self] in
             guard let self else { return }
@@ -2540,6 +2662,312 @@ final class AppState: ObservableObject {
             scheduleRender(immediatePreview: true)
             refreshDisplayOverlay()
         }
+    }
+
+    // MARK: - Interactive Mask Brush
+
+    func maskBrushDiameterInCanvasPoints(canvasSize: CGSize) -> CGFloat {
+        let imgSize = currentCanvasCIImage?.extent.size ?? renderedImageSize
+        guard imgSize.width > 1, imgSize.height > 1, canvasSize.width > 1, canvasSize.height > 1 else {
+            return max(12.0, CGFloat(maskBrushSettings.size) * 400.0)
+        }
+        let padding: CGFloat = isFullscreenPreview ? 8 : 20
+        let fitted = developFittedRect(imageSize: imgSize, in: canvasSize, padding: padding)
+        let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
+        let displaySize = CGSize(width: fitted.width * effectiveScale, height: fitted.height * effectiveScale)
+        return max(8.0, CGFloat(maskBrushSettings.size) * max(displaySize.width, displaySize.height))
+    }
+
+    private func normalizedMaskPoint(
+        forCanvasPoint localPt: CGPoint,
+        canvasSize: CGSize,
+        crop: CropSettings
+    ) -> CGPoint? {
+        guard let img = currentCanvasCIImage,
+              !img.extent.isEmpty,
+              !img.extent.isInfinite,
+              canvasSize.width > 1,
+              canvasSize.height > 1 else {
+            return nil
+        }
+        let imgSize = img.extent.size
+        guard imgSize.width >= 1, imgSize.height >= 1 else { return nil }
+
+        let padding: CGFloat = isFullscreenPreview ? 8 : 20
+        let fitted = developFittedRect(imageSize: imgSize, in: canvasSize, padding: padding)
+        let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
+        let displaySize = CGSize(width: fitted.width * effectiveScale, height: fitted.height * effectiveScale)
+        let activePan: CGSize = effectiveScale > 1.005
+            ? developClampedPan(zoomState.panOffset, displaySize: displaySize, canvasSize: canvasSize)
+            : .zero
+
+        let cx = canvasSize.width * 0.5 + activePan.width
+        let cy = canvasSize.height * 0.5 + activePan.height
+        let dispOriginX = cx - displaySize.width * 0.5
+        let dispOriginY = cy - displaySize.height * 0.5
+
+        var normX = (localPt.x - dispOriginX) / max(1.0, displaySize.width)
+        var normYTopDown = (localPt.y - dispOriginY) / max(1.0, displaySize.height)
+        guard normX >= -0.05 && normX <= 1.05 && normYTopDown >= -0.05 && normYTopDown <= 1.05 else {
+            return nil
+        }
+        normX = min(1.0, max(0.0, normX))
+        normYTopDown = min(1.0, max(0.0, normYTopDown))
+
+        if !crop.isIdentityRect {
+            let r = crop.rect
+            normX = min(1.0, max(0.0, r.origin.x + normX * r.size.width))
+            normYTopDown = min(1.0, max(0.0, r.origin.y + normYTopDown * r.size.height))
+        }
+        return CGPoint(x: normX, y: normYTopDown)
+    }
+
+    @discardableResult
+    func beginMaskBrushStroke(atCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> Bool {
+        guard activeModule == .develop,
+              isMaskingMode,
+              maskBrushSettings.isActive,
+              !isCropToolActive,
+              let photo = activePhoto,
+              !photo.isMissing else {
+            return false
+        }
+
+        let resolvedMask: MaskLayer?
+        if let selID = selectedMaskID,
+           let found = photo.settings.masks.first(where: { $0.id == selID }) {
+            resolvedMask = found
+        } else if let first = photo.settings.masks.first {
+            selectedMaskID = first.id
+            resolvedMask = first
+        } else {
+            resolvedMask = nil
+        }
+
+        guard let mask = resolvedMask,
+              let normPt = normalizedMaskPoint(forCanvasPoint: localPt, canvasSize: canvasSize, crop: photo.settings.crop) else {
+            return false
+        }
+
+        let rawNative = effectiveNativeSize(for: photo) ?? renderedImageSize
+        let nativeSize = (rawNative.width > 1 && rawNative.height > 1)
+            ? rawNative
+            : CGSize(width: 1400, height: 933)
+        let dims = MaskBrushEngine.resolvedMaskDimensions(for: nativeSize)
+        var bytes = MaskBrushEngine.loadEditableMaskBytes(
+            forKey: mask.maskCacheKey,
+            targetWidth: dims.width,
+            targetHeight: dims.height,
+            baseDirectory: workspaceDirectory
+        )
+
+        let guideRGBA: [UInt8]?
+        if maskBrushSettings.style == .autoMask, let canvasCI = currentCanvasCIImage {
+            guideRGBA = MaskBrushEngine.extractGuideRGBABytes(
+                from: canvasCI,
+                width: dims.width,
+                height: dims.height
+            )
+        } else {
+            guideRGBA = nil
+        }
+
+        MaskBrushEngine.paintSegment(
+            maskBytes: &bytes,
+            width: dims.width,
+            height: dims.height,
+            from: normPt,
+            to: normPt,
+            settings: maskBrushSettings,
+            guideRGBA: guideRGBA
+        )
+
+        activeBrushStroke = MaskBrushStrokeSession(
+            photoID: photo.id,
+            maskID: mask.id,
+            cacheKey: mask.maskCacheKey,
+            width: dims.width,
+            height: dims.height,
+            maskBytes: bytes,
+            guideRGBA: guideRGBA,
+            lastNormPoint: normPt,
+            lastFlushTime: 0
+        )
+        flushBrushStrokePreview(force: true)
+        return true
+    }
+
+    func continueMaskBrushStroke(toCanvasPoint localPt: CGPoint, canvasSize: CGSize) {
+        guard var session = activeBrushStroke,
+              let photo = activePhoto,
+              photo.id == session.photoID,
+              let normPt = normalizedMaskPoint(forCanvasPoint: localPt, canvasSize: canvasSize, crop: photo.settings.crop) else {
+            return
+        }
+
+        MaskBrushEngine.paintSegment(
+            maskBytes: &session.maskBytes,
+            width: session.width,
+            height: session.height,
+            from: session.lastNormPoint,
+            to: normPt,
+            settings: maskBrushSettings,
+            guideRGBA: session.guideRGBA
+        )
+        session.lastNormPoint = normPt
+        activeBrushStroke = session
+        flushBrushStrokePreview(force: false)
+    }
+
+    func endMaskBrushStroke() {
+        guard let session = activeBrushStroke else { return }
+        activeBrushStroke = nil
+
+        let workspaceDir = self.workspaceDirectory
+        if let finalCG = MaskBrushEngine.makeCGImage(from: session.maskBytes, width: session.width, height: session.height) {
+            MaskStore.updateMemoryMask(finalCG, forKey: session.cacheKey, in: workspaceDir)
+            let key = session.cacheKey
+            Task.detached(priority: .utility) {
+                try? MaskStore.saveMask(finalCG, forKey: key, in: workspaceDir)
+            }
+        }
+
+        if let photo = photos.first(where: { $0.id == session.photoID }) {
+            if let idx = photo.settings.masks.firstIndex(where: { $0.id == session.maskID }) {
+                photo.settings.masks[idx].revision &+= 1
+            }
+            photo.recordHistory(label: "Brush Mask Stroke", newSettings: photo.settings)
+            scheduleSidecarSave(for: photo)
+            if activePhotoID == photo.id {
+                scheduleRender(immediatePreview: true)
+                refreshDisplayOverlay()
+            }
+            objectWillChange.send()
+        }
+    }
+
+    func commitMaskBoxSelection(startCanvasPoint: CGPoint, endCanvasPoint: CGPoint, canvasSize: CGSize) {
+        guard activeModule == .develop,
+              let photo = activePhoto,
+              !photo.isMissing,
+              !isGeneratingMask else {
+            isMaskBoxSelectActive = false
+            return
+        }
+
+        guard let p0 = normalizedMaskPoint(forCanvasPoint: startCanvasPoint, canvasSize: canvasSize, crop: photo.settings.crop),
+              let p1 = normalizedMaskPoint(forCanvasPoint: endCanvasPoint, canvasSize: canvasSize, crop: photo.settings.crop) else {
+            showToast("请在照片画面内拖拽框选")
+            return
+        }
+
+        let normRect = CGRect(
+            x: min(p0.x, p1.x),
+            y: min(p0.y, p1.y),
+            width: abs(p1.x - p0.x),
+            height: abs(p1.y - p0.y)
+        )
+        guard normRect.width >= 0.015, normRect.height >= 0.015 else {
+            showToast("框选区域太小，请重新拖拽")
+            return
+        }
+
+        isMaskBoxSelectActive = false
+        maskGenerationTask?.cancel()
+        isGeneratingMask = true
+        isMaskingMode = true
+        if areSidebarsHidden { areSidebarsHidden = false }
+
+        let targetPhotoID = photo.id
+        let workspaceDir = self.workspaceDirectory
+        let maskID = UUID()
+        let existingCount = photo.settings.masks.filter { $0.kind == .objectBox }.count
+        let layerName = existingCount == 0 ? MaskKind.objectBox.defaultName : "\(MaskKind.objectBox.defaultName) \(existingCount + 1)"
+
+        maskGenerationTask = Task { [weak self] in
+            guard let self else { return }
+            defer { self.isGeneratingMask = false }
+
+            guard let pipeline = await self.ensureSourceLoaded(for: photo) else {
+                self.showToast("无法加载原图进行框选分割")
+                return
+            }
+            guard !Task.isCancelled else { return }
+
+            let guideCG: CGImage? = await Task.detached(priority: .userInitiated) {
+                if let uncroppedCI = try? pipeline.renderUncropped(.default, quality: .preview(maxPixelSize: 1600)),
+                   let renderedGuide = RenderContext.shared.makeCGImage(uncroppedCI) {
+                    return renderedGuide
+                }
+                return pipeline.source.embeddedPreview(maxPixelSize: 1600)
+            }.value
+
+            guard !Task.isCancelled else { return }
+            guard let guideCG else {
+                self.showToast("无法准备框选引导图")
+                return
+            }
+
+            do {
+                let cacheKey = try await MaskGenerator.generateObjectBoxMask(
+                    photoID: targetPhotoID,
+                    maskID: maskID,
+                    guideImage: guideCG,
+                    normalizedRect: normRect,
+                    baseDirectory: workspaceDir
+                )
+                guard !Task.isCancelled,
+                      let currentTarget = self.photos.first(where: { $0.id == targetPhotoID }) else {
+                    return
+                }
+                let layer = MaskLayer(
+                    id: maskID,
+                    name: layerName,
+                    kind: .objectBox,
+                    maskCacheKey: cacheKey,
+                    isEnabled: true,
+                    isInverted: false
+                )
+                currentTarget.settings.masks.append(layer)
+                currentTarget.recordHistory(label: "Add Mask: \(layer.name)", newSettings: currentTarget.settings)
+                if self.activePhotoID == targetPhotoID {
+                    self.selectedMaskID = layer.id
+                    self.showMaskOverlay = true
+                    self.scheduleRender(immediatePreview: true)
+                    self.refreshDisplayOverlay()
+                }
+                self.scheduleSidecarSave(for: currentTarget)
+                self.scheduleCatalogSave()
+                self.objectWillChange.send()
+                self.showToast("已框选生成蒙版（可用画笔微调）")
+            } catch is CancellationError {
+                return
+            } catch {
+                self.showToast(error.localizedDescription)
+            }
+        }
+    }
+
+    private func flushBrushStrokePreview(force: Bool) {
+        guard var session = activeBrushStroke else { return }
+        let now = CFAbsoluteTimeGetCurrent()
+        if !force && (now - session.lastFlushTime) < 0.033 {
+            return
+        }
+        session.lastFlushTime = now
+        activeBrushStroke = session
+
+        guard let previewCG = MaskBrushEngine.makeCGImage(from: session.maskBytes, width: session.width, height: session.height) else {
+            return
+        }
+        MaskStore.updateMemoryMask(previewCG, forKey: session.cacheKey, in: workspaceDirectory)
+        if let photo = activePhoto,
+           photo.id == session.photoID,
+           let idx = photo.settings.masks.firstIndex(where: { $0.id == session.maskID }) {
+            photo.settings.masks[idx].revision &+= 1
+        }
+        refreshDisplayOverlay()
+        scheduleRender(immediatePreview: false)
     }
 
     func toggleClippingOverlay() {
@@ -2769,14 +3197,57 @@ final class AppState: ObservableObject {
 
     func applyPreset(_ preset: Preset) {
         guard let photo = activePhoto else { return }
-        let updated = PresetLibrary.apply(preset, to: photo.settings)
+        let baseline = presetBaselineSettings ?? photo.settings
+        presetBaselineSettings = baseline
+        activePresetID = preset.id
+        presetIntensity = 1.0
+        let updated = PresetLibrary.apply(preset, to: baseline, intensity: 1.0)
+        if updated != photo.settings {
+            photo.settings = updated
+            photo.recordHistory(label: "Apply Preset: \(preset.name)", newSettings: updated)
+            objectWillChange.send()
+            scheduleRender(immediatePreview: true)
+            scheduleSidecarSave(for: photo)
+        }
+        showToast("Applied preset: \(preset.name)")
+    }
+
+    func updateActivePresetIntensity(_ newIntensity: Double) {
+        let clamped = min(1.0, max(0.0, newIntensity))
+        presetIntensity = clamped
+        guard let photo = activePhoto,
+              let presetID = activePresetID,
+              let preset = PresetLibrary.preset(withID: presetID) else {
+            return
+        }
+        let baseline = presetBaselineSettings ?? photo.settings
+        presetBaselineSettings = baseline
+        let updated = PresetLibrary.apply(preset, to: baseline, intensity: clamped)
         guard updated != photo.settings else { return }
         photo.settings = updated
-        photo.recordHistory(label: "Apply Preset: \(preset.name)", newSettings: updated)
+        if activeModule == .develop {
+            scheduleRender(immediatePreview: false)
+        }
+        scheduleSidecarSave(for: photo)
+    }
+
+    func onPresetIntensityEditingChanged(_ editing: Bool) {
+        onEditingChanged(editing)
+    }
+
+    func applySmartEnhance() {
+        guard let photo = activePhoto else { return }
+        activePresetID = nil
+        presetIntensity = 1.0
+        presetBaselineSettings = nil
+        let updated = PresetLibrary.smartEnhance(base: photo.settings, histogram: histogram)
+        guard updated != photo.settings else { return }
+        photo.settings = updated
+        photo.recordHistory(label: "Smart Enhance", newSettings: updated)
         objectWillChange.send()
         scheduleRender(immediatePreview: true)
         scheduleSidecarSave(for: photo)
-        showToast("Applied preset: \(preset.name)")
+        showToast("已应用智能优化（高光保护）")
     }
 
     func copySettings() {
@@ -3165,6 +3636,9 @@ final class AppState: ObservableObject {
     }
 
     func resetAllSettings() {
+        activePresetID = nil
+        presetIntensity = 1.0
+        presetBaselineSettings = nil
         let targets = targetPhotosForBatchAction
         guard !targets.isEmpty else { return }
         var changedCount = 0

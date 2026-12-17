@@ -1,4 +1,5 @@
 import AppKit
+import DevelopPanels
 import EditEngine
 import RawCore
 import SwiftUI
@@ -55,7 +56,7 @@ struct LibraryView: View {
                 gridContent
             }
         }
-        .background(Color(white: 0.12))
+        .background(DevelopTheme.canvasBackground)
     }
 
     private var gridContent: some View {
@@ -251,13 +252,13 @@ struct LibraryThumbnailCell: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 6)
-            .background(Color(white: 0.16))
+            .background(DevelopTheme.panelBackground)
         }
         .cornerRadius(6)
         .overlay(
             RoundedRectangle(cornerRadius: 6)
                 .stroke(
-                    isActive ? Color.accentColor : (isSelected ? Color(white: 0.65) : Color(white: 0.24)),
+                    isActive ? DevelopTheme.accent : (isSelected ? DevelopTheme.labelSecondary.opacity(0.65) : DevelopTheme.surfaceSlate),
                     lineWidth: isActive ? 2.5 : (isSelected ? 1.5 : 1)
                 )
         )

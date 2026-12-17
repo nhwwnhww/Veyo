@@ -545,10 +545,19 @@ public final class VideoMetadataExtractor: VideoMetadataExtracting, Sendable {
             return .none
         }
 
-        // Explicit Canon Log 3 atom or transfer tag.
+        // Explicit Apple Log transfer tag or metadata atom (iPhone 15/16 Pro ProRes/HEVC Apple Log).
         let allTextLower = ([cameraMake, cameraModel].compactMap { $0 } + metadataStrings)
             .joined(separator: " ")
             .lowercased()
+        if transferLower.contains("applelog") ||
+            transferLower.contains("apple_log") ||
+            transferLower.contains("apple log") ||
+            allTextLower.contains("applelog") ||
+            allTextLower.contains("apple log") {
+            return .appleLogConfirmed
+        }
+
+        // Explicit Canon Log 3 atom or transfer tag.
         if transferLower.contains("canonlog3") ||
             transferLower.contains("c-log3") ||
             allTextLower.contains("canonlog3") ||

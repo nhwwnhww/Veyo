@@ -1,3 +1,4 @@
+import DevelopPanels
 import EditEngine
 import SwiftUI
 
@@ -21,10 +22,10 @@ struct TopBarView: View {
                                 Text(mode.displayName)
                                     .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
                             }
-                            .foregroundColor(isSelected ? .white : Color(white: 0.65))
+                            .foregroundColor(isSelected ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
                             .padding(.horizontal, 10)
                             .padding(.vertical, 4)
-                            .background(isSelected ? Color(white: 0.32) : Color.clear)
+                            .background(isSelected ? DevelopTheme.accentSoft : Color.clear)
                             .clipShape(Capsule())
                         }
                         .buttonStyle(.plain)
@@ -32,11 +33,11 @@ struct TopBarView: View {
                     }
                 }
                 .padding(2)
-                .background(Color(white: 0.12))
+                .background(DevelopTheme.canvasBackground)
                 .clipShape(Capsule())
                 .overlay(
                     Capsule()
-                        .stroke(Color(white: 0.22), lineWidth: 1)
+                        .stroke(DevelopTheme.surfaceSlate, lineWidth: 1)
                 )
                 .fixedSize()
 
@@ -45,10 +46,10 @@ struct TopBarView: View {
                 if let status = appState.statusMessage {
                     Text(status)
                         .font(.system(size: 11, weight: .medium))
-                        .foregroundColor(Color(white: 0.9))
+                        .foregroundColor(DevelopTheme.labelPrimary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color(white: 0.25))
+                        .background(DevelopTheme.surfaceSlate)
                         .cornerRadius(4)
                         .lineLimit(1)
                         .transition(.opacity)
@@ -71,10 +72,10 @@ struct TopBarView: View {
                             Text(module.rawValue)
                                 .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
                         }
-                        .foregroundColor(isSelected ? .white : Color(white: 0.68))
+                        .foregroundColor(isSelected ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 5)
-                        .background(isSelected ? Color(white: 0.30) : Color.clear)
+                        .background(isSelected ? DevelopTheme.accentSoft : Color.clear)
                         .cornerRadius(5)
                     }
                     .buttonStyle(.plain)
@@ -82,7 +83,11 @@ struct TopBarView: View {
                 }
             }
             .padding(2)
-            .background(Color(white: 0.14))
+            .background(DevelopTheme.canvasBackground)
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .stroke(DevelopTheme.surfaceSlate, lineWidth: 1)
+            )
             .cornerRadius(7)
 
             Spacer()
@@ -106,10 +111,10 @@ struct TopBarView: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                         }
-                        .foregroundColor(Color(white: 0.72))
+                        .foregroundColor(DevelopTheme.labelSecondary)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(Color(white: 0.20))
+                        .background(DevelopTheme.surfaceSlate.opacity(0.75))
                         .cornerRadius(5)
                     }
                     .menuStyle(.borderlessButton)
@@ -129,8 +134,8 @@ struct TopBarView: View {
                             .font(.system(size: 12, weight: .medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(Color(white: 0.24))
-                            .foregroundColor(.white)
+                            .background(DevelopTheme.surfaceSlate)
+                            .foregroundColor(DevelopTheme.labelPrimary)
                             .cornerRadius(5)
                     }
                     .buttonStyle(.plain)
@@ -143,11 +148,11 @@ struct TopBarView: View {
                         appState.isExportSheetPresented = true
                     } label: {
                         Label("Export…", systemImage: "square.and.arrow.up")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(.system(size: 12, weight: .semibold))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 5)
-                            .background(exportDisabled ? Color(white: 0.20) : Color.accentColor)
-                            .foregroundColor(exportDisabled ? Color(white: 0.5) : .white)
+                            .background(exportDisabled ? DevelopTheme.surfaceSlate.opacity(0.6) : DevelopTheme.accent)
+                            .foregroundColor(exportDisabled ? DevelopTheme.labelMuted : DevelopTheme.accentForeground)
                             .cornerRadius(5)
                     }
                     .buttonStyle(.plain)
@@ -159,11 +164,11 @@ struct TopBarView: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 44)
-        .background(Color(white: 0.17))
+        .background(DevelopTheme.panelBackground)
         .overlay(
             Rectangle()
                 .frame(height: 1)
-                .foregroundColor(Color(white: 0.08)),
+                .foregroundColor(DevelopTheme.surfaceSlate),
             alignment: .bottom
         )
     }
@@ -175,7 +180,8 @@ struct TopBarView: View {
             if !appState.photos.isEmpty {
                 Text("\(appState.photos.count) photo\(appState.photos.count == 1 ? "" : "s")")
                     .font(.system(size: 11))
-                    .foregroundColor(Color(white: 0.6))
+                    .monospacedDigit()
+                    .foregroundColor(DevelopTheme.labelSecondary.opacity(0.75))
                     .padding(.leading, 2)
                     .fixedSize()
             }
@@ -184,7 +190,8 @@ struct TopBarView: View {
             if count > 0 {
                 Text("\(count) clip\(count == 1 ? "" : "s")")
                     .font(.system(size: 11))
-                    .foregroundColor(Color(white: 0.6))
+                    .monospacedDigit()
+                    .foregroundColor(DevelopTheme.labelSecondary.opacity(0.75))
                     .padding(.leading, 2)
                     .fixedSize()
             }

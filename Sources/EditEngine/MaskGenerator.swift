@@ -51,6 +51,15 @@ public enum MaskGenerator {
                 rawMaskCI = try generatePeopleMaskCI(from: guideImage)
             case .sky:
                 rawMaskCI = try generateSkyMaskCI(from: guideImage, baseDirectory: resolvedBase)
+            case .brush, .objectBox:
+                let dims = MaskBrushEngine.resolvedMaskDimensions(
+                    for: CGSize(width: guideImage.width, height: guideImage.height)
+                )
+                guard let blank = MaskBrushEngine.createBlankMask(width: dims.width, height: dims.height) else {
+                    throw MaskGenerationError.inferenceFailed("Unable to allocate blank brush mask.")
+                }
+                try MaskStore.saveMask(blank, forKey: key, in: resolvedBase)
+                return key
             }
 
             if Task.isCancelled { throw CancellationError() }
@@ -65,6 +74,128 @@ public enum MaskGenerator {
             try MaskStore.saveMask(grayCG, forKey: key, in: resolvedBase)
             return key
         }.value
+    }
+
+    /// Generates an AI object mask inside a user-drawn top-down normalized bounding box `[0, 1]`.
+    /// Crops the guide image with surrounding context, runs `VNGenerateForegroundInstanceMaskRequest`
+    /// on the ROI, softly constrains to the box, and refines edges via `CIGuidedFilter`.
+    public static func generateObjectBoxMask(
+        photoID: UUID,
+        maskID: UUID,
+        guideImage: CGImage,
+        normalizedRect: CGRect,
+        baseDirectory: URL? = SidecarStore.storageDirectory
+    ) async throws -> String {
+        let resolvedBase = MaskStore.resolveBaseDirectory(baseDirectory)
+        let key = MaskStore.objectBoxCacheKey(photoID: photoID, maskID: maskID)
+
+        let clampedRect = normalizedRect
+            .standardized
+            .intersection(CGRect(x: 0, y: 0, width: 1, height: 1))
+        guard clampedRect.width >= 0.015, clampedRect.height >= 0.015 else {
+            throw MaskGenerationError.inferenceFailed("Selection box is too small.")
+        }
+
+        return try await Task.detached(priority: .userInitiated) {
+            if Task.isCancelled { throw CancellationError() }
+
+            let imgW = CGFloat(guideImage.width)
+            let imgH = CGFloat(guideImage.height)
+            let guideCI = CIImage(cgImage: guideImage)
+            let fullExtent = guideCI.extent
+
+            // Top-down pixel rect for CGImage.cropping(to:)
+            let boxPx = CGRect(
+                x: clampedRect.minX * imgW,
+                y: clampedRect.minY * imgH,
+                width: clampedRect.width * imgW,
+                height: clampedRect.height * imgH
+            ).integral
+
+            // Expand by 18% context padding so Vision sees clean foreground/background separation
+            let padX = max(16.0, boxPx.width * 0.18)
+            let padY = max(16.0, boxPx.height * 0.18)
+            let paddedPx = boxPx
+                .insetBy(dx: -padX, dy: -padY)
+                .intersection(CGRect(x: 0, y: 0, width: imgW, height: imgH))
+                .integral
+
+            let fullMaskCI: CIImage
+            if let croppedCG = guideImage.cropping(to: paddedPx),
+               let roiMaskCI = try? generateSubjectMaskCI(from: croppedCG) {
+                let sx = paddedPx.width / max(1.0, roiMaskCI.extent.width)
+                let sy = paddedPx.height / max(1.0, roiMaskCI.extent.height)
+                let ciOriginY = imgH - paddedPx.maxY
+                let placedMask = roiMaskCI
+                    .transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+                    .transformed(by: CGAffineTransform(translationX: paddedPx.minX, y: ciOriginY))
+
+                let blackBG = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1))
+                    .cropped(to: fullExtent)
+                let composited = placedMask
+                    .composited(over: blackBG)
+                    .cropped(to: fullExtent)
+
+                let windowCI = makeSoftBoxWindowMask(
+                    topDownPixelBox: boxPx.insetBy(dx: -boxPx.width * 0.04, dy: -boxPx.height * 0.04),
+                    fullExtent: fullExtent,
+                    featherRadius: max(4.0, min(boxPx.width, boxPx.height) * 0.05)
+                )
+                let constrained = composited.applyingFilter("CIMultiplyCompositing", parameters: [
+                    kCIInputBackgroundImageKey: windowCI
+                ]).cropped(to: fullExtent)
+
+                if maxMaskIntensity(constrained) > 0.08 {
+                    fullMaskCI = constrained
+                } else {
+                    fullMaskCI = makeSoftBoxWindowMask(
+                        topDownPixelBox: boxPx,
+                        fullExtent: fullExtent,
+                        featherRadius: max(6.0, min(boxPx.width, boxPx.height) * 0.08)
+                    )
+                }
+            } else {
+                fullMaskCI = makeSoftBoxWindowMask(
+                    topDownPixelBox: boxPx,
+                    fullExtent: fullExtent,
+                    featherRadius: max(6.0, min(boxPx.width, boxPx.height) * 0.08)
+                )
+            }
+
+            if Task.isCancelled { throw CancellationError() }
+
+            let refinedCI = refineMask(fullMaskCI, guideImage: guideCI)
+            guard let grayCG = renderLinearGrayCGImage(refinedCI, extent: fullExtent) else {
+                throw MaskGenerationError.inferenceFailed("Unable to rasterize object box mask.")
+            }
+
+            try MaskStore.saveMask(grayCG, forKey: key, in: resolvedBase)
+            return key
+        }.value
+    }
+
+    private static func makeSoftBoxWindowMask(
+        topDownPixelBox: CGRect,
+        fullExtent: CGRect,
+        featherRadius: CGFloat
+    ) -> CIImage {
+        let clampedBox = topDownPixelBox.intersection(fullExtent)
+        let ciRect = CGRect(
+            x: clampedBox.minX,
+            y: fullExtent.height - clampedBox.maxY,
+            width: clampedBox.width,
+            height: clampedBox.height
+        )
+        let whiteBox = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 1)).cropped(to: ciRect)
+        let blackBG = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: fullExtent)
+        let hard = whiteBox.composited(over: blackBG).cropped(to: fullExtent)
+        guard featherRadius > 0.5,
+              let blur = CIFilter(name: "CIGaussianBlur") else {
+            return hard
+        }
+        blur.setValue(hard.clampedToExtent(), forKey: kCIInputImageKey)
+        blur.setValue(featherRadius, forKey: kCIInputRadiusKey)
+        return blur.outputImage?.cropped(to: fullExtent) ?? hard
     }
 
     // MARK: - Vision & CoreML Generators

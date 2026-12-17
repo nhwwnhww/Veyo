@@ -12,12 +12,14 @@ public enum LogProfileHint: String, Codable, CaseIterable, Sendable {
     case none
     case canonLog3Probable
     case canonLog3Confirmed
+    case appleLogConfirmed
 
     public var badgeText: String? {
         switch self {
         case .none: nil
         case .canonLog3Probable: "C-Log3?"
         case .canonLog3Confirmed: "C-Log3"
+        case .appleLogConfirmed: "Apple Log"
         }
     }
 }

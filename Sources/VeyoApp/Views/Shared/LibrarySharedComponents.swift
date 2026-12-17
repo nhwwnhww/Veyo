@@ -1,4 +1,5 @@
 import AppKit
+import DevelopPanels
 import EditEngine
 import SwiftUI
 
@@ -165,13 +166,13 @@ struct LibraryFilterBar: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(Color(white: 0.15))
+        .background(DevelopTheme.panelBackground)
     }
 
     private var toolbarDivider: some View {
         Divider()
             .frame(height: 16)
-            .background(Color(white: 0.22))
+            .background(DevelopTheme.surfaceSlate)
     }
 }
 
@@ -193,17 +194,17 @@ struct LibrarySegmentedControl<Option: Identifiable & Equatable>: View {
                 } label: {
                     Text(option[keyPath: title])
                         .font(.system(size: fontSize, weight: active ? .semibold : .regular))
-                        .foregroundColor(active ? .white : Color(white: 0.68))
+                        .foregroundColor(active ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
                         .padding(.horizontal, horizontalPadding)
                         .padding(.vertical, verticalPadding)
-                        .background(active ? Color(white: 0.28) : Color.clear)
+                        .background(active ? DevelopTheme.accentSoft : Color.clear)
                         .cornerRadius(4)
                 }
                 .buttonStyle(.plain)
             }
         }
         .padding(2)
-        .background(Color(white: 0.18))
+        .background(DevelopTheme.canvasBackground)
         .cornerRadius(5)
     }
 }
@@ -312,19 +313,19 @@ struct MediaEmptyStateView: View {
                 Button(action: action) {
                     if let actionSystemImage {
                         Label(actionTitle, systemImage: actionSystemImage)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(Color.accentColor)
-                            .foregroundColor(.white)
+                            .background(DevelopTheme.accent)
+                            .foregroundColor(DevelopTheme.accentForeground)
                             .cornerRadius(6)
                     } else {
                         Text(actionTitle)
-                            .font(.system(size: 13, weight: .medium))
+                            .font(.system(size: 13, weight: .semibold))
                             .padding(.horizontal, 16)
                             .padding(.vertical, 8)
-                            .background(Color.accentColor)
-                            .foregroundColor(.white)
+                            .background(DevelopTheme.accent)
+                            .foregroundColor(DevelopTheme.accentForeground)
                             .cornerRadius(6)
                     }
                 }

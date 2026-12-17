@@ -25,10 +25,12 @@
   - **色调曲线（Tone Curve）**：支持参数曲线（`Highlights` / `Lights` / `Darks` / `Shadows`）与 4 通道点曲线（`RGB` / `Red` / `Green` / `Blue`），配备目标调整工具（TAT）、背景参考线、`Refine Saturation`（0–100 抑制高对比过饱和）、`Input / Output` 数值控制与内置对比度预设（`Linear`、`Medium Contrast`、`Strong Contrast`）。
   - **混色器（Color Mixer）**：双分页设计——`Mixer`（8 色解析式 GPU HSL）与 `Point Color`（吸管采样最多 8 组独立色样、2D 色相／饱和度偏移网格、明度偏移条、多维 `Range` 与 `Visualize Range` 灰阶范围预览）。
   - **色彩分级（Color Grading）**：提供 `Shadows` / `Midtones` / `Highlights` 三向视图、单轮精调视图与 `Global` 全局色轮，每个色轮均配备独立明度滑块与旁路开关，并支持全局 `Blending` 与 `Balance`。
-  - **细节与统一修图体验（Detail & Develop）**：交互式 `1:1` 实时放大镜（十字取样 + 拖拽平移）、锐化（`Amount`、`Radius`、`Detail`，按住 `Option` 预览 `Masking` 黑白边缘遮罩）与明度／彩色降噪；核心面板均支持独立眼睛旁路开关、双指触控板水平微调滑块（`TrackpadScrubEngine`）、三缓冲 `MTKView`（`InFlightFrameGate`）、`GradedCanvasCache` 零重算缩放平移、Vision/CoreImage AI 智慧遮罩、3 级 `PreviewPyramidStore`、`Cmd+A` 全选以及 `History` / `Presets` / `Sync...` 完整联动。
+  - **胶片预设、黑柔光晕（Bloom）与智能优化**：精选 6 款胶片风格（`日系空气`、`富士经典 NC`、`柯达人像 Portra`、`怀旧琥珀 NN`、`黑柔朦胧 Bloom`、`胶片黑白`），支持 0%–100% 强度混合、亮度加权高光黑柔光晕（`Bloom`）以及直方图驱动的高光保护 `智能优化`。
+  - **AI 智慧遮罩、智能框选与局部画笔**：支持主体／天空／背景一键 AI 遮罩、**智能框选（Box Select）**（ROI 前景实例分割 + 引导滤波边缘精修）与双模式画笔（`+ 添加 / − 擦除`、`精细画笔` / `边缘吸附 Auto Mask`、实时双环光标），局部调色覆盖 `Texture`、`Dehaze`、`Vibrance` 等核心参数。
+  - **细节、流畅画布与场景化导出**：交互式 `1:1` 实时放大镜、锐化（按住 `Option` 预览 `Masking` 黑白边缘遮罩）与降噪；采用 `CanvasQuadBlitPipeline` 直接 Metal 贴图呈现与双层级 `GradedCanvasCache`（全幅基础纹理 + 静止态 1:1 锐利瓦片），缩放平移流畅零卡顿；导出面板内置 `原图高画质` / `社交直出` / `快速分享` / `自定义` 4 套预设、EXIF 隐私开关与实时尺寸／体积估算。
 
-- **C-Log 3 / 10-bit 4:2:2 HEVC 视频工作流**
-  - 全程零拷贝 10-bit Metal 调色管线：支持 Canon Log 3 & Cinema Gamut Input/Output CST、四面体／三线性 `.cube` 3D LUT、达芬奇风格一级色轮、Luma/RGB 曲线、HSL 与 Look 预设。
+- **Apple Log & C-Log 3 / 10-bit 4:2:2 HEVC 视频工作流**
+  - 全程零拷贝 10-bit Metal 调色管线：支持官方 **Apple Log**（BT.2020 → Rec.709 色域转换与 `Highlight Roll-Off`，自动识别 `Apple Log` / `C-Log3` 徽标）与 **Canon Log 3** & Cinema Gamut Input/Output CST、四面体／三线性 `.cube` 3D LUT、达芬奇风格一级色轮、Luma/RGB 曲线、HSL 与 Look 预设。
   - 实时 GPU 示波器（`Waveform`、`RGB Overlay`、`RGB Parade`、`Vectorscope`）、基于 `AVMutableComposition` 的 **V1 / A1 + Audio** 双轨时间线、交互式无损裁切，以及 VideoToolbox 硬件编码导出 **10-bit HEVC (H.265)** 与 **Apple ProRes 422**。
 
 - **外接硬盘自动重连与批量 Relink**
@@ -44,6 +46,12 @@
 ## 更新日志 (Changelog)
 
 ### v1.1.1
+- **品牌视觉统一**：全面对齐 Veyo（微影）暗色品牌视觉规范，统一照片库、暗房、视频库、时间线与工作区引导页的配色层级与交互控件。
+- **Apple Log → Rec.709 视频管线**：新增官方 Apple Log（2023.09 曲线）编解码、BT.2020 → Rec.709 色域映射、GPU `Highlight Roll-Off` 及自动识别的 `Apple Log` / `C-Log3` 动态徽标。
+- **胶片风格预设、黑柔光晕（Bloom）与智能优化**：移除旧版经典预设，精选 6 款胶片风格并支持 0%–100% 强度混合；新增亮度加权且 Alpha 安全的黑柔光晕（`Bloom`）与直方图高光保护 `智能优化`。
+- **蒙版升级（画笔 + AI 智能框选 + 局部增强）**：新增手动双模式画笔（`+ 添加 / − 擦除`、`精细画笔` / `边缘吸附 Auto Mask` 与实时双环笔刷光标）、**AI 智能框选（Box Select）**（ROI 前景实例分割 + 引导滤波边缘精修，框选后可用画笔二次修饰），并新增局部 `Texture`、`Dehaze`、`Vibrance` 调节。
+- **导出面板升级**：新增 `原图高画质` / `社交直出` / `快速分享` / `自定义` 4 套快捷场景预设、EXIF 元数据隐私开关，以及单张／批量实时像素尺寸与文件体积估算。
+- **Apple Silicon 缩放平移性能优化与黑屏修复**：新增 `CanvasQuadBlitPipeline` 直接 Metal 贴图呈现与双层级 Display P3 `.rgba16Float` `GradedCanvasCache`（缩放平移零主线程重算），并修复共享命令队列竞态与纹理 `.renderTarget` 用途缺失导致的画布黑屏问题。
 - **统一照片与视频库工具栏**：统一两套素材库的 `[ Date | Imported ] [ ↑/↓ ] | Rating [ ≥ / = ] ☆☆☆☆☆ | [ All | Available | Missing ]` 控制栏，支持独立持久化、空筛选 `Reset Filters` 状态、Video `Media Bin` 窄侧栏适配，以及旧版 `"rating"` 排序偏好自动迁移至 `Date`。
 - **本地开发一键重建并重启（`⌃⌥⌘R`）**：新增本地开发工具栏按钮与 `Veyo → Rebuild & Restart` 菜单项，调用 `scripts/build_app.sh --quick` 增量编译，支持单次会话恢复与可复制编译报错弹窗（正式发布的 `.dmg` 中自动隐藏）。
 

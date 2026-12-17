@@ -501,7 +501,8 @@ struct OpticsAndEffectsSection: View {
             settings.lensDistortionAmount != d.lensDistortionAmount ||
             settings.lensVignettingAmount != d.lensVignettingAmount ||
             settings.vignetteAmount != d.vignetteAmount ||
-            settings.grainAmount != d.grainAmount
+            settings.grainAmount != d.grainAmount ||
+            settings.bloomAmount != d.bloomAmount
     }
 
     var body: some View {
@@ -519,6 +520,7 @@ struct OpticsAndEffectsSection: View {
                 settings.lensVignettingAmount = d.lensVignettingAmount
                 settings.vignetteAmount = d.vignetteAmount
                 settings.grainAmount = d.grainAmount
+                settings.bloomAmount = d.bloomAmount
                 onEditingChanged(false)
             }
         ) {
@@ -697,6 +699,16 @@ struct OpticsAndEffectsSection: View {
                 value: $settings.grainAmount,
                 range: 0...100,
                 defaultValue: EditSettings.default.grainAmount,
+                step: 1,
+                decimals: 0,
+                onEditingChanged: onEditingChanged
+            )
+
+            ParameterSlider(
+                title: "Bloom",
+                value: $settings.bloomAmount,
+                range: 0...100,
+                defaultValue: EditSettings.default.bloomAmount,
                 step: 1,
                 decimals: 0,
                 onEditingChanged: onEditingChanged

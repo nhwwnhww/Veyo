@@ -172,6 +172,7 @@ public struct GradingFlags: OptionSet, Sendable {
     public static let hasPrimaryGrade     = GradingFlags(rawValue: 1 << 8)
     public static let hasCurves           = GradingFlags(rawValue: 1 << 9)
     public static let hasHSL              = GradingFlags(rawValue: 1 << 10)
+    public static let inputIsAppleLog     = GradingFlags(rawValue: 1 << 11)
 }
 
 /// GPU uniform buffer passed to the video grading compute/fragment pass.

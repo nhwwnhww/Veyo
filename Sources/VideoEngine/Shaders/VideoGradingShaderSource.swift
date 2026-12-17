@@ -21,6 +21,7 @@ public enum VideoGradingShaderSource {
     constant uint FLAG_HAS_PRIMARY_GRADE   = 1u << 8;
     constant uint FLAG_HAS_CURVES          = 1u << 9;
     constant uint FLAG_HAS_HSL             = 1u << 10;
+    constant uint FLAG_INPUT_IS_APPLE_LOG  = 1u << 11;
 
     constant uint BYPASS_PRIMARY = 1u << 0;
     constant uint BYPASS_CURVES  = 1u << 1;
@@ -75,6 +76,29 @@ public enum VideoGradingShaderSource {
             canonLog3DecodeScalar(t.r),
             canonLog3DecodeScalar(t.g),
             canonLog3DecodeScalar(t.b)
+        );
+    }
+
+    inline float appleLogDecodeScalar(float p) {
+        constexpr float r0 = -0.05641088f;
+        constexpr float c = 47.28711236f;
+        constexpr float beta = 0.00964052f;
+        constexpr float gamma = 0.08550479f;
+        constexpr float delta = 0.69336945f;
+        constexpr float pt = 0.20855528f;
+        if (p >= pt) {
+            return exp2((p - delta) / gamma) - beta;
+        } else if (p >= 0.0f) {
+            return sqrt(p / c) + r0;
+        }
+        return r0;
+    }
+
+    inline float3 appleLogDecode(float3 p) {
+        return float3(
+            appleLogDecodeScalar(p.r),
+            appleLogDecodeScalar(p.g),
+            appleLogDecodeScalar(p.b)
         );
     }
 
@@ -474,6 +498,8 @@ public enum VideoGradingShaderSource {
                 if ((u.flags & FLAG_INPUT_IS_CLOG3) != 0u) {
                     float3 t = rgb * u.ycbcrParams1.y + float3(u.ycbcrParams1.z);
                     linearInput = canonLog3Decode(t);
+                } else if ((u.flags & FLAG_INPUT_IS_APPLE_LOG) != 0u) {
+                    linearInput = appleLogDecode(rgb);
                 } else {
                     linearInput = rec709InverseOETF(rgb);
                 }
@@ -488,7 +514,7 @@ public enum VideoGradingShaderSource {
                 if (hasHSL) {
                     linearOutput = applyHSL8Band(linearOutput, u);
                 }
-                if ((u.flags & FLAG_INPUT_IS_CLOG3) != 0u && (u.flags & FLAG_SOFT_ROLLOFF) != 0u) {
+                if ((u.flags & (FLAG_INPUT_IS_CLOG3 | FLAG_INPUT_IS_APPLE_LOG)) != 0u && (u.flags & FLAG_SOFT_ROLLOFF) != 0u) {
                     linearOutput = softRollOff(linearOutput);
                 }
 

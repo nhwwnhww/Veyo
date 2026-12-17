@@ -1076,7 +1076,11 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             flags.insert(.hasHSL)
         }
         if grade.inputSpace.isLog {
-            flags.insert(.inputIsCanonLog3)
+            if grade.inputSpace == .appleLog {
+                flags.insert(.inputIsAppleLog)
+            } else {
+                flags.insert(.inputIsCanonLog3)
+            }
             if grade.toneMapping == .softRollOff {
                 flags.insert(.applySoftRollOff)
             }

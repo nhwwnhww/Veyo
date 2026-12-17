@@ -163,7 +163,7 @@ public struct VideoPixelFormatDescriptor: Equatable, Sendable {
             }
         }
         switch inputColorSpace {
-        case .rec2020, .canonLog3Rec2020Gamut:
+        case .rec2020, .appleLog, .canonLog3Rec2020Gamut:
             return ColorScience.rec2020Luma
         case .rec709, .canonLog3CinemaGamut, .canonLog3Rec709Gamut:
             return ColorScience.rec709Luma

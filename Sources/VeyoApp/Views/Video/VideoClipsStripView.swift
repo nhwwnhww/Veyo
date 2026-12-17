@@ -131,12 +131,12 @@ private struct VideoStripCell: View {
             .frame(width: Layout.thumbWidth)
         }
         .padding(Layout.cellPadding)
-        .background(isActive ? Color(white: 0.28) : (isSelected ? Color(white: 0.22) : Color(white: 0.16)))
+        .background(isActive ? DevelopTheme.surfaceSlate : (isSelected ? DevelopTheme.panelBackground : DevelopTheme.canvasBackground))
         .cornerRadius(Layout.cornerRadius)
         .overlay(
             RoundedRectangle(cornerRadius: Layout.cornerRadius)
                 .stroke(
-                    isActive ? Color.accentColor : (isSelected ? Color(white: 0.6) : Color.clear),
+                    isActive ? DevelopTheme.accent : (isSelected ? DevelopTheme.labelSecondary.opacity(0.6) : Color.clear),
                     lineWidth: 1.5
                 )
         )
@@ -164,8 +164,8 @@ private struct VideoStripCell: View {
     }
 
     private var logBadgeLabel: String? {
-        if clip.grade.inputSpace.isLog {
-            return "C-Log3"
+        if let badge = clip.grade.inputSpace.logBadgeText {
+            return badge
         }
         return clip.metadata?.logProfileHint.badgeText
     }

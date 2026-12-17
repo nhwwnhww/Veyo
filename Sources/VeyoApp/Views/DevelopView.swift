@@ -45,7 +45,7 @@ struct DevelopView: View {
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(white: 0.08))
+            .background(DevelopTheme.canvasBackground)
         }
     }
 
@@ -53,7 +53,7 @@ struct DevelopView: View {
     private func developCanvas(for photo: PhotoItem) -> some View {
         VStack(spacing: 0) {
             ZStack {
-                appState.isFullscreenPreview ? Color.black : Color(white: 0.08)
+                appState.isFullscreenPreview ? Color.black : DevelopTheme.canvasBackground
 
                 GeometryReader { geo in
                     let scale = windowBackingScale
@@ -130,6 +130,16 @@ struct DevelopView: View {
                                 )
                             } else if appState.isDetailLoupePickerActive && !appState.isCropToolActive && !appState.showBeforeAfter {
                                 DetailLoupePickerCanvasOverlay(
+                                    appState: appState,
+                                    canvasSize: canvasSize
+                                )
+                            } else if appState.isMaskingMode && appState.isMaskBoxSelectActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                MaskBoxSelectCanvasOverlay(
+                                    appState: appState,
+                                    canvasSize: canvasSize
+                                )
+                            } else if appState.isMaskingMode && appState.maskBrushSettings.isActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                MaskBrushCanvasOverlay(
                                     appState: appState,
                                     canvasSize: canvasSize
                                 )
@@ -321,6 +331,39 @@ struct DevelopView: View {
                                     .background(Color.black.opacity(0.78))
                                     .cornerRadius(5)
                                     .allowsHitTesting(false)
+                            } else if appState.isMaskingMode && appState.isMaskBoxSelectActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "rectangle.dashed")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(DevelopTheme.accent)
+                                    Text("智能框选 — 在画面上拖拽框住目标物体")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                    Button("取消") {
+                                        appState.isMaskBoxSelectActive = false
+                                    }
+                                    .font(.system(size: 10.5, weight: .medium))
+                                    .buttonStyle(.plain)
+                                    .foregroundColor(.white.opacity(0.8))
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.78))
+                                .cornerRadius(5)
+                            } else if appState.isMaskingMode && appState.maskBrushSettings.isActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(appState.maskBrushSettings.mode == .add ? DevelopTheme.accent : Color.red)
+                                        .frame(width: 6, height: 6)
+                                    Text("画笔蒙版（\(appState.maskBrushSettings.mode.title) · \(appState.maskBrushSettings.style.title)）— 在画面上涂抹")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.76))
+                                .cornerRadius(5)
+                                .allowsHitTesting(false)
                             }
 
                             if appState.isRendering {
@@ -372,6 +415,7 @@ struct DevelopView: View {
         let clampedNewScale = max(1.0, min(8.0, rawNewScale))
 
         zoom.updateViewport { zoom in
+            zoom.isInteracting = !ended
             appState.setZoomScaleFromPinch(clampedNewScale, phaseEnded: ended)
 
             if clampedNewScale <= 1.005 {
@@ -419,8 +463,12 @@ struct DevelopView: View {
             height: zoom.panOffset.height + delta.height
         )
         let clamped = clampedPan(next, displaySize: displaySize, canvasSize: canvasSize)
-        zoom.panOffset = clamped
-        zoom.dragStartPan = clamped
+        zoom.updateViewport { z in
+            z.isInteracting = true
+            z.panOffset = clamped
+            z.dragStartPan = clamped
+        }
+        zoom.markTransientScrollInteraction()
         appState.scheduleViewportPanRefine(delayMilliseconds: 120)
     }
 
@@ -480,6 +528,8 @@ private struct DevelopPanelHost: View {
             selectedMaskID: $appState.selectedMaskID,
             hoveredMaskID: $appState.hoveredMaskID,
             showMaskOverlay: $appState.showMaskOverlay,
+            maskBrushSettings: $appState.maskBrushSettings,
+            isBoxSelectMaskActive: $appState.isMaskBoxSelectActive,
             isGeneratingMask: appState.isGeneratingMask,
             onCreateMask: { kind in
                 appState.createMask(kind: kind)
@@ -587,11 +637,11 @@ private struct DevelopCanvasToolbarView: View {
                     appState.toggleAutoAdvance()
                 } label: {
                     Text("Auto")
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundColor(appState.autoAdvanceEnabled ? .white : Color(white: 0.6))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(appState.autoAdvanceEnabled ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
-                        .background(appState.autoAdvanceEnabled ? Color.accentColor : Color(white: 0.22))
+                        .background(appState.autoAdvanceEnabled ? DevelopTheme.accentSoft : DevelopTheme.surfaceSlate)
                         .cornerRadius(4)
                 }
                 .buttonStyle(.plain)
@@ -655,11 +705,11 @@ private struct DevelopCanvasToolbarView: View {
                 appState.isCropToolActive.toggle()
             } label: {
                 Label("Crop", systemImage: "crop")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundColor(appState.isCropToolActive ? .white : Color(white: 0.78))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(appState.isCropToolActive ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(appState.isCropToolActive ? Color.accentColor : Color(white: 0.24))
+                    .background(appState.isCropToolActive ? DevelopTheme.accent : DevelopTheme.surfaceSlate)
                     .cornerRadius(4)
             }
             .buttonStyle(.plain)
@@ -699,11 +749,11 @@ private struct DevelopCanvasToolbarView: View {
         }
         .padding(.horizontal, 14)
         .frame(height: 36)
-        .background(Color(white: 0.15))
+        .background(DevelopTheme.panelBackground)
         .overlay(
             Rectangle()
                 .frame(height: 1)
-                .foregroundColor(Color(white: 0.08)),
+                .foregroundColor(DevelopTheme.surfaceSlate),
             alignment: .top
         )
     }
@@ -753,12 +803,21 @@ private struct DevelopMetalCanvasContainer: View {
                                 width: zoomState.dragStartPan.width + value.translation.width,
                                 height: zoomState.dragStartPan.height + value.translation.height
                             )
-                            zoomState.panOffset = clampedPan(next, displaySize, canvasSize)
+                            zoomState.updateViewport { z in
+                                z.isInteracting = true
+                                z.panOffset = clampedPan(next, displaySize, canvasSize)
+                            }
                         }
                         .onEnded { _ in
                             let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
-                            guard effectiveScale > 1.01 else { return }
-                            zoomState.dragStartPan = zoomState.panOffset
+                            guard effectiveScale > 1.01 else {
+                                zoomState.isInteracting = false
+                                return
+                            }
+                            zoomState.updateViewport { z in
+                                z.isInteracting = false
+                                z.dragStartPan = z.panOffset
+                            }
                             onPanEnded()
                         }
                 )
@@ -998,6 +1057,176 @@ private struct DetailLoupePickerCanvasOverlay: View {
     }
 }
 
+private struct MaskBoxSelectCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    let canvasSize: CGSize
+
+    @State private var dragStart: CGPoint? = nil
+    @State private var dragCurrent: CGPoint? = nil
+    @State private var isHovering: Bool = false
+
+    private var activeRect: CGRect? {
+        guard let start = dragStart, let current = dragCurrent else { return nil }
+        return CGRect(
+            x: min(start.x, current.x),
+            y: min(start.y, current.y),
+            width: abs(current.x - start.x),
+            height: abs(current.y - start.y)
+        )
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .contentShape(Rectangle())
+
+            if let rect = activeRect, rect.width > 1, rect.height > 1 {
+                Rectangle()
+                    .fill(DevelopTheme.accent.opacity(0.12))
+                    .frame(width: rect.width, height: rect.height)
+                    .overlay(
+                        Rectangle()
+                            .strokeBorder(
+                                DevelopTheme.accent,
+                                style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])
+                            )
+                    )
+                    .overlay(
+                        Rectangle()
+                            .stroke(Color.black.opacity(0.45), lineWidth: 0.75)
+                    )
+                    .offset(x: rect.minX, y: rect.minY)
+                    .allowsHitTesting(false)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+        .onHover { hovering in
+            if hovering && !isHovering {
+                NSCursor.crosshair.push()
+                isHovering = true
+            } else if !hovering && isHovering {
+                NSCursor.pop()
+                isHovering = false
+            }
+        }
+        .onDisappear {
+            if isHovering {
+                NSCursor.pop()
+                isHovering = false
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 2, coordinateSpace: .local)
+                .onChanged { value in
+                    if dragStart == nil {
+                        dragStart = value.startLocation
+                    }
+                    dragCurrent = value.location
+                }
+                .onEnded { value in
+                    let start = dragStart ?? value.startLocation
+                    let end = value.location
+                    dragStart = nil
+                    dragCurrent = nil
+                    appState.commitMaskBoxSelection(
+                        startCanvasPoint: start,
+                        endCanvasPoint: end,
+                        canvasSize: canvasSize
+                    )
+                }
+        )
+    }
+}
+
+private struct MaskBrushCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    let canvasSize: CGSize
+
+    @State private var hoverLocation: CGPoint? = nil
+    @State private var isPainting: Bool = false
+
+    var body: some View {
+        let diameter = appState.maskBrushDiameterInCanvasPoints(canvasSize: canvasSize)
+        let featherFrac = CGFloat(min(1.0, max(0.0, appState.maskBrushSettings.feather / 100.0)))
+        let innerDiameter = max(4.0, diameter * (1.0 - featherFrac * 0.92))
+        let ringColor: Color = appState.maskBrushSettings.mode == .add ? DevelopTheme.accent : Color.red
+        let isAutoMask = appState.maskBrushSettings.style == .autoMask
+
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .contentShape(Rectangle())
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    switch phase {
+                    case .active(let location):
+                        hoverLocation = location
+                    case .ended:
+                        if !isPainting {
+                            hoverLocation = nil
+                        }
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { gesture in
+                            hoverLocation = gesture.location
+                            if !isPainting {
+                                isPainting = appState.beginMaskBrushStroke(
+                                    atCanvasPoint: gesture.startLocation,
+                                    canvasSize: canvasSize
+                                )
+                            }
+                            if isPainting {
+                                appState.continueMaskBrushStroke(
+                                    toCanvasPoint: gesture.location,
+                                    canvasSize: canvasSize
+                                )
+                            }
+                        }
+                        .onEnded { _ in
+                            if isPainting {
+                                isPainting = false
+                                appState.endMaskBrushStroke()
+                            }
+                        }
+                )
+                .onDisappear {
+                    if isPainting {
+                        isPainting = false
+                        appState.endMaskBrushStroke()
+                    }
+                    hoverLocation = nil
+                }
+
+            if let loc = hoverLocation {
+                ZStack {
+                    Circle()
+                        .stroke(
+                            Color.white.opacity(0.82),
+                            style: StrokeStyle(
+                                lineWidth: 1.1,
+                                dash: isAutoMask ? [4, 3] : []
+                            )
+                        )
+                        .frame(width: diameter, height: diameter)
+
+                    Circle()
+                        .stroke(ringColor.opacity(0.95), lineWidth: 1.2)
+                        .frame(width: innerDiameter, height: innerDiameter)
+
+                    Image(systemName: appState.maskBrushSettings.mode == .add ? "plus" : "minus")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundColor(.white)
+                        .shadow(color: .black.opacity(0.8), radius: 1)
+                }
+                .position(loc)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+    }
+}
+
 private struct CanvasToolbarZoomButton: View {
     @ObservedObject var zoomState: ZoomController
     let isCropToolActive: Bool
@@ -1019,10 +1248,10 @@ private struct CanvasToolbarZoomButton: View {
             Text(label)
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
-                .foregroundColor(zoomed ? .white : Color(white: 0.75))
+                .foregroundColor(zoomed ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
                 .padding(.horizontal, 8)
                 .padding(.vertical, 3)
-                .background(zoomed ? Color.accentColor : Color(white: 0.24))
+                .background(zoomed ? DevelopTheme.accentSoft : DevelopTheme.surfaceSlate)
                 .cornerRadius(4)
         }
         .buttonStyle(.plain)
@@ -1259,9 +1488,22 @@ private struct DevelopLeftSidebar: View {
                 }
 
                 sidebarSection("Presets", isExpanded: $presetsExpanded) {
-                    PresetsListView { preset in
-                        appState.applyPreset(preset)
-                    }
+                    PresetsListView(
+                        activePresetID: appState.activePresetID,
+                        presetIntensity: Binding(
+                            get: { appState.presetIntensity },
+                            set: { appState.updateActivePresetIntensity($0) }
+                        ),
+                        onIntensityEditingChanged: { editing in
+                            appState.onPresetIntensityEditingChanged(editing)
+                        },
+                        onSmartEnhance: {
+                            appState.applySmartEnhance()
+                        },
+                        onApply: { preset in
+                            appState.applyPreset(preset)
+                        }
+                    )
                 }
 
                 sidebarSection("History", isExpanded: $historyExpanded) {
@@ -1273,7 +1515,7 @@ private struct DevelopLeftSidebar: View {
                 }
             }
         }
-        .background(Color(red: 0.15, green: 0.15, blue: 0.15))
+        .background(DevelopTheme.panelBackground)
     }
 
     private func sidebarSection<Content: View>(
@@ -1290,16 +1532,16 @@ private struct DevelopLeftSidebar: View {
                 HStack {
                     Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(Color(white: 0.6))
+                        .foregroundColor(DevelopTheme.labelSecondary)
                         .frame(width: 12)
                     Text(title)
                         .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(Color(white: 0.9))
+                        .foregroundColor(DevelopTheme.labelPrimary)
                     Spacer()
                 }
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
-                .background(Color(white: 0.18))
+                .background(DevelopTheme.sectionHeaderBackground)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -1307,10 +1549,10 @@ private struct DevelopLeftSidebar: View {
             if isExpanded.wrappedValue {
                 content()
                     .padding(10)
-                    .background(Color(red: 0.15, green: 0.15, blue: 0.15))
+                    .background(DevelopTheme.panelBackground)
             }
 
-            Divider().background(Color(white: 0.10))
+            Divider().background(DevelopTheme.divider)
         }
     }
 
@@ -1346,17 +1588,17 @@ private struct DevelopLeftSidebar: View {
                 } label: {
                     HStack {
                         Circle()
-                            .fill(isCurrent ? Color.accentColor : Color.clear)
+                            .fill(isCurrent ? DevelopTheme.accent : Color.clear)
                             .frame(width: 6, height: 6)
                         Text(entry.label)
                             .font(.system(size: 11, weight: isCurrent ? .semibold : .regular))
-                            .foregroundColor(isFuture ? Color(white: 0.45) : (isCurrent ? .white : Color(white: 0.78)))
+                            .foregroundColor(isFuture ? DevelopTheme.labelMuted : (isCurrent ? DevelopTheme.labelPrimary : DevelopTheme.labelSecondary))
                             .lineLimit(1)
                         Spacer()
                     }
                     .padding(.horizontal, 6)
                     .padding(.vertical, 4)
-                    .background(isCurrent ? Color(white: 0.24) : Color.clear)
+                    .background(isCurrent ? DevelopTheme.surfaceSlate : Color.clear)
                     .cornerRadius(4)
                     .contentShape(Rectangle())
                 }

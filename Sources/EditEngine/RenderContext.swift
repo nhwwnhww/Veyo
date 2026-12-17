@@ -14,6 +14,7 @@ public final class RenderContext: @unchecked Sendable {
     public let displayColorSpace: CGColorSpace
     public let ciContext: CIContext
     public let displayCIContext: CIContext
+    public let interactiveDisplayCIContext: CIContext
     public let exportCIContext: CIContext
     public let histogramCIContext: CIContext
 
@@ -34,6 +35,14 @@ public final class RenderContext: @unchecked Sendable {
             .cacheIntermediates: true,
             .highQualityDownsample: true,
         ]
+        let fastDisplayOptions: [CIContextOption: Any] = [
+            .workingColorSpace: workingCS,
+            .workingFormat: CIFormat.RGBAh,
+            .useSoftwareRenderer: false,
+            .allowLowPower: false,
+            .cacheIntermediates: true,
+            .highQualityDownsample: false,
+        ]
         let transientOptions: [CIContextOption: Any] = [
             .workingColorSpace: workingCS,
             .workingFormat: CIFormat.RGBAh,
@@ -45,13 +54,17 @@ public final class RenderContext: @unchecked Sendable {
 
         if let device = RawMetalDeviceContext.shared.device,
            let queue = RawMetalDeviceContext.shared.commandQueue {
+            // Share the single Metal command queue so EditPipeline's GPU RAW base textures
+            // are strictly serialized before GradedCanvasCache / display blit reads them.
             let interactiveCtx = CIContext(mtlCommandQueue: queue, options: interactiveOptions)
+            let fastDisplayCtx = CIContext(mtlCommandQueue: queue, options: fastDisplayOptions)
             let transientCtx = CIContext(mtlCommandQueue: queue, options: transientOptions)
             self.metalDevice = device
             self.commandQueue = queue
             self.displayCommandQueue = queue
             self.ciContext = interactiveCtx
             self.displayCIContext = interactiveCtx
+            self.interactiveDisplayCIContext = fastDisplayCtx
             self.exportCIContext = transientCtx
             self.histogramCIContext = transientCtx
 
@@ -66,12 +79,14 @@ public final class RenderContext: @unchecked Sendable {
             }
         } else {
             let interactiveCtx = CIContext(options: interactiveOptions)
+            let fastDisplayCtx = CIContext(options: fastDisplayOptions)
             let transientCtx = CIContext(options: transientOptions)
             self.metalDevice = nil
             self.commandQueue = nil
             self.displayCommandQueue = nil
             self.ciContext = interactiveCtx
             self.displayCIContext = interactiveCtx
+            self.interactiveDisplayCIContext = fastDisplayCtx
             self.exportCIContext = transientCtx
             self.histogramCIContext = transientCtx
         }
