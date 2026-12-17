@@ -5,22 +5,6 @@ import Foundation
 import UniformTypeIdentifiers
 import VideoEngine
 
-enum MediaBinSortOrder: String, CaseIterable, Identifiable {
-    case captureDateAscending
-    case captureDateDescending
-    case filename
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .captureDateAscending: "Capture Time ↑"
-        case .captureDateDescending: "Capture Time ↓"
-        case .filename: "Filename"
-        }
-    }
-}
-
 enum VideoColorTab: String, CaseIterable, Identifiable {
     case primary
     case curves
@@ -73,15 +57,45 @@ final class VideoWorkspaceState: ObservableObject {
     }
     @Published var selectedVideoIDs: Set<UUID> = []
 
-    @Published var flagFilter: FlagFilter = .all {
+    @Published var flagFilter: FlagFilter = .all
+    @Published var videoSortOption: PhotoSortOption = .date {
         didSet {
-            if !isRestoring && oldValue != flagFilter {
-                onCatalogDirty?()
+            if oldValue != videoSortOption {
+                UserDefaults.standard.set(videoSortOption.rawValue, forKey: LibraryFilterPreferencesStore.Keys.video.sortOption)
+            }
+        }
+    }
+    @Published var videoSortDirection: SortDirection = .descending {
+        didSet {
+            if oldValue != videoSortDirection {
+                UserDefaults.standard.set(videoSortDirection.rawValue, forKey: LibraryFilterPreferencesStore.Keys.video.sortDirection)
+            }
+        }
+    }
+    @Published var ratingComparisonMode: RatingComparisonMode = .atLeast {
+        didSet {
+            if oldValue != ratingComparisonMode {
+                UserDefaults.standard.set(ratingComparisonMode.rawValue, forKey: LibraryFilterPreferencesStore.Keys.video.ratingComparisonMode)
+            }
+        }
+    }
+    @Published var availabilityFilter: MediaAvailabilityFilter = .all {
+        didSet {
+            if oldValue != availabilityFilter {
+                UserDefaults.standard.set(availabilityFilter.rawValue, forKey: LibraryFilterPreferencesStore.Keys.video.availabilityFilter)
             }
         }
     }
     @Published var minimumRating: Int = 0 {
         didSet {
+            let clamped = max(0, min(5, minimumRating))
+            if minimumRating != clamped {
+                minimumRating = clamped
+                return
+            }
+            if oldValue != minimumRating {
+                UserDefaults.standard.set(minimumRating, forKey: LibraryFilterPreferencesStore.Keys.video.minimumRating)
+            }
             if !isRestoring && oldValue != minimumRating {
                 onCatalogDirty?()
             }
@@ -140,7 +154,6 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var selectedAudioClipIDs: Set<UUID> = []
     @Published var activeTimelineClipID: UUID?
     @Published var playingTimelineClipID: UUID?
-    @Published var mediaBinSortOrder: MediaBinSortOrder = .captureDateAscending
     @Published var audioWaveformPeaks: [String: [Float]] = [:]
     @Published var lookPresets: [VideoLookPreset] = []
 
@@ -188,6 +201,13 @@ final class VideoWorkspaceState: ObservableObject {
     var workspaceDirectoryProvider: (() -> URL?)?
 
     init() {
+        let prefs = LibraryFilterPreferencesStore.load(for: .video, from: .standard)
+        _videoSortOption = Published(initialValue: prefs.sortOption)
+        _videoSortDirection = Published(initialValue: prefs.sortDirection)
+        _ratingComparisonMode = Published(initialValue: prefs.ratingComparisonMode)
+        _availabilityFilter = Published(initialValue: prefs.availabilityFilter)
+        _minimumRating = Published(initialValue: prefs.minimumRating)
+
         self.hoverScrubService = VideoHoverScrubService()
         self.metadataExtractor = VideoMetadataExtractor()
         self.lookPresets = VideoLookPresetStore.loadAllPresets()
@@ -241,8 +261,41 @@ final class VideoWorkspaceState: ObservableObject {
         videos.filter(\.isMissing).count
     }
 
+    var sortedVideos: [VideoItem] {
+        PhotoSortEngine.sort(videos, option: videoSortOption, direction: videoSortDirection) { video, index in
+            PhotoSortKey(
+                id: video.id,
+                filename: video.filename,
+                rating: video.rating,
+                isMissing: video.isMissing,
+                captureDate: video.metadata?.captureDate,
+                fileTimestamp: video.fileTimestamp,
+                importedAt: video.importedAt,
+                catalogIndex: index
+            )
+        }
+    }
+
     var filteredVideos: [VideoItem] {
-        MediaFilterEngine.filter(videos, flagFilter: flagFilter, minimumRating: minimumRating)
+        PhotoSortEngine.filterAndSort(
+            videos,
+            availability: availabilityFilter,
+            minimumRating: minimumRating,
+            ratingComparison: ratingComparisonMode,
+            sortOption: videoSortOption,
+            sortDirection: videoSortDirection
+        ) { video, index in
+            PhotoSortKey(
+                id: video.id,
+                filename: video.filename,
+                rating: video.rating,
+                isMissing: video.isMissing,
+                captureDate: video.metadata?.captureDate,
+                fileTimestamp: video.fileTimestamp,
+                importedAt: video.importedAt,
+                catalogIndex: index
+            )
+        }
     }
 
     var displayedVideos: [VideoItem] {
@@ -271,6 +324,27 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
+    func selectVideoSortOption(_ option: PhotoSortOption) {
+        guard videoSortOption != option else { return }
+        videoSortOption = option
+    }
+
+    func toggleVideoSortDirection() {
+        videoSortDirection.toggle()
+    }
+
+    func toggleRatingComparisonMode() {
+        ratingComparisonMode.toggle()
+    }
+
+    func resetVideoFilters() {
+        availabilityFilter = .all
+        minimumRating = 0
+        searchText = ""
+        filterOnlyCLog3 = false
+        filterOnly10Bit = false
+    }
+
     var rejectedVideos: [VideoItem] {
         videos.filter { $0.flag == .reject }
     }
@@ -284,29 +358,6 @@ final class VideoWorkspaceState: ObservableObject {
         if !selected.isEmpty { return selected }
         if let active = activeVideo { return [active] }
         return []
-    }
-
-    var sortedBinVideos: [VideoItem] {
-        switch mediaBinSortOrder {
-        case .captureDateAscending:
-            return videos.sorted {
-                let d0 = $0.metadata?.captureDate ?? $0.importedAt
-                let d1 = $1.metadata?.captureDate ?? $1.importedAt
-                if d0 != d1 { return d0 < d1 }
-                return $0.filename.localizedStandardCompare($1.filename) == .orderedAscending
-            }
-        case .captureDateDescending:
-            return videos.sorted {
-                let d0 = $0.metadata?.captureDate ?? $0.importedAt
-                let d1 = $1.metadata?.captureDate ?? $1.importedAt
-                if d0 != d1 { return d0 > d1 }
-                return $0.filename.localizedStandardCompare($1.filename) == .orderedAscending
-            }
-        case .filename:
-            return videos.sorted {
-                $0.filename.localizedStandardCompare($1.filename) == .orderedAscending
-            }
-        }
     }
 
     var activeTimelineClip: TimelineClip? {
@@ -391,8 +442,7 @@ final class VideoWorkspaceState: ObservableObject {
     ) {
         isRestoring = true
         videos = restoredVideos
-        flagFilter = FlagFilter(rawValue: filterState.flagFilter) ?? .all
-        minimumRating = max(0, min(5, filterState.minimumRating))
+        flagFilter = .all
         thumbnailSize = max(120, min(340, filterState.thumbnailSize))
 
         if let savedActiveID, restoredVideos.contains(where: { $0.id == savedActiveID }) {
@@ -547,8 +597,9 @@ final class VideoWorkspaceState: ObservableObject {
         let videoID = item.id
         let existingThumb = item.thumbnail
         let needsFileSize = (item.fileSizeBytes == nil && item.metadata?.fileSizeBytes == nil)
+        let needsFileTimestamp = (item.fileTimestamp == nil)
 
-        let diskCheck: (thumb: CGImage?, exists: Bool, sizeBytes: Int64?) =
+        let diskCheck: (thumb: CGImage?, exists: Bool, sizeBytes: Int64?, fileTimestamp: Date?) =
             await Task.detached(priority: .userInitiated) {
                 let thumb: CGImage? = if existingThumb == nil, let workspaceDir {
                     CatalogStore.loadThumbnail(for: videoID, in: workspaceDir)
@@ -557,7 +608,8 @@ final class VideoWorkspaceState: ObservableObject {
                 }
                 let exists = FileManager.default.fileExists(atPath: url.path)
                 let sizeBytes: Int64? = (exists && needsFileSize) ? MediaRelinkEngine.fileSize(at: url) : nil
-                return (thumb, exists, sizeBytes)
+                let fileTimestamp: Date? = (exists && needsFileTimestamp) ? PhotoSortEngine.probeFileTimestamp(at: url) : nil
+                return (thumb, exists, sizeBytes, fileTimestamp)
             }.value
 
         if item.thumbnail == nil, let diskThumb = diskCheck.thumb {
@@ -577,6 +629,9 @@ final class VideoWorkspaceState: ObservableObject {
         item.isMissing = false
         if let sizeBytes = diskCheck.sizeBytes {
             item.fileSizeBytes = sizeBytes
+        }
+        if let fileTimestamp = diskCheck.fileTimestamp {
+            item.fileTimestamp = fileTimestamp
         }
         if wasMissing {
             objectWillChange.send()
@@ -677,9 +732,10 @@ final class VideoWorkspaceState: ObservableObject {
 
     func selectVideo(_ item: VideoItem, commandDown: Bool = false, shiftDown: Bool = false) {
         let previousActiveID = activeVideoID
+        let selectionPool = displayedVideos.isEmpty ? sortedVideos : displayedVideos
         MediaFilterEngine.applySelection(
             item: item,
-            in: filteredVideos,
+            in: selectionPool,
             selectedIDs: &selectedVideoIDs,
             activeID: &activeVideoID,
             commandDown: commandDown,
@@ -695,7 +751,7 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func selectAllVideos(inDevelop: Bool = false) {
-        let targets = inDevelop ? (filteredVideos.isEmpty ? videos : filteredVideos) : displayedVideos
+        let targets = inDevelop ? (displayedVideos.isEmpty ? sortedVideos : displayedVideos) : displayedVideos
         let previousActiveID = activeVideoID
         MediaFilterEngine.selectAll(
             in: targets,
@@ -729,8 +785,8 @@ final class VideoWorkspaceState: ObservableObject {
     func selectNextVideo() {
         if let next = MediaFilterEngine.neighborItem(
             offset: 1,
-            in: filteredVideos,
-            all: videos,
+            in: displayedVideos,
+            all: sortedVideos,
             activeID: activeVideoID
         ) {
             selectVideo(next)
@@ -740,8 +796,8 @@ final class VideoWorkspaceState: ObservableObject {
     func selectPreviousVideo() {
         if let previous = MediaFilterEngine.neighborItem(
             offset: -1,
-            in: filteredVideos,
-            all: videos,
+            in: displayedVideos,
+            all: sortedVideos,
             activeID: activeVideoID
         ) {
             selectVideo(previous)
@@ -2586,8 +2642,8 @@ final class VideoWorkspaceState: ObservableObject {
         let activeWasRemoved = activeVideoID.map { targetIDs.contains($0) } ?? false
         let nextActiveID = MediaFilterEngine.nextActiveAfterRemoving(
             targetIDs: targetIDs,
-            filtered: filteredVideos,
-            all: videos,
+            filtered: displayedVideos,
+            all: sortedVideos,
             activeID: activeVideoID,
             preferFallbackInAll: isDevelopActive
         )
@@ -2609,7 +2665,7 @@ final class VideoWorkspaceState: ObservableObject {
             if isDevelopActive {
                 rebuildTimelineComposition(preservePlayhead: false)
             }
-        } else if activeVideoID == nil, let first = filteredVideos.first ?? videos.first {
+        } else if activeVideoID == nil, let first = displayedVideos.first ?? sortedVideos.first {
             activeVideoID = first.id
             if selectedVideoIDs.isEmpty {
                 selectedVideoIDs = [first.id]

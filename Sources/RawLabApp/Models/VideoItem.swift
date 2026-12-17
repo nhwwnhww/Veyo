@@ -11,6 +11,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
     @Published var url: URL
     var bookmarkData: Data?
     var fileSizeBytes: Int64?
+    var fileTimestamp: Date?
     let importedAt: Date
     private var securityScopedURL: URL?
     private var lutSecurityScopedURL: URL?
@@ -34,12 +35,14 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         url: URL,
         bookmarkData: Data? = nil,
         fileSizeBytes: Int64? = nil,
-        importedAt: Date = Date()
+        importedAt: Date = Date(),
+        fileTimestamp: Date? = nil
     ) {
         self.id = id
         self.url = url.standardizedFileURL
         self.bookmarkData = bookmarkData
         self.fileSizeBytes = fileSizeBytes
+        self.fileTimestamp = fileTimestamp
         self.importedAt = importedAt
         self.grade = .default
         self.range = .full
@@ -51,12 +54,14 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         record: CatalogVideoRecord,
         resolvedURL: URL,
         isMissing: Bool,
-        securityScopedURL: URL?
+        securityScopedURL: URL?,
+        fileTimestamp: Date? = nil
     ) {
         self.id = record.id
         self.url = resolvedURL.standardizedFileURL
         self.bookmarkData = record.bookmarkData
         self.fileSizeBytes = record.metadata?.fileSizeBytes
+        self.fileTimestamp = fileTimestamp
         self.importedAt = record.importedAt
         self.securityScopedURL = securityScopedURL
         self.isMissing = isMissing

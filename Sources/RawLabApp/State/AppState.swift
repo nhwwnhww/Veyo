@@ -96,35 +96,44 @@ final class AppState: ObservableObject {
             }
         }
     }
-    private enum SortDefaultsKey {
-        static let option = "Veyo.photoSortOption"
-        static let direction = "Veyo.photoSortDirection"
-        static let ratingComparisonMode = "Veyo.ratingComparisonMode"
-    }
-
     @Published var photoSortOption: PhotoSortOption = .date {
         didSet {
             if oldValue != photoSortOption {
-                UserDefaults.standard.set(photoSortOption.rawValue, forKey: SortDefaultsKey.option)
+                UserDefaults.standard.set(photoSortOption.rawValue, forKey: LibraryFilterPreferencesStore.Keys.photo.sortOption)
             }
         }
     }
     @Published var photoSortDirection: SortDirection = .descending {
         didSet {
             if oldValue != photoSortDirection {
-                UserDefaults.standard.set(photoSortDirection.rawValue, forKey: SortDefaultsKey.direction)
+                UserDefaults.standard.set(photoSortDirection.rawValue, forKey: LibraryFilterPreferencesStore.Keys.photo.sortDirection)
             }
         }
     }
     @Published var ratingComparisonMode: RatingComparisonMode = .atLeast {
         didSet {
             if oldValue != ratingComparisonMode {
-                UserDefaults.standard.set(ratingComparisonMode.rawValue, forKey: SortDefaultsKey.ratingComparisonMode)
+                UserDefaults.standard.set(ratingComparisonMode.rawValue, forKey: LibraryFilterPreferencesStore.Keys.photo.ratingComparisonMode)
+            }
+        }
+    }
+    @Published var availabilityFilter: MediaAvailabilityFilter = .all {
+        didSet {
+            if oldValue != availabilityFilter {
+                UserDefaults.standard.set(availabilityFilter.rawValue, forKey: LibraryFilterPreferencesStore.Keys.photo.availabilityFilter)
             }
         }
     }
     @Published var minimumRating: Int = 0 {
         didSet {
+            let clamped = max(0, min(5, minimumRating))
+            if minimumRating != clamped {
+                minimumRating = clamped
+                return
+            }
+            if oldValue != minimumRating {
+                UserDefaults.standard.set(minimumRating, forKey: LibraryFilterPreferencesStore.Keys.photo.minimumRating)
+            }
             if !isRestoringCatalog && oldValue != minimumRating {
                 scheduleCatalogSave()
             }
@@ -354,6 +363,7 @@ final class AppState: ObservableObject {
         }
     }
     @Published var isSyncSheetPresented: Bool = false
+    @Published var isDevRestartErrorSheetPresented: Bool = false
     @Published var lastSyncOptions: EditSettingsSyncOptions = EditSettingsSyncOptions()
     @Published var selectedMaskID: UUID? {
         didSet {
@@ -525,19 +535,23 @@ final class AppState: ObservableObject {
     private var revalidationTask: Task<Void, Never>?
     private var relinkTask: Task<Void, Never>?
     private let volumeMonitor = VolumeMonitor()
+    let devRestartService = DevRestartService()
+    private var devRestartChangeCancellable: AnyCancellable?
+    private var pendingRestartSession: DevRestartSessionState?
     private var videoWorkspaceChangeCancellable: AnyCancellable?
 
     init() {
-        let savedOption = UserDefaults.standard.string(forKey: SortDefaultsKey.option)
-            .flatMap(PhotoSortOption.init(rawValue:)) ?? .date
-        let savedDirection = UserDefaults.standard.string(forKey: SortDefaultsKey.direction)
-            .flatMap(SortDirection.init(rawValue:)) ?? .descending
-        let savedComparison = UserDefaults.standard.string(forKey: SortDefaultsKey.ratingComparisonMode)
-            .flatMap(RatingComparisonMode.init(rawValue:)) ?? .atLeast
-        _photoSortOption = Published(initialValue: savedOption)
-        _photoSortDirection = Published(initialValue: savedDirection)
-        _ratingComparisonMode = Published(initialValue: savedComparison)
+        let restartSession = DevRestartSessionStore.consume()
+        self.pendingRestartSession = restartSession
 
+        let prefs = LibraryFilterPreferencesStore.load(for: .photo, from: .standard)
+        _photoSortOption = Published(initialValue: prefs.sortOption)
+        _photoSortDirection = Published(initialValue: prefs.sortDirection)
+        _ratingComparisonMode = Published(initialValue: prefs.ratingComparisonMode)
+        _availabilityFilter = Published(initialValue: prefs.availabilityFilter)
+        _minimumRating = Published(initialValue: prefs.minimumRating)
+
+        configureDevRestartCallbacks()
         configureVideoWorkspaceCallbacks()
         startVolumeMonitoring()
 
@@ -547,6 +561,21 @@ final class AppState: ObservableObject {
             self.workspaceSecurityScopedURL = resolved.securityScopedURL
             resolvedDir = resolved.url
             resolvedFromLegacyKey = resolved.fromLegacyKey
+        }
+
+        if let restartWorkspacePath = restartSession?.workspaceDirectoryPath {
+            var isRestartDir: ObjCBool = false
+            let restartURL = URL(fileURLWithPath: restartWorkspacePath).standardizedFileURL
+            if FileManager.default.fileExists(atPath: restartURL.path, isDirectory: &isRestartDir),
+               isRestartDir.boolValue,
+               resolvedDir?.standardizedFileURL.path != restartURL.path {
+                if let scoped = self.workspaceSecurityScopedURL {
+                    scoped.stopAccessingSecurityScopedResource()
+                    self.workspaceSecurityScopedURL = nil
+                }
+                resolvedDir = restartURL
+                resolvedFromLegacyKey = false
+            }
         }
 
         if let url = resolvedDir {
@@ -564,9 +593,25 @@ final class AppState: ObservableObject {
             }
         }
 
+        if let restartSession = self.pendingRestartSession {
+            self.pendingRestartSession = nil
+            self.mediaMode = restartSession.mediaMode
+            self.activeModule = AppModule(rawValue: restartSession.activeModuleRawValue) ?? .library
+            if let tab = restartSession.videoDevelopTab {
+                self.videoWorkspace.developTab = tab
+            }
+        }
+
         Self.clearSavedWorkspaceDefaults(from: .standard)
         SidecarStore.storageDirectory = nil
         reloadLensProfiles(from: nil)
+    }
+
+    private func configureDevRestartCallbacks() {
+        devRestartChangeCancellable = devRestartService.objectWillChange
+            .sink { [weak self] _ in
+                self?.objectWillChange.send()
+            }
     }
 
     private func configureVideoWorkspaceCallbacks() {
@@ -835,6 +880,7 @@ final class AppState: ObservableObject {
                 id: photo.id,
                 filename: photo.filename,
                 rating: photo.rating,
+                isMissing: photo.isMissing,
                 captureDate: photo.metadata?.captureDate,
                 fileTimestamp: photo.fileTimestamp,
                 importedAt: photo.importedAt,
@@ -844,8 +890,24 @@ final class AppState: ObservableObject {
     }
 
     var filteredPhotos: [PhotoItem] {
-        sortedPhotos.filter {
-            ratingComparisonMode.matches(rating: $0.rating, threshold: minimumRating)
+        PhotoSortEngine.filterAndSort(
+            photos,
+            availability: availabilityFilter,
+            minimumRating: minimumRating,
+            ratingComparison: ratingComparisonMode,
+            sortOption: photoSortOption,
+            sortDirection: photoSortDirection
+        ) { photo, index in
+            PhotoSortKey(
+                id: photo.id,
+                filename: photo.filename,
+                rating: photo.rating,
+                isMissing: photo.isMissing,
+                captureDate: photo.metadata?.captureDate,
+                fileTimestamp: photo.fileTimestamp,
+                importedAt: photo.importedAt,
+                catalogIndex: index
+            )
         }
     }
 
@@ -856,13 +918,15 @@ final class AppState: ObservableObject {
     func selectPhotoSortOption(_ option: PhotoSortOption) {
         guard photoSortOption != option else { return }
         photoSortOption = option
-        if option == .rating {
-            photoSortDirection = .descending
-        }
     }
 
     func togglePhotoSortDirection() {
         photoSortDirection.toggle()
+    }
+
+    func resetPhotoFilters() {
+        availabilityFilter = .all
+        minimumRating = 0
     }
 
     var missingPhotoCount: Int {
@@ -964,6 +1028,7 @@ final class AppState: ObservableObject {
     private struct ResolvedVideoEntry: Sendable {
         let record: CatalogVideoRecord
         let resolved: MediaBookmarkResolver.ResolvedRecord
+        let fileTimestamp: Date?
     }
 
     private enum CatalogLoadOutcome: Sendable {
@@ -1088,7 +1153,14 @@ final class AppState: ObservableObject {
                             continue
                         }
                         seenVideoPaths.insert(stdPath)
-                        resolvedVideos.append(ResolvedVideoEntry(record: record, resolved: resolved))
+                        let fileTimestamp = resolved.isMissing ? nil : PhotoSortEngine.probeFileTimestamp(at: resolved.url)
+                        resolvedVideos.append(
+                            ResolvedVideoEntry(
+                                record: record,
+                                resolved: resolved,
+                                fileTimestamp: fileTimestamp
+                            )
+                        )
                     }
 
                     return .loaded(doc: doc, photos: resolvedPhotos, videos: resolvedVideos)
@@ -1132,12 +1204,21 @@ final class AppState: ObservableObject {
                 self.photos = []
                 self.activePhotoID = nil
                 self.selectedPhotoIDs = []
-                self.minimumRating = 0
                 self.thumbnailSize = 180
-                self.mediaMode = .photo
+                if let restartSession = self.pendingRestartSession {
+                    self.pendingRestartSession = nil
+                    self.mediaMode = restartSession.mediaMode
+                    self.activeModule = AppModule(rawValue: restartSession.activeModuleRawValue) ?? .library
+                    if let tab = restartSession.videoDevelopTab {
+                        self.videoWorkspace.developTab = tab
+                    }
+                } else {
+                    self.mediaMode = .photo
+                }
                 self.showToast("Initialized catalog in \(directory.lastPathComponent)")
 
             case .failed(let message):
+                self.pendingRestartSession = nil
                 self.photos = []
                 self.activePhotoID = nil
                 self.selectedPhotoIDs = []
@@ -1145,7 +1226,9 @@ final class AppState: ObservableObject {
                 self.showToast("Failed to load catalog: \(message)")
 
             case let .loaded(doc, resolvedPhotos, resolvedVideos):
-                self.minimumRating = max(0, min(5, doc.filterState.minimumRating))
+                let restartSession = self.pendingRestartSession
+                self.pendingRestartSession = nil
+
                 self.thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
 
                 let restoredItems = resolvedPhotos.map { entry in
@@ -1159,42 +1242,82 @@ final class AppState: ObservableObject {
                 }
 
                 self.photos = restoredItems
-                if let savedActive = doc.activePhotoID,
-                   restoredItems.contains(where: { $0.id == savedActive }) {
+                let validPhotoIDs = Set(restoredItems.map(\.id))
+                if let restartActivePhotoID = restartSession?.activePhotoID,
+                   validPhotoIDs.contains(restartActivePhotoID) {
+                    self.activePhotoID = restartActivePhotoID
+                } else if let savedActive = doc.activePhotoID,
+                          validPhotoIDs.contains(savedActive) {
                     self.activePhotoID = savedActive
                 } else {
                     self.activePhotoID = self.filteredPhotos.first?.id ?? self.sortedPhotos.first?.id
                 }
-                if let activePhotoID = self.activePhotoID {
+                if let restartSession {
+                    var restoredSelection = Set(restartSession.selectedPhotoIDs).intersection(validPhotoIDs)
+                    if let activePhotoID = self.activePhotoID {
+                        restoredSelection.insert(activePhotoID)
+                    }
+                    self.selectedPhotoIDs = restoredSelection
+                } else if let activePhotoID = self.activePhotoID {
                     self.selectedPhotoIDs = [activePhotoID]
                 } else {
                     self.selectedPhotoIDs = []
                 }
+                self.selectedPointColorSwatchID = self.activePhoto?.settings.pointColorSwatches.first?.id
+                self.selectedMaskID = self.activePhoto?.settings.masks.first?.id
 
                 let restoredVideos = resolvedVideos.map { entry in
                     VideoItem(
                         record: entry.record,
                         resolvedURL: entry.resolved.url,
                         isMissing: entry.resolved.isMissing,
-                        securityScopedURL: entry.resolved.securityScopedURL
+                        securityScopedURL: entry.resolved.securityScopedURL,
+                        fileTimestamp: entry.fileTimestamp
                     )
                 }
+                let validVideoIDs = Set(restoredVideos.map(\.id))
 
-                self.mediaMode = doc.mediaMode
+                if let restartSession {
+                    self.mediaMode = restartSession.mediaMode
+                    self.activeModule = AppModule(rawValue: restartSession.activeModuleRawValue) ?? .library
+                } else {
+                    self.mediaMode = doc.mediaMode
+                }
+
+                let desiredActiveVideoID: UUID? = {
+                    if let restartVideoID = restartSession?.activeVideoID,
+                       validVideoIDs.contains(restartVideoID) {
+                        return restartVideoID
+                    }
+                    return doc.activeVideoID
+                }()
                 self.videoWorkspace.restore(
                     videos: restoredVideos,
-                    activeVideoID: doc.activeVideoID,
+                    activeVideoID: desiredActiveVideoID,
                     timeline: doc.timeline,
                     filterState: doc.filterState,
                     workspaceDir: directory
                 )
+                if let restartSession {
+                    var restoredVideoSelection = Set(restartSession.selectedVideoIDs).intersection(validVideoIDs)
+                    if let activeVideoID = self.videoWorkspace.activeVideoID {
+                        restoredVideoSelection.insert(activeVideoID)
+                    }
+                    if !restoredVideoSelection.isEmpty {
+                        self.videoWorkspace.selectedVideoIDs = restoredVideoSelection
+                    }
+                    if let tab = restartSession.videoDevelopTab {
+                        self.videoWorkspace.developTab = tab
+                    }
+                }
 
                 if self.mediaMode == .video {
                     self.videoWorkspace.ensureEngineInitialized()
                     if self.activeModule == .develop {
                         self.videoWorkspace.activateForDevelop()
                     }
-                } else if self.activeModule == .develop && self.activePhotoID != nil {
+                } else if self.activeModule == .develop, let photo = self.activePhoto {
+                    self.presentImmediateCachedPreviewIfAvailable(for: photo)
                     self.scheduleRender(immediatePreview: true)
                 }
 
@@ -3277,6 +3400,45 @@ final class AppState: ObservableObject {
             }
         }
         scheduleCatalogSave()
+    }
+
+    // MARK: - Developer Rebuild & Restart
+
+    func triggerDevRebuildAndRestart() {
+        devRestartService.triggerRebuildAndRestart(appState: self)
+    }
+
+    func flushPendingPersistenceForRestart() async {
+        catalogSaveTask?.cancel()
+        catalogSaveTask = nil
+
+        var itemIDsToFlush = Set(sidecarSaveTasks.keys)
+        for (_, task) in sidecarSaveTasks {
+            task.cancel()
+        }
+        sidecarSaveTasks.removeAll()
+        if let activeID = activePhotoID {
+            itemIDsToFlush.insert(activeID)
+        }
+
+        let sidecarsToWrite: [(URL, SidecarDocument)] = photos
+            .filter { itemIDsToFlush.contains($0.id) }
+            .map { ($0.url, $0.sidecarDocument) }
+        let hasSidecarStorage = SidecarStore.storageDirectory != nil
+        let canSaveCatalog = hasValidWorkspaceDirectory
+        let catalogDir = workspaceDirectory
+        let snapshot = canSaveCatalog ? makeCatalogSnapshot() : nil
+
+        await Task.detached(priority: .userInitiated) {
+            if hasSidecarStorage {
+                for (url, doc) in sidecarsToWrite {
+                    try? SidecarStore.save(doc, for: url)
+                }
+            }
+            if let catalogDir, let snapshot {
+                try? CatalogStore.save(snapshot, to: catalogDir)
+            }
+        }.value
     }
 
     // MARK: - Catalog & Sidecar Autosave

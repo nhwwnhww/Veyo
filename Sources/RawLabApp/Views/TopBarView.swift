@@ -117,6 +117,10 @@ struct TopBarView: View {
                     .help("\(BrandIdentity.displayName) Data Folder: \(workspaceDir.path)")
                 }
 
+                if appState.devRestartService.isAvailable {
+                    devRebuildButton
+                }
+
                 if appState.mediaMode == .photo || appState.activeModule == .library {
                     Button {
                         appState.importViaPanel()
@@ -184,6 +188,72 @@ struct TopBarView: View {
                     .padding(.leading, 2)
                     .fixedSize()
             }
+        }
+    }
+
+    private var devRebuildButton: some View {
+        let isBuilding = appState.devRestartService.isBuilding
+        let hasFailure = appState.devRestartService.hasFailure
+        let helpText: String = {
+            if isBuilding {
+                return "Building latest changes..."
+            }
+            if hasFailure {
+                return "Last build failed — click to retry (⌃⌥⌘R)"
+            }
+            return "Rebuild & Restart with latest code (⌃⌥⌘R)"
+        }()
+
+        return Button {
+            appState.triggerDevRebuildAndRestart()
+        } label: {
+            ZStack(alignment: .topTrailing) {
+                Group {
+                    if isBuilding {
+                        ProgressView()
+                            .controlSize(.small)
+                            .scaleEffect(0.65)
+                    } else {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(.white)
+                    }
+                }
+                .frame(width: 24, height: 22)
+
+                if hasFailure && !isBuilding {
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 6, height: 6)
+                        .overlay(
+                            Circle()
+                                .stroke(Color(white: 0.17), lineWidth: 1)
+                        )
+                        .offset(x: 1, y: -1)
+                }
+            }
+            .padding(.horizontal, 2)
+            .padding(.vertical, 1)
+            .background(Color(white: 0.22))
+            .cornerRadius(5)
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(hasFailure && !isBuilding ? Color.red.opacity(0.65) : Color(white: 0.28), lineWidth: 1)
+            )
+        }
+        .buttonStyle(.plain)
+        .disabled(isBuilding)
+        .help(helpText)
+        .contextMenu {
+            if hasFailure {
+                Button("View Last Build Error…") {
+                    appState.isDevRestartErrorSheetPresented = true
+                }
+            }
+            Button("Rebuild & Restart") {
+                appState.triggerDevRebuildAndRestart()
+            }
+            .disabled(isBuilding)
         }
     }
 }

@@ -9,8 +9,13 @@ struct LibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             LibraryFilterBar(
+                sortOption: appState.photoSortOption,
+                sortDirection: appState.photoSortDirection,
+                onSelectSortOption: { appState.selectPhotoSortOption($0) },
+                onToggleSortDirection: { appState.togglePhotoSortDirection() },
                 minimumRating: $appState.minimumRating,
                 ratingComparisonMode: $appState.ratingComparisonMode,
+                availabilityFilter: $appState.availabilityFilter,
                 thumbnailSize: $appState.thumbnailSize,
                 totalCount: appState.photos.count,
                 filteredCount: appState.filteredPhotos.count,
@@ -21,14 +26,7 @@ struct LibraryView: View {
                 sizeIconSystemName: "photo",
                 onDeleteSelected: { appState.requestDeleteSelectedPhotos() },
                 onRelinkMissing: { appState.presentBatchRelinkPanel(forMode: .photo) }
-            ) {
-                PhotoLibrarySortControl(
-                    sortOption: appState.photoSortOption,
-                    sortDirection: appState.photoSortDirection,
-                    onSelectOption: { appState.selectPhotoSortOption($0) },
-                    onToggleDirection: { appState.togglePhotoSortDirection() }
-                )
-            }
+            )
             Divider().background(Color(white: 0.1))
 
             if appState.photos.isEmpty {
@@ -44,13 +42,13 @@ struct LibraryView: View {
             } else if appState.filteredPhotos.isEmpty {
                 MediaEmptyStateView(
                     systemImage: "line.3.horizontal.decrease.circle",
-                    title: "No photos match the current filter",
-                    subtitle: "",
+                    title: "No matching items",
+                    subtitle: "Adjust availability or rating filters to view photos.",
                     actionTitle: "Reset Filters",
                     actionSystemImage: nil,
                     isProminent: false,
                     action: {
-                        appState.minimumRating = 0
+                        appState.resetPhotoFilters()
                     }
                 )
             } else {
@@ -111,6 +109,9 @@ struct LibraryView: View {
                 scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
             }
             .onChange(of: appState.minimumRating) { _, _ in
+                scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
+            }
+            .onChange(of: appState.availabilityFilter) { _, _ in
                 scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
             }
             .onChange(of: appState.activePhotoID) { _, _ in

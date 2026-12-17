@@ -75,6 +75,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isSyncSheetPresented) {
             SyncSettingsSheet(appState: appState)
         }
+        .sheet(isPresented: $appState.isDevRestartErrorSheetPresented) {
+            DevBuildErrorSheet(appState: appState)
+        }
         .alert(
             appState.pendingDeleteTitle,
             isPresented: $appState.isDeleteConfirmationPresented

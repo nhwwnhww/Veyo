@@ -4,9 +4,9 @@ import EditEngine
 import SwiftUI
 import VideoEngine
 
-/// Video Library grid with search & technical filter pills (C-Log3 / 10-bit),
+/// Video Library grid with unified sort & filter bar, search & technical filter pills (C-Log3 / 10-bit),
 /// codec/FPS/duration/C-Log3 metadata badges, and smooth single-flight Hover Scrub preview.
-/// Reuses `LibraryFilterBar`, `MediaFlagBadgeView`, `MediaStarRatingRow`, and `MediaEmptyStateView`.
+/// Reuses `LibraryFilterBar`, `MediaStarRatingRow`, and `MediaEmptyStateView`.
 struct VideoLibraryView: View {
     private enum Layout {
         static let secondaryBarHorizontalPadding: CGFloat = 14
@@ -22,19 +22,22 @@ struct VideoLibraryView: View {
     var body: some View {
         VStack(spacing: 0) {
             LibraryFilterBar(
-                flagFilter: $workspace.flagFilter,
+                sortOption: workspace.videoSortOption,
+                sortDirection: workspace.videoSortDirection,
+                onSelectSortOption: { workspace.selectVideoSortOption($0) },
+                onToggleSortDirection: { workspace.toggleVideoSortDirection() },
                 minimumRating: $workspace.minimumRating,
+                ratingComparisonMode: $workspace.ratingComparisonMode,
+                availabilityFilter: $workspace.availabilityFilter,
                 thumbnailSize: $workspace.thumbnailSize,
                 totalCount: workspace.videos.count,
                 filteredCount: workspace.displayedVideos.count,
                 selectedCount: workspace.selectedVideoIDs.count,
-                rejectedCount: workspace.rejectedVideos.count,
                 missingCount: workspace.missingVideoCount,
                 isRelinking: workspace.isRelinkingMissingMedia,
                 itemNounPlural: "Clips",
                 sizeIconSystemName: "film",
                 onDeleteSelected: { workspace.requestDeleteSelectedVideos() },
-                onDeleteRejected: { workspace.requestDeleteRejectedVideos() },
                 onRelinkMissing: { workspace.requestBatchRelink() }
             )
 
@@ -58,17 +61,13 @@ struct VideoLibraryView: View {
             } else if workspace.displayedVideos.isEmpty {
                 MediaEmptyStateView(
                     systemImage: "line.3.horizontal.decrease.circle",
-                    title: "No clips match the current filter",
-                    subtitle: "Adjust flag, rating, search text, or C-Log3 / 10-bit filters.",
+                    title: "No matching items",
+                    subtitle: "Adjust availability, rating, search text, or C-Log3 / 10-bit filters.",
                     actionTitle: "Reset Filters",
                     actionSystemImage: nil,
                     isProminent: false,
                     action: {
-                        workspace.flagFilter = .all
-                        workspace.minimumRating = 0
-                        workspace.searchText = ""
-                        workspace.filterOnlyCLog3 = false
-                        workspace.filterOnly10Bit = false
+                        workspace.resetVideoFilters()
                     }
                 )
             } else {
@@ -157,48 +156,72 @@ struct VideoLibraryView: View {
     private var gridContent: some View {
         let cellSize = workspace.thumbnailSize
         let columns = [GridItem(.adaptive(minimum: cellSize, maximum: cellSize + Layout.gridMaxOffset), spacing: Layout.gridSpacing)]
+        let displayed = workspace.displayedVideos
 
-        return ScrollView {
-            LazyVGrid(columns: columns, spacing: Layout.gridSpacing) {
-                ForEach(workspace.displayedVideos) { clip in
-                    VideoLibraryCard(
-                        clip: clip,
-                        hoverScrubService: workspace.hoverScrubService,
-                        isSelected: workspace.selectedVideoIDs.contains(clip.id),
-                        isActive: workspace.activeVideoID == clip.id,
-                        onSelect: { cmd, shift in
-                            workspace.selectVideo(clip, commandDown: cmd, shiftDown: shift)
-                        },
-                        onDoubleClick: {
-                            workspace.openInDevelop(clip)
-                        },
-                        onSetRating: { rating in
-                            workspace.setRating(rating, for: clip)
-                        },
-                        onCycleFlag: {
-                            let next: PickFlag = switch clip.flag {
-                            case .none: .pick
-                            case .pick: .reject
-                            case .reject: .none
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: Layout.gridSpacing) {
+                    ForEach(displayed) { clip in
+                        VideoLibraryCard(
+                            clip: clip,
+                            hoverScrubService: workspace.hoverScrubService,
+                            isSelected: workspace.selectedVideoIDs.contains(clip.id),
+                            isActive: workspace.activeVideoID == clip.id,
+                            onSelect: { cmd, shift in
+                                workspace.selectVideo(clip, commandDown: cmd, shiftDown: shift)
+                            },
+                            onDoubleClick: {
+                                workspace.openInDevelop(clip)
+                            },
+                            onSetRating: { rating in
+                                workspace.setRating(rating, for: clip)
+                            },
+                            contextTargets: {
+                                workspace.contextTargets(for: clip)
+                            },
+                            onRemoveFromLibrary: { targets in
+                                workspace.removeVideosFromLibrary(targets)
+                            },
+                            onRequestMoveToTrash: { targets in
+                                workspace.requestDeleteVideos(targets)
+                            },
+                            onLocateOriginal: { target in
+                                workspace.relocateMissingVideo(target)
                             }
-                            workspace.setFlag(next, for: clip)
-                        },
-                        contextTargets: {
-                            workspace.contextTargets(for: clip)
-                        },
-                        onRemoveFromLibrary: { targets in
-                            workspace.removeVideosFromLibrary(targets)
-                        },
-                        onRequestMoveToTrash: { targets in
-                            workspace.requestDeleteVideos(targets)
-                        },
-                        onLocateOriginal: { target in
-                            workspace.relocateMissingVideo(target)
-                        }
-                    )
+                        )
+                        .id(clip.id)
+                    }
                 }
+                .padding(Layout.gridPadding)
             }
-            .padding(Layout.gridPadding)
+            .onChange(of: workspace.videoSortOption) { _, _ in
+                scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
+            }
+            .onChange(of: workspace.videoSortDirection) { _, _ in
+                scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
+            }
+            .onChange(of: workspace.ratingComparisonMode) { _, _ in
+                scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
+            }
+            .onChange(of: workspace.minimumRating) { _, _ in
+                scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
+            }
+            .onChange(of: workspace.availabilityFilter) { _, _ in
+                scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
+            }
+            .onChange(of: workspace.activeVideoID) { _, _ in
+                scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
+            }
+        }
+    }
+
+    private func scrollActiveClipIntoView(proxy: ScrollViewProxy, in displayed: [VideoItem]) {
+        guard let activeID = workspace.activeVideoID,
+              displayed.contains(where: { $0.id == activeID }) else {
+            return
+        }
+        withAnimation(.easeInOut(duration: 0.2)) {
+            proxy.scrollTo(activeID, anchor: .center)
         }
     }
 }
@@ -220,7 +243,6 @@ private struct VideoLibraryCard: View {
     let onSelect: (Bool, Bool) -> Void
     let onDoubleClick: () -> Void
     let onSetRating: (Int) -> Void
-    let onCycleFlag: () -> Void
     let contextTargets: () -> [VideoItem]
     let onRemoveFromLibrary: ([VideoItem]) -> Void
     let onRequestMoveToTrash: ([VideoItem]) -> Void
@@ -237,7 +259,6 @@ private struct VideoLibraryCard: View {
             thumbnailArea
                 .aspectRatio(Layout.aspectRatio, contentMode: .fit)
                 .clipped()
-                .opacity(clip.flag == .reject ? 0.42 : 1.0)
 
             footerArea
         }
@@ -340,14 +361,9 @@ private struct VideoLibraryCard: View {
                     .allowsHitTesting(false)
                 }
 
-                // Top-left & top-right badges
+                // Top-right badges
                 VStack {
                     HStack(spacing: 4) {
-                        Button(action: onCycleFlag) {
-                            MediaFlagBadgeView(flag: clip.flag)
-                        }
-                        .buttonStyle(.plain)
-
                         Spacer()
 
                         if clip.isMissing {

@@ -9,7 +9,7 @@ struct VideoClipsStripView: View {
     @ObservedObject var workspace: VideoWorkspaceState
 
     var body: some View {
-        let items = workspace.filteredVideos.isEmpty ? workspace.videos : workspace.filteredVideos
+        let items = workspace.displayedVideos.isEmpty ? workspace.sortedVideos : workspace.displayedVideos
         MediaStripContainer(items: items, activeID: workspace.activeVideoID) { clip in
             VideoStripCell(
                 clip: clip,
@@ -80,15 +80,6 @@ private struct VideoStripCell: View {
             .clipped()
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 3) {
-                    if clip.flag == .pick {
-                        Image(systemName: "flag.fill")
-                            .font(.system(size: 8))
-                            .foregroundColor(.green)
-                    } else if clip.flag == .reject {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(.red)
-                    }
                     if clip.isEdited {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: 8, weight: .bold))
@@ -124,7 +115,6 @@ private struct VideoStripCell: View {
                         .padding(3)
                 }
             }
-            .opacity(clip.flag == .reject ? 0.45 : 1.0)
 
             HStack(spacing: 3) {
                 Text(clip.filename)

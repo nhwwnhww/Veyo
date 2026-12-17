@@ -5,10 +5,11 @@ import SwiftUI
 import VideoEngine
 
 /// Left-side Media Bin in Video Develop `Edit` mode.
-/// Supports capture-timestamp sorting, smooth Hover Scrub preview, and dragging clips onto the V1 timeline.
+/// Synchronized with Video Library sort/filter state with narrow-sidebar compact controls.
 struct VideoMediaBinView: View {
     private enum Layout {
         static let headerHeight: CGFloat = 34
+        static let filterBarHeight: CGFloat = 30
         static let cardSpacing: CGFloat = 8
         static let padding: CGFloat = 10
     }
@@ -19,6 +20,11 @@ struct VideoMediaBinView: View {
         VStack(spacing: 0) {
             headerBar
             Divider().background(DevelopTheme.divider)
+
+            if !workspace.videos.isEmpty {
+                compactFilterBar
+                Divider().background(DevelopTheme.divider)
+            }
 
             if workspace.videos.isEmpty {
                 VStack(spacing: 8) {
@@ -37,10 +43,22 @@ struct VideoMediaBinView: View {
                     Spacer()
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if workspace.displayedVideos.isEmpty {
+                MediaEmptyStateView(
+                    systemImage: "line.3.horizontal.decrease.circle",
+                    title: "No matching items",
+                    subtitle: "",
+                    actionTitle: "Reset Filters",
+                    actionSystemImage: nil,
+                    isProminent: false,
+                    action: {
+                        workspace.resetVideoFilters()
+                    }
+                )
             } else {
                 ScrollView(.vertical) {
                     LazyVStack(spacing: Layout.cardSpacing) {
-                        ForEach(workspace.sortedBinVideos) { clip in
+                        ForEach(workspace.displayedVideos) { clip in
                             MediaBinClipCard(
                                 clip: clip,
                                 hoverScrubService: workspace.hoverScrubService,
@@ -63,41 +81,63 @@ struct VideoMediaBinView: View {
     }
 
     private var headerBar: some View {
-        HStack(spacing: 6) {
+        let shown = workspace.displayedVideos.count
+        let total = workspace.videos.count
+        let countText = shown == total ? "\(total)" : "\(shown)/\(total)"
+
+        return HStack(spacing: 6) {
             Text("Media Bin")
                 .font(DevelopTheme.subheaderFont)
                 .foregroundStyle(DevelopTheme.labelPrimary)
+                .lineLimit(1)
 
-            Text("\(workspace.videos.count)")
+            Text(countText)
                 .font(DevelopTheme.valueFont)
                 .foregroundStyle(DevelopTheme.labelMuted)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 1)
                 .background(DevelopTheme.fieldBackground)
                 .cornerRadius(3)
+                .fixedSize()
 
-            Spacer()
+            Spacer(minLength: 4)
 
             Menu {
-                ForEach(MediaBinSortOrder.allCases) { order in
+                ForEach(PhotoSortOption.allCases) { option in
                     Button {
-                        workspace.mediaBinSortOrder = order
+                        workspace.selectVideoSortOption(option)
                     } label: {
-                        if workspace.mediaBinSortOrder == order {
-                            Label(order.displayName, systemImage: "checkmark")
+                        if workspace.videoSortOption == option {
+                            Label(option.displayName, systemImage: "checkmark")
                         } else {
-                            Text(order.displayName)
+                            Text(option.displayName)
                         }
                     }
                 }
             } label: {
-                Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(DevelopTheme.labelSecondary)
+                HStack(spacing: 3) {
+                    Text(workspace.videoSortOption.displayName)
+                        .font(.system(size: 10.5, weight: .medium))
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 8.5, weight: .semibold))
+                }
+                .foregroundStyle(DevelopTheme.labelSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(DevelopTheme.fieldBackground)
+                .cornerRadius(4)
             }
             .menuStyle(.borderlessButton)
             .fixedSize()
-            .help("Sort Media Bin (\(workspace.mediaBinSortOrder.displayName))")
+            .help("Sort Clips (\(workspace.videoSortOption.displayName))")
+
+            CompactToolbarToggleButton(helpText: workspace.videoSortDirection.displayName) {
+                workspace.toggleVideoSortDirection()
+            } label: {
+                Image(systemName: workspace.videoSortDirection.symbolName)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(DevelopTheme.labelPrimary)
+            }
 
             Button {
                 workspace.requestImport()
@@ -112,6 +152,80 @@ struct VideoMediaBinView: View {
         .padding(.horizontal, Layout.padding)
         .frame(height: Layout.headerHeight)
         .background(DevelopTheme.sectionHeaderBackground)
+    }
+
+    private var compactFilterBar: some View {
+        HStack(spacing: 6) {
+            LibrarySegmentedControl(
+                options: MediaAvailabilityFilter.allCases,
+                selection: workspace.availabilityFilter,
+                title: \.compactName,
+                horizontalPadding: 6,
+                verticalPadding: 2,
+                fontSize: 10
+            ) {
+                workspace.availabilityFilter = $0
+            }
+
+            Spacer(minLength: 4)
+
+            Menu {
+                Button {
+                    workspace.toggleRatingComparisonMode()
+                } label: {
+                    Label(
+                        "Match: \(workspace.ratingComparisonMode.symbol) (\(workspace.ratingComparisonMode == .atLeast ? "At least" : "Exactly"))",
+                        systemImage: "arrow.left.arrow.right"
+                    )
+                }
+
+                Divider()
+
+                Button {
+                    workspace.minimumRating = 0
+                } label: {
+                    if workspace.minimumRating == 0 {
+                        Label("Any Rating", systemImage: "checkmark")
+                    } else {
+                        Text("Any Rating")
+                    }
+                }
+
+                ForEach(1...5, id: \.self) { stars in
+                    Button {
+                        workspace.minimumRating = stars
+                    } label: {
+                        let labelText = "\(workspace.ratingComparisonMode.symbol) \(String(repeating: "★", count: stars))"
+                        if workspace.minimumRating == stars {
+                            Label(labelText, systemImage: "checkmark")
+                        } else {
+                            Text(labelText)
+                        }
+                    }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: workspace.minimumRating > 0 ? "star.fill" : "star")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(workspace.minimumRating > 0 ? Color.yellow : DevelopTheme.labelSecondary)
+                    Text(workspace.minimumRating > 0
+                         ? "\(workspace.ratingComparisonMode.symbol)\(workspace.minimumRating)"
+                         : "All")
+                        .font(.system(size: 10, weight: workspace.minimumRating > 0 ? .semibold : .regular))
+                        .foregroundStyle(workspace.minimumRating > 0 ? .white : DevelopTheme.labelSecondary)
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 3)
+                .background(Color(white: 0.18))
+                .cornerRadius(4)
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .help("Filter by Rating (\(workspace.ratingComparisonMode.tooltip))")
+        }
+        .padding(.horizontal, Layout.padding)
+        .frame(height: Layout.filterBarHeight)
+        .background(Color(white: 0.145))
     }
 }
 

@@ -41,7 +41,8 @@ struct RawLabApp: App {
              appState.isExportSheetPresented ||
              appState.isDeleteConfirmationPresented ||
              appState.isWorkspaceSetupPresented ||
-             appState.isSyncSheetPresented)
+             appState.isSyncSheetPresented ||
+             appState.isDevRestartErrorSheetPresented)
     }
 
     var body: some Scene {
@@ -52,6 +53,17 @@ struct RawLabApp: App {
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
+            if appState.devRestartService.isAvailable {
+                CommandGroup(after: .appInfo) {
+                    Divider()
+                    Button("Rebuild & Restart") {
+                        appState.triggerDevRebuildAndRestart()
+                    }
+                    .keyboardShortcut("r", modifiers: [.control, .option, .command])
+                    .disabled(appState.devRestartService.isBuilding)
+                }
+            }
+
             CommandGroup(replacing: .newItem) {
                 Button("Import Media or Folder…") {
                     appState.importViaPanel()

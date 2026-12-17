@@ -4,11 +4,11 @@
 
 # Veyo (微影)
 
-![Version](https://img.shields.io/badge/version-v1.1.0-blue) ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-lightgrey)
+![Version](https://img.shields.io/badge/version-v1.1.1-blue) ![Platform](https://img.shields.io/badge/platform-macOS%2014%2B%20(Apple%20Silicon)-lightgrey)
 
 Native macOS (14+) Apple Silicon RAW photo & 10-bit video editor built with Swift, SwiftUI, Core Image, and Metal.
 
-> **Latest Release (`v1.1.0`)**: Download `Veyo-1.1.0-macOS-arm64.dmg` (verified via `Veyo-1.1.0-macOS-arm64.dmg.sha256`) from GitHub Releases.  
+> **Latest Release (`v1.1.1`)**: Download `Veyo-1.1.1-macOS-arm64.dmg` (verified via `Veyo-1.1.1-macOS-arm64.dmg.sha256`) from GitHub Releases.  
 > Localized display name: **Veyo** (English) / **微影** (Simplified Chinese via `zh-Hans.lproj/InfoPlist.strings`).
 
 ## Overview
@@ -16,9 +16,9 @@ Native macOS (14+) Apple Silicon RAW photo & 10-bit video editor built with Swif
 **Veyo（微影）** unifies a Lightroom-style RAW photography workflow and a Premiere Pro + DaVinci Resolve-style 10-bit video editing/grading pipeline under a single project catalog (`Photo | Video` global mode switch in the top toolbar).
 
 ### Core Highlights
-- **Photo Library & Organization**:
-  - **Sort Controls**: Sort photos by capture date (`Date`), star rating (`Rating`), or import order (`Imported`) with one-click ascending/descending toggle; ordering stays synchronized across the Library grid, bottom Filmstrip, and Develop photo navigation.
-  - **Rating Comparison Filter**: Clickable `≥` (at least) / `=` (exact match) comparison toggle alongside star ratings for fast, accurate culling.
+- **Unified Photo & Video Library Organization**:
+  - **Shared Filter & Sort Toolbar**: Identical `[ Date | Imported ] [ ↑/↓ ]  |  Rating [ ≥ / = ] ☆☆☆☆☆ (Clear)  |  [ All | Available | Missing ]` controls across Photo Library and Video Library with independent `UserDefaults` persistence (`LibraryFilterPreferencesStore`) and smooth migration of legacy `rating` sort preferences to `Date`.
+  - **Availability & Multi-View Sync**: Filter by online/missing media status alongside `≥` / `=` star rating matching (including `0`–`5` keyboard rating and card stars in Video mode); ordering stays synchronized across Photo Library, Filmstrip, Develop navigation, Video Library, Clips Strip, and the narrow-sidebar Video `Media Bin`.
 - **Apple Silicon Metal 16-bit Wide-Gamut Photo Pipeline**:
   - Unified-memory zero-copy LibRaw compute decoding (`MTLBuffer(storageMode: .shared)` → `.rgba16Float`) outputting linear ProPhoto RGB (`output_color = 4`) transformed via Bradford-adapted 3×3 matrix into `extendedLinearDisplayP3`.
   - Non-clamping analytic filmic curves, extended-linear GPU color/detail processing preserving highlight headroom (`> 1.0`), and exact-ROI `LensCorrectionCIKernel` (Adobe LCP & Lensfun).
@@ -35,6 +35,11 @@ Native macOS (14+) Apple Silicon RAW photo & 10-bit video editor built with Swif
   - Recursive batch `MediaRelinkEngine` with byte-size & deepest parent-directory suffix disambiguation (skipping `.Trash`, `node_modules`, and hidden folders), exFAT/NTFS bookmark fallback, and single-card relink that automatically matches nearby missing sibling files while preserving all `EditSettings`, AI masks, ratings, sidecars, and video grades.
 - **Seamless Project Compatibility**:
   - Fully backward-compatible with v1.0.0 catalogs, sidecars, and presets; reads and updates existing `Moving Data` and legacy `RawLab Data` workspaces in place alongside new `Veyo Data` folders without modifying original RAW/video media files.
+
+## What's New in v1.1.1
+
+- **Unified Photo & Video Library Toolbar**: Standardized both Photo and Video Libraries on `[ Date | Imported ] [ ↑/↓ ] | Rating [ ≥ / = ] ☆☆☆☆☆ | [ All | Available | Missing ]`, with independent per-mode `UserDefaults` persistence, empty-filter `Reset Filters` state, Video `Media Bin` narrow-sidebar adaptation, and automatic migration of legacy `"rating"` sort preferences to `Date`.
+- **Developer Rebuild & Restart (`⌃⌥⌘R`)**: Added a local-dev toolbar button & `Veyo -> Rebuild & Restart` menu command backed by `scripts/build_app.sh --quick` incremental builds, one-shot session restoration, and a copyable build-error sheet (automatically hidden in distributed Release `.dmg` builds).
 
 ## What's New in v1.1.0
 
@@ -58,10 +63,11 @@ Release `.app` and `.dmg` builds bundle `libraw` and its transitive dynamic libr
 - **Build (Debug)**: `swift build --disable-sandbox`
 - **Test**: `swift test --disable-sandbox`
 - **Lint**: `./scripts/lint.sh`
+- **Quick Incremental Dev Bundle**: `./scripts/build_app.sh --quick` (fast debug `.app` build for local development)
 - **Release Bundle & DMG**: `./scripts/build_app.sh`
   - Produces `dist/Veyo.app` (ad-hoc signed, standalone frameworks)
-  - Packages `dist/Veyo-1.1.0-macOS-arm64.dmg`
-  - Generates `dist/Veyo-1.1.0-macOS-arm64.dmg.sha256`
+  - Packages `dist/Veyo-1.1.1-macOS-arm64.dmg`
+  - Generates `dist/Veyo-1.1.1-macOS-arm64.dmg.sha256`
 
 ## Domain Invariants (Not Enforceable by Compiler/Lint)
 - **LibRaw black level & wide-gamut input**: LibRaw 0.22.3 reports `black = 0` for Canon EOS R6 V; `LibRawDecoder` measures the optical black border (`~512`), outputs linear ProPhoto RGB (`output_color = 4`, `gamm = (1, 1)`), converts directly to `extendedLinearDisplayP3` via a Bradford-adapted 3×3 Metal compute matrix without clamping, and applies Canon Standard exposure headroom + non-clamping analytic filmic curve.

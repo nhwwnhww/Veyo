@@ -7,6 +7,7 @@ final class PhotoSortTests: XCTestCase {
         let id: UUID
         let filename: String
         let rating: Int
+        let isMissing: Bool
         let captureDate: Date?
         let fileTimestamp: Date?
         let importedAt: Date?
@@ -15,6 +16,7 @@ final class PhotoSortTests: XCTestCase {
             id: UUID = UUID(),
             filename: String,
             rating: Int = 0,
+            isMissing: Bool = false,
             captureDate: Date? = nil,
             fileTimestamp: Date? = nil,
             importedAt: Date? = nil
@@ -22,6 +24,7 @@ final class PhotoSortTests: XCTestCase {
             self.id = id
             self.filename = filename
             self.rating = rating
+            self.isMissing = isMissing
             self.captureDate = captureDate
             self.fileTimestamp = fileTimestamp
             self.importedAt = importedAt
@@ -34,6 +37,36 @@ final class PhotoSortTests: XCTestCase {
                 id: item.id,
                 filename: item.filename,
                 rating: item.rating,
+                isMissing: item.isMissing,
+                captureDate: item.captureDate,
+                fileTimestamp: item.fileTimestamp,
+                importedAt: item.importedAt,
+                catalogIndex: index
+            )
+        }
+    }
+
+    private func filterAndSort(
+        _ items: [StubPhoto],
+        availability: MediaAvailabilityFilter = .all,
+        minimumRating: Int = 0,
+        ratingComparison: RatingComparisonMode = .atLeast,
+        sortOption: PhotoSortOption = .date,
+        sortDirection: SortDirection = .descending
+    ) -> [StubPhoto] {
+        PhotoSortEngine.filterAndSort(
+            items,
+            availability: availability,
+            minimumRating: minimumRating,
+            ratingComparison: ratingComparison,
+            sortOption: sortOption,
+            sortDirection: sortDirection
+        ) { item, index in
+            PhotoSortKey(
+                id: item.id,
+                filename: item.filename,
+                rating: item.rating,
+                isMissing: item.isMissing,
                 captureDate: item.captureDate,
                 fileTimestamp: item.fileTimestamp,
                 importedAt: item.importedAt,
@@ -57,29 +90,6 @@ final class PhotoSortTests: XCTestCase {
 
         let desc = sort([a, b, c, d], option: .date, direction: .descending)
         XCTAssertEqual(desc.map(\.filename), ["C.CR3", "B.CR3", "A.CR3", "D.CR3"])
-    }
-
-    func testRatingSortUsesCaptureDateAndFilenameAsStableTieBreakers() {
-        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
-        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
-
-        let r5Early = StubPhoto(filename: "IMG_002.CR3", rating: 5, captureDate: t1)
-        let r5Late = StubPhoto(filename: "IMG_001.CR3", rating: 5, captureDate: t2)
-        let r3B = StubPhoto(filename: "IMG_010.CR3", rating: 3, captureDate: t1)
-        let r3A = StubPhoto(filename: "IMG_003.CR3", rating: 3, captureDate: t1)
-        let r0 = StubPhoto(filename: "IMG_000.CR3", rating: 0, captureDate: t2)
-
-        let desc = sort([r0, r3B, r5Early, r3A, r5Late], option: .rating, direction: .descending)
-        XCTAssertEqual(desc.map(\.filename), [
-            "IMG_001.CR3", // rating 5, t2
-            "IMG_002.CR3", // rating 5, t1
-            "IMG_010.CR3", // rating 3, t1, natural compare descending ("010" > "003")
-            "IMG_003.CR3", // rating 3, t1
-            "IMG_000.CR3", // rating 0
-        ])
-
-        let asc = sort([r0, r3B, r5Early, r3A, r5Late], option: .rating, direction: .ascending)
-        XCTAssertEqual(asc.map(\.filename), desc.reversed().map(\.filename))
     }
 
     func testImportedSortHandlesMissingAndEqualTimestampsViaCatalogIndex() {
@@ -124,17 +134,109 @@ final class PhotoSortTests: XCTestCase {
             StubPhoto(filename: "P3.CR3", rating: 5, captureDate: t2, importedAt: t2),
         ]
 
-        let filteredDateDesc = sort(items, option: .date, direction: .descending)
-            .filter { $0.rating >= 4 }
+        let filteredDateDesc = filterAndSort(items, minimumRating: 4, sortOption: .date, sortDirection: .descending)
         XCTAssertEqual(filteredDateDesc.map(\.filename), ["P3.CR3", "P2.CR3"])
 
-        let filteredRatingAsc = sort(items, option: .rating, direction: .ascending)
-            .filter { $0.rating >= 4 }
-        XCTAssertEqual(filteredRatingAsc.map(\.filename), ["P2.CR3", "P3.CR3"])
-
-        let filteredImportedAsc = sort(items, option: .imported, direction: .ascending)
-            .filter { $0.rating >= 4 }
+        let filteredImportedAsc = filterAndSort(items, minimumRating: 4, sortOption: .imported, sortDirection: .ascending)
         XCTAssertEqual(filteredImportedAsc.map(\.filename), ["P3.CR3", "P2.CR3"])
+    }
+
+    func testCombinedAvailabilityAndRatingPipelineAndDynamicRelinkRefresh() {
+        let t1 = Date(timeIntervalSince1970: 1_700_000_100)
+        let t2 = Date(timeIntervalSince1970: 1_700_000_200)
+        let t3 = Date(timeIntervalSince1970: 1_700_000_300)
+        let t4 = Date(timeIntervalSince1970: 1_700_000_400)
+
+        let availR5 = StubPhoto(filename: "A_5.MOV", rating: 5, isMissing: false, captureDate: t1)
+        let availR3 = StubPhoto(filename: "B_3.MOV", rating: 3, isMissing: false, captureDate: t2)
+        let missR5 = StubPhoto(filename: "C_5_miss.MOV", rating: 5, isMissing: true, captureDate: t4)
+        let missR4 = StubPhoto(filename: "D_4_miss.MOV", rating: 4, isMissing: true, captureDate: t3)
+        let items = [availR5, availR3, missR5, missR4]
+
+        // Available + Rating = 5 -> only A_5.MOV
+        let availExact5 = filterAndSort(
+            items,
+            availability: .available,
+            minimumRating: 5,
+            ratingComparison: .exact
+        )
+        XCTAssertEqual(availExact5.map(\.filename), ["A_5.MOV"])
+
+        // Missing + Rating >= 4 -> C_5_miss.MOV, D_4_miss.MOV (date desc)
+        let missingAtLeast4 = filterAndSort(
+            items,
+            availability: .missing,
+            minimumRating: 4,
+            ratingComparison: .atLeast
+        )
+        XCTAssertEqual(missingAtLeast4.map(\.filename), ["C_5_miss.MOV", "D_4_miss.MOV"])
+
+        // Available + Rating = 4 -> empty match
+        let noMatch = filterAndSort(
+            items,
+            availability: .available,
+            minimumRating: 4,
+            ratingComparison: .exact
+        )
+        XCTAssertTrue(noMatch.isEmpty)
+
+        // Simulate relinking C_5_miss.MOV (isMissing becomes false): now appears in Available + =5
+        let relinked = StubPhoto(id: missR5.id, filename: missR5.filename, rating: 5, isMissing: false, captureDate: t4)
+        let updatedItems = [availR5, availR3, relinked, missR4]
+        let afterRelinkAvail5 = filterAndSort(
+            updatedItems,
+            availability: .available,
+            minimumRating: 5,
+            ratingComparison: .exact
+        )
+        XCTAssertEqual(afterRelinkAvail5.map(\.filename), ["C_5_miss.MOV", "A_5.MOV"])
+    }
+
+    func testLegacySortOptionRatingMigratesSmoothlyToDate() throws {
+        XCTAssertEqual(PhotoSortOption.decodeMigrated(rawValue: "rating"), .date)
+        XCTAssertEqual(PhotoSortOption.decodeMigrated(rawValue: "unknown"), .date)
+        XCTAssertEqual(PhotoSortOption.decodeMigrated(rawValue: nil), .date)
+        XCTAssertEqual(PhotoSortOption.decodeMigrated(rawValue: "imported"), .imported)
+
+        let decodedFromJSON = try JSONDecoder().decode(PhotoSortOption.self, from: Data(#""rating""#.utf8))
+        XCTAssertEqual(decodedFromJSON, .date)
+
+        let suiteName = "com.weiweng.veyo.tests.sortmigration.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        defaults.set("rating", forKey: LibraryFilterPreferencesStore.Keys.photo.sortOption)
+        defaults.set("rating", forKey: LibraryFilterPreferencesStore.Keys.video.sortOption)
+
+        XCTAssertEqual(LibraryFilterPreferencesStore.load(for: .photo, from: defaults).sortOption, .date)
+        XCTAssertEqual(LibraryFilterPreferencesStore.load(for: .video, from: defaults).sortOption, .date)
+    }
+
+    func testIndependentPhotoAndVideoFilterPreferencesPersistence() {
+        let suiteName = "com.weiweng.veyo.tests.prefs.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let photoPrefs = LibraryFilterPreferences(
+            sortOption: .imported,
+            sortDirection: .ascending,
+            minimumRating: 4,
+            ratingComparisonMode: .exact,
+            availabilityFilter: .available
+        )
+        let videoPrefs = LibraryFilterPreferences(
+            sortOption: .date,
+            sortDirection: .descending,
+            minimumRating: 2,
+            ratingComparisonMode: .atLeast,
+            availabilityFilter: .missing
+        )
+
+        LibraryFilterPreferencesStore.save(photoPrefs, for: .photo, to: defaults)
+        LibraryFilterPreferencesStore.save(videoPrefs, for: .video, to: defaults)
+
+        XCTAssertEqual(LibraryFilterPreferencesStore.load(for: .photo, from: defaults), photoPrefs)
+        XCTAssertEqual(LibraryFilterPreferencesStore.load(for: .video, from: defaults), videoPrefs)
     }
 
     func testLegacyCatalogRecordWithFlagAndWithoutImportedAtDecodesSafely() throws {
@@ -176,6 +278,30 @@ final class PhotoSortTests: XCTestCase {
         let redecoded = try decoder.decode(CatalogDocument.self, from: encoded)
         XCTAssertEqual(redecoded.photos[0].flag, .pick)
         XCTAssertNil(redecoded.photos[0].importedAt)
+    }
+
+    func testCatalogVideoRecordRatingPersistenceAndLegacyFallback() throws {
+        let legacyJSON = """
+        {
+          "id": "22222222-2222-2222-2222-222222222222",
+          "originalPath": "/tmp/clip.mp4",
+          "filename": "clip.mp4",
+          "importedAt": "2026-01-01T00:00:00Z"
+        }
+        """
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let legacyRecord = try decoder.decode(CatalogVideoRecord.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(legacyRecord.rating, 0)
+
+        var ratedRecord = legacyRecord
+        ratedRecord.rating = 4
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        let encoded = try encoder.encode(ratedRecord)
+        let redecoded = try decoder.decode(CatalogVideoRecord.self, from: encoded)
+        XCTAssertEqual(redecoded.rating, 4)
     }
 
     func testRatingComparisonModeAtLeastExactAndClear() {
