@@ -65,7 +65,7 @@ if [[ -n "${OUTPUT_APP}" ]]; then
 fi
 
 APP_NAME="Veyo"
-EXEC_NAME="RawLab"
+EXEC_NAME="Veyo"
 ARCH="arm64"
 INFO_PLIST="${REPO_ROOT}/Resources/Info.plist"
 ICON_FILE="${REPO_ROOT}/Resources/AppIcon.icns"

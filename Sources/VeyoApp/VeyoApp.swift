@@ -3,7 +3,7 @@ import EditEngine
 import SwiftUI
 
 @main
-struct RawLabApp: App {
+struct VeyoApp: App {
     @StateObject private var appState = AppState()
 
     init() {

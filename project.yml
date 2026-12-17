@@ -1,0 +1,58 @@
+name: Veyo
+options:
+  bundleIdPrefix: com.weiweng
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+packages:
+  VeyoPackage:
+    path: .
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: YES
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+targets:
+  Veyo:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources/VeyoApp
+      - path: Resources
+        excludes:
+          - Info.plist
+          - Assets
+          - Assets/**
+        buildPhase: resources
+    dependencies:
+      - package: VeyoPackage
+        products: [RawCore, EditEngine, VideoEngine, DevelopPanels]
+    settings:
+      base:
+        PRODUCT_NAME: Veyo
+        PRODUCT_BUNDLE_IDENTIFIER: com.weiweng.veyo
+        INFOPLIST_FILE: Resources/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        SWIFT_VERSION: "5.0"
+        ARCHS: arm64
+        ENABLE_APP_SANDBOX: NO
+        ENABLE_HARDENED_RUNTIME: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        HEADER_SEARCH_PATHS: ["$(inherited)", /opt/homebrew/opt/libraw/include]
+        LIBRARY_SEARCH_PATHS: ["$(inherited)", /opt/homebrew/opt/libraw/lib]
+        OTHER_LDFLAGS: ["$(inherited)", -lraw_r]
+        LD_RUNPATH_SEARCH_PATHS: ["$(inherited)", "@executable_path/../Frameworks", /opt/homebrew/opt/libraw/lib]
+        COMBINE_HIDPI_IMAGES: YES
+schemes:
+  Veyo:
+    build:
+      targets:
+        Veyo: all
+    run:
+      config: Debug
+    archive:
+      config: Release

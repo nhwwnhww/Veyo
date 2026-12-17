@@ -2,3 +2,5 @@
 dist/
 .DS_Store
 *.xcodeproj/xcuserdata
+Veyo.xcodeproj/xcuserdata/
+Veyo.xcodeproj/project.xcworkspace/xcuserdata/

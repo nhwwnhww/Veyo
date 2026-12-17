@@ -7,11 +7,11 @@
     <key>CFBundleDisplayName</key>
     <string>Veyo</string>
     <key>CFBundleExecutable</key>
-    <string>RawLab</string>
+    <string>Veyo</string>
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
-    <string>com.weiweng.rawlab</string>
+    <string>com.weiweng.veyo</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleLocalizations</key>

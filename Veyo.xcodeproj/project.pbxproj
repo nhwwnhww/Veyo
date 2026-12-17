@@ -1,0 +1,630 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		09904AB138B3C84BFD57C2A1 /* InfoPlist.strings in Resources */ = {isa = PBXBuildFile; fileRef = CAC25A09949398ADC5E36BE9 /* InfoPlist.strings */; };
+		1508D790EE144C3CC0BAEBFE /* CatalogMediaItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 57EE20479A93AD07C5C8BAD4 /* CatalogMediaItem.swift */; };
+		1725E3E9F6AD0972F0430C3A /* FilmstripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 087DFE1567A6F2EC9B97FA53 /* FilmstripView.swift */; };
+		1C49C3ACE8CBACE8B3CADF24 /* VideoEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 3516C11AF91C7974CAC6C577 /* VideoEngine */; };
+		1E8E7FE10B2266178297F27F /* LibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51BC0A37C7AA21F004DFA146 /* LibraryView.swift */; };
+		2A84BF9BC2EC6EE10C9CD2AA /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 9D2AE9E9E2475B924E30349B /* AppIcon.icns */; };
+		2B4CC2A5241A861382BC66AB /* VideoCurvesAndHSLViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B3146CB3725D399A8E5D7932 /* VideoCurvesAndHSLViews.swift */; };
+		319EC3F8144D48DDFBFF3732 /* MediaStripChrome.swift in Sources */ = {isa = PBXBuildFile; fileRef = 593DDD813BB62DFEE192AE56 /* MediaStripChrome.swift */; };
+		326FB2D80412A3D752E584DF /* ExportSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01197ED784E74BC311F799E2 /* ExportSheetView.swift */; };
+		3768FEE15A049C525FC03F86 /* TopBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 521437B2B15A019C5B5C2326 /* TopBarView.swift */; };
+		466D1469FBBFDAC739B8D2F1 /* VideoLookPresetsSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */; };
+		4E976265DF8EC40B720B1034 /* SyncSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E839EF002655CB1ADA42C37 /* SyncSettingsSheet.swift */; };
+		4EEA582FDD11E4B868E38FE1 /* VideoWorkspaceState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BBE7503A28620EA91B2F495 /* VideoWorkspaceState.swift */; };
+		52B6D5983A3A0FE3A144E9D8 /* MetalSurfaceHost.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB42682612BDF7F0615D1508 /* MetalSurfaceHost.swift */; };
+		5B5ACBCAFCEC4E3102FC80FB /* VideoMetalViewportView.swift in Sources */ = {isa = PBXBuildFile; fileRef = EDE4EF97B2234889FF7E1362 /* VideoMetalViewportView.swift */; };
+		621EF5086EDEA7F36CC681A2 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2AD75A4847A435E082E109F /* ContentView.swift */; };
+		6C401594F13B282365D8DFB8 /* VideoMediaBinView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F138F138D5430E7F530BC58C /* VideoMediaBinView.swift */; };
+		6E9B780B7E991F74E3FAA44F /* EditEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 1BBE2C5547C0DCE187916B57 /* EditEngine */; };
+		748C5041C30C8D970B7C6E0D /* CropOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B03D2DB3F72AC996817063B9 /* CropOverlayView.swift */; };
+		775C78C69978455B964CD162 /* PhotoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DFCC19B427C8424A4EA88E6 /* PhotoItem.swift */; };
+		7777BD15A34C4CAF335BC9C4 /* DevRestartService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 717438C99FCE6CDF1D402E44 /* DevRestartService.swift */; };
+		88CF5671947CE2E5D445549E /* DevelopPanels in Frameworks */ = {isa = PBXBuildFile; productRef = 00876A2530DA00BB1CC40366 /* DevelopPanels */; };
+		8DEF6AE6AECC9BC3BF92138A /* DevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72062934AD97A86CEF11E030 /* DevelopView.swift */; };
+		8EAA66E5DAC5772E5BBB1903 /* MetalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */; };
+		95F8A33AABCA88F77D972C6F /* KeyboardHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */; };
+		A2C09FBEDA4CB38DA10B9BD9 /* VolumeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A33677D91F4B95DB0B2B296 /* VolumeMonitor.swift */; };
+		A2EFF44B4A2A370AB4EB08CF /* LibrarySharedComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F953F1DB19E177F7F3B5A8 /* LibrarySharedComponents.swift */; };
+		A36292D0E2DFE3AD3BB7A4CC /* VideoWaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760D59FB70C8C5A17C5F7350 /* VideoWaveformView.swift */; };
+		A910795BDDBE2B78E1D3E5A6 /* VideoTimelineView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E1F6D81E5C3F49BF7AEC2E5F /* VideoTimelineView.swift */; };
+		AA114A8A97540C45813E5F9F /* AppState.swift in Sources */ = {isa = PBXBuildFile; fileRef = B59952C19634B87877D7F9D1 /* AppState.swift */; };
+		B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B471885CA96314C0C57E7027 /* VeyoApp.swift */; };
+		B336E24EE9EF763916A0D7D1 /* VideoLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3512C7340FC9F787B5AE21C /* VideoLibraryView.swift */; };
+		BBFDD6763DC0BEA19EBF4EF7 /* WorkspaceSetupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF4DDE0D0B90085402B0980F /* WorkspaceSetupSheet.swift */; };
+		CBCCF212306C2955EBF00514 /* RawCore in Frameworks */ = {isa = PBXBuildFile; productRef = B4AB5B9EF258F4B01C113D59 /* RawCore */; };
+		CE3C3E4ACE0BCCBFB7150712 /* VideoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1991DA2C5032B19F481DBE2F /* VideoItem.swift */; };
+		D63FC20A6C9CF6944735FD1B /* VideoDevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */; };
+		D87F74FA0611223470CA404F /* VideoCropOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1E05F3B2B52DDB69EAF7832 /* VideoCropOverlayView.swift */; };
+		DAC2490609786E9F43D4B00A /* VideoColorPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */; };
+		E868C9C43E9069B161EF378C /* VideoExportPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3E26C7A6F155244A3ABB58B2 /* VideoExportPanelView.swift */; };
+		F9EF77DF3C8ECD2D7BAC9CD4 /* DevBuildErrorSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0582AEAE2EAC349F4B7A63F4 /* DevBuildErrorSheet.swift */; };
+		FA06F6684A6CBB6790362234 /* VideoClipsStripView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DA19348BDED8781D27D33B8 /* VideoClipsStripView.swift */; };
+		FBAF7CE840D3D059B02A2297 /* ResizableDivider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 691355AE0C696128D9D51940 /* ResizableDivider.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		01197ED784E74BC311F799E2 /* ExportSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSheetView.swift; sourceTree = "<group>"; };
+		0582AEAE2EAC349F4B7A63F4 /* DevBuildErrorSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevBuildErrorSheet.swift; sourceTree = "<group>"; };
+		087DFE1567A6F2EC9B97FA53 /* FilmstripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilmstripView.swift; sourceTree = "<group>"; };
+		0BBE7503A28620EA91B2F495 /* VideoWorkspaceState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoWorkspaceState.swift; sourceTree = "<group>"; };
+		1555C9F1ED158F0D3D160D11 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/InfoPlist.strings"; sourceTree = "<group>"; };
+		1991DA2C5032B19F481DBE2F /* VideoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoItem.swift; sourceTree = "<group>"; };
+		3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoColorPanelView.swift; sourceTree = "<group>"; };
+		3E26C7A6F155244A3ABB58B2 /* VideoExportPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoExportPanelView.swift; sourceTree = "<group>"; };
+		4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalCanvasView.swift; sourceTree = "<group>"; };
+		51BC0A37C7AA21F004DFA146 /* LibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibraryView.swift; sourceTree = "<group>"; };
+		521437B2B15A019C5B5C2326 /* TopBarView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopBarView.swift; sourceTree = "<group>"; };
+		57EE20479A93AD07C5C8BAD4 /* CatalogMediaItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CatalogMediaItem.swift; sourceTree = "<group>"; };
+		593DDD813BB62DFEE192AE56 /* MediaStripChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStripChrome.swift; sourceTree = "<group>"; };
+		5E839EF002655CB1ADA42C37 /* SyncSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncSettingsSheet.swift; sourceTree = "<group>"; };
+		691355AE0C696128D9D51940 /* ResizableDivider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResizableDivider.swift; sourceTree = "<group>"; };
+		6A33677D91F4B95DB0B2B296 /* VolumeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeMonitor.swift; sourceTree = "<group>"; };
+		6A8A23F4E71EB548BCFE0C9E /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		717438C99FCE6CDF1D402E44 /* DevRestartService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevRestartService.swift; sourceTree = "<group>"; };
+		72062934AD97A86CEF11E030 /* DevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopView.swift; sourceTree = "<group>"; };
+		760D59FB70C8C5A17C5F7350 /* VideoWaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoWaveformView.swift; sourceTree = "<group>"; };
+		7DA19348BDED8781D27D33B8 /* VideoClipsStripView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoClipsStripView.swift; sourceTree = "<group>"; };
+		7DFCC19B427C8424A4EA88E6 /* PhotoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoItem.swift; sourceTree = "<group>"; };
+		81F953F1DB19E177F7F3B5A8 /* LibrarySharedComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySharedComponents.swift; sourceTree = "<group>"; };
+		94F3821D6E4BA26C6EEFD644 /* veyo */ = {isa = PBXFileReference; lastKnownFileType = folder; name = veyo; path = .; sourceTree = SOURCE_ROOT; };
+		9D2AE9E9E2475B924E30349B /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
+		A1E05F3B2B52DDB69EAF7832 /* VideoCropOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCropOverlayView.swift; sourceTree = "<group>"; };
+		AF4DDE0D0B90085402B0980F /* WorkspaceSetupSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceSetupSheet.swift; sourceTree = "<group>"; };
+		B03D2DB3F72AC996817063B9 /* CropOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropOverlayView.swift; sourceTree = "<group>"; };
+		B3146CB3725D399A8E5D7932 /* VideoCurvesAndHSLViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCurvesAndHSLViews.swift; sourceTree = "<group>"; };
+		B471885CA96314C0C57E7027 /* VeyoApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VeyoApp.swift; sourceTree = "<group>"; };
+		B59952C19634B87877D7F9D1 /* AppState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppState.swift; sourceTree = "<group>"; };
+		BB42682612BDF7F0615D1508 /* MetalSurfaceHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalSurfaceHost.swift; sourceTree = "<group>"; };
+		C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLookPresetsSectionView.swift; sourceTree = "<group>"; };
+		C4FEA35D63FD01244FCB2FB8 /* Veyo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veyo.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardHandler.swift; sourceTree = "<group>"; };
+		D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDevelopView.swift; sourceTree = "<group>"; };
+		E1F6D81E5C3F49BF7AEC2E5F /* VideoTimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTimelineView.swift; sourceTree = "<group>"; };
+		EDE4EF97B2234889FF7E1362 /* VideoMetalViewportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMetalViewportView.swift; sourceTree = "<group>"; };
+		F138F138D5430E7F530BC58C /* VideoMediaBinView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMediaBinView.swift; sourceTree = "<group>"; };
+		F2AD75A4847A435E082E109F /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		F3512C7340FC9F787B5AE21C /* VideoLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLibraryView.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		4BF77F854AF882202BA6CF1C /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CBCCF212306C2955EBF00514 /* RawCore in Frameworks */,
+				6E9B780B7E991F74E3FAA44F /* EditEngine in Frameworks */,
+				1C49C3ACE8CBACE8B3CADF24 /* VideoEngine in Frameworks */,
+				88CF5671947CE2E5D445549E /* DevelopPanels in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0D08EF0E780F36B97BC28C51 /* VeyoApp */ = {
+			isa = PBXGroup;
+			children = (
+				B471885CA96314C0C57E7027 /* VeyoApp.swift */,
+				49B8CA594E4B460962D1A502 /* Models */,
+				FF493363B8B23A30081CDD75 /* Services */,
+				98D391EDCFCFE3315F582B9F /* State */,
+				33255B57DFE6E017BDF402E5 /* Views */,
+			);
+			path = VeyoApp;
+			sourceTree = "<group>";
+		};
+		318143997B8CA9B22E3FD1F1 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				C4FEA35D63FD01244FCB2FB8 /* Veyo.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		33255B57DFE6E017BDF402E5 /* Views */ = {
+			isa = PBXGroup;
+			children = (
+				F2AD75A4847A435E082E109F /* ContentView.swift */,
+				B03D2DB3F72AC996817063B9 /* CropOverlayView.swift */,
+				0582AEAE2EAC349F4B7A63F4 /* DevBuildErrorSheet.swift */,
+				72062934AD97A86CEF11E030 /* DevelopView.swift */,
+				01197ED784E74BC311F799E2 /* ExportSheetView.swift */,
+				087DFE1567A6F2EC9B97FA53 /* FilmstripView.swift */,
+				CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */,
+				51BC0A37C7AA21F004DFA146 /* LibraryView.swift */,
+				4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */,
+				5E839EF002655CB1ADA42C37 /* SyncSettingsSheet.swift */,
+				521437B2B15A019C5B5C2326 /* TopBarView.swift */,
+				AF4DDE0D0B90085402B0980F /* WorkspaceSetupSheet.swift */,
+				BDE38072F7E4180A7C1AB8E3 /* Shared */,
+				6C67E89756C141711BC31602 /* Video */,
+			);
+			path = Views;
+			sourceTree = "<group>";
+		};
+		49B8CA594E4B460962D1A502 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				57EE20479A93AD07C5C8BAD4 /* CatalogMediaItem.swift */,
+				7DFCC19B427C8424A4EA88E6 /* PhotoItem.swift */,
+				1991DA2C5032B19F481DBE2F /* VideoItem.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		4BC051B195F199DF90ED07BA /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				9D2AE9E9E2475B924E30349B /* AppIcon.icns */,
+				CAC25A09949398ADC5E36BE9 /* InfoPlist.strings */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		54811344B159BF66007AE603 = {
+			isa = PBXGroup;
+			children = (
+				A46A74D645190A98AF9BC963 /* Packages */,
+				4BC051B195F199DF90ED07BA /* Resources */,
+				FBEF24D26974094BF5B0C2D1 /* Sources */,
+				318143997B8CA9B22E3FD1F1 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		6C67E89756C141711BC31602 /* Video */ = {
+			isa = PBXGroup;
+			children = (
+				7DA19348BDED8781D27D33B8 /* VideoClipsStripView.swift */,
+				3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */,
+				A1E05F3B2B52DDB69EAF7832 /* VideoCropOverlayView.swift */,
+				B3146CB3725D399A8E5D7932 /* VideoCurvesAndHSLViews.swift */,
+				D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */,
+				3E26C7A6F155244A3ABB58B2 /* VideoExportPanelView.swift */,
+				F3512C7340FC9F787B5AE21C /* VideoLibraryView.swift */,
+				C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */,
+				F138F138D5430E7F530BC58C /* VideoMediaBinView.swift */,
+				EDE4EF97B2234889FF7E1362 /* VideoMetalViewportView.swift */,
+				E1F6D81E5C3F49BF7AEC2E5F /* VideoTimelineView.swift */,
+				760D59FB70C8C5A17C5F7350 /* VideoWaveformView.swift */,
+			);
+			path = Video;
+			sourceTree = "<group>";
+		};
+		98D391EDCFCFE3315F582B9F /* State */ = {
+			isa = PBXGroup;
+			children = (
+				B59952C19634B87877D7F9D1 /* AppState.swift */,
+				0BBE7503A28620EA91B2F495 /* VideoWorkspaceState.swift */,
+			);
+			path = State;
+			sourceTree = "<group>";
+		};
+		A46A74D645190A98AF9BC963 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				94F3821D6E4BA26C6EEFD644 /* veyo */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+		BDE38072F7E4180A7C1AB8E3 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				81F953F1DB19E177F7F3B5A8 /* LibrarySharedComponents.swift */,
+				593DDD813BB62DFEE192AE56 /* MediaStripChrome.swift */,
+				BB42682612BDF7F0615D1508 /* MetalSurfaceHost.swift */,
+				691355AE0C696128D9D51940 /* ResizableDivider.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		FBEF24D26974094BF5B0C2D1 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				0D08EF0E780F36B97BC28C51 /* VeyoApp */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		FF493363B8B23A30081CDD75 /* Services */ = {
+			isa = PBXGroup;
+			children = (
+				717438C99FCE6CDF1D402E44 /* DevRestartService.swift */,
+				6A33677D91F4B95DB0B2B296 /* VolumeMonitor.swift */,
+			);
+			path = Services;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		C22329CE65EF7F445CF84245 /* Veyo */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 6AABBA06DEA7C91D7A84C5F7 /* Build configuration list for PBXNativeTarget "Veyo" */;
+			buildPhases = (
+				C4F4C5231EADA8B24BD66797 /* Sources */,
+				B526D33917696510E31981CF /* Resources */,
+				4BF77F854AF882202BA6CF1C /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = Veyo;
+			packageProductDependencies = (
+				B4AB5B9EF258F4B01C113D59 /* RawCore */,
+				1BBE2C5547C0DCE187916B57 /* EditEngine */,
+				3516C11AF91C7974CAC6C577 /* VideoEngine */,
+				00876A2530DA00BB1CC40366 /* DevelopPanels */,
+			);
+			productName = Veyo;
+			productReference = C4FEA35D63FD01244FCB2FB8 /* Veyo.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		246FEC2935B749A36B4109D5 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					C22329CE65EF7F445CF84245 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Manual;
+					};
+				};
+			};
+			buildConfigurationList = 7B66E88DFA9B973C0D4CE6A4 /* Build configuration list for PBXProject "Veyo" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+				"zh-Hans",
+			);
+			mainGroup = 54811344B159BF66007AE603;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				13D77C5D7E28182C2F81D7A3 /* XCLocalSwiftPackageReference "." */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 318143997B8CA9B22E3FD1F1 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				C22329CE65EF7F445CF84245 /* Veyo */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		B526D33917696510E31981CF /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2A84BF9BC2EC6EE10C9CD2AA /* AppIcon.icns in Resources */,
+				09904AB138B3C84BFD57C2A1 /* InfoPlist.strings in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		C4F4C5231EADA8B24BD66797 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA114A8A97540C45813E5F9F /* AppState.swift in Sources */,
+				1508D790EE144C3CC0BAEBFE /* CatalogMediaItem.swift in Sources */,
+				621EF5086EDEA7F36CC681A2 /* ContentView.swift in Sources */,
+				748C5041C30C8D970B7C6E0D /* CropOverlayView.swift in Sources */,
+				F9EF77DF3C8ECD2D7BAC9CD4 /* DevBuildErrorSheet.swift in Sources */,
+				7777BD15A34C4CAF335BC9C4 /* DevRestartService.swift in Sources */,
+				8DEF6AE6AECC9BC3BF92138A /* DevelopView.swift in Sources */,
+				326FB2D80412A3D752E584DF /* ExportSheetView.swift in Sources */,
+				1725E3E9F6AD0972F0430C3A /* FilmstripView.swift in Sources */,
+				95F8A33AABCA88F77D972C6F /* KeyboardHandler.swift in Sources */,
+				A2EFF44B4A2A370AB4EB08CF /* LibrarySharedComponents.swift in Sources */,
+				1E8E7FE10B2266178297F27F /* LibraryView.swift in Sources */,
+				319EC3F8144D48DDFBFF3732 /* MediaStripChrome.swift in Sources */,
+				8EAA66E5DAC5772E5BBB1903 /* MetalCanvasView.swift in Sources */,
+				52B6D5983A3A0FE3A144E9D8 /* MetalSurfaceHost.swift in Sources */,
+				775C78C69978455B964CD162 /* PhotoItem.swift in Sources */,
+				FBAF7CE840D3D059B02A2297 /* ResizableDivider.swift in Sources */,
+				4E976265DF8EC40B720B1034 /* SyncSettingsSheet.swift in Sources */,
+				3768FEE15A049C525FC03F86 /* TopBarView.swift in Sources */,
+				B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */,
+				FA06F6684A6CBB6790362234 /* VideoClipsStripView.swift in Sources */,
+				DAC2490609786E9F43D4B00A /* VideoColorPanelView.swift in Sources */,
+				D87F74FA0611223470CA404F /* VideoCropOverlayView.swift in Sources */,
+				2B4CC2A5241A861382BC66AB /* VideoCurvesAndHSLViews.swift in Sources */,
+				D63FC20A6C9CF6944735FD1B /* VideoDevelopView.swift in Sources */,
+				E868C9C43E9069B161EF378C /* VideoExportPanelView.swift in Sources */,
+				CE3C3E4ACE0BCCBFB7150712 /* VideoItem.swift in Sources */,
+				B336E24EE9EF763916A0D7D1 /* VideoLibraryView.swift in Sources */,
+				466D1469FBBFDAC739B8D2F1 /* VideoLookPresetsSectionView.swift in Sources */,
+				6C401594F13B282365D8DFB8 /* VideoMediaBinView.swift in Sources */,
+				5B5ACBCAFCEC4E3102FC80FB /* VideoMetalViewportView.swift in Sources */,
+				A910795BDDBE2B78E1D3E5A6 /* VideoTimelineView.swift in Sources */,
+				A36292D0E2DFE3AD3BB7A4CC /* VideoWaveformView.swift in Sources */,
+				4EEA582FDD11E4B868E38FE1 /* VideoWorkspaceState.swift in Sources */,
+				A2C09FBEDA4CB38DA10B9BD9 /* VolumeMonitor.swift in Sources */,
+				BBFDD6763DC0BEA19EBF4EF7 /* WorkspaceSetupSheet.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXVariantGroup section */
+		CAC25A09949398ADC5E36BE9 /* InfoPlist.strings */ = {
+			isa = PBXVariantGroup;
+			children = (
+				6A8A23F4E71EB548BCFE0C9E /* en */,
+				1555C9F1ED158F0D3D160D11 /* zh-Hans */,
+			);
+			name = InfoPlist.strings;
+			sourceTree = "<group>";
+		};
+/* End PBXVariantGroup section */
+
+/* Begin XCBuildConfiguration section */
+		497151412CB4031BD891913C /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					/opt/homebrew/opt/libraw/include,
+				);
+				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					/opt/homebrew/opt/libraw/lib,
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					/opt/homebrew/opt/libraw/lib,
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lraw_r",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.weiweng.veyo;
+				PRODUCT_NAME = Veyo;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		6F2245270F51F84AFCAD509A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		753D1645218843898B88C782 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_APP_SANDBOX = NO;
+				ENABLE_HARDENED_RUNTIME = NO;
+				GENERATE_INFOPLIST_FILE = NO;
+				HEADER_SEARCH_PATHS = (
+					"$(inherited)",
+					/opt/homebrew/opt/libraw/include,
+				);
+				INFOPLIST_FILE = Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+					/opt/homebrew/opt/libraw/lib,
+				);
+				LIBRARY_SEARCH_PATHS = (
+					"$(inherited)",
+					/opt/homebrew/opt/libraw/lib,
+				);
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-lraw_r",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.weiweng.veyo;
+				PRODUCT_NAME = Veyo;
+				SDKROOT = macosx;
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		CA03FF2AF941DB4BE7788617 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ARCHS = arm64;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = macosx;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		6AABBA06DEA7C91D7A84C5F7 /* Build configuration list for PBXNativeTarget "Veyo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				497151412CB4031BD891913C /* Debug */,
+				753D1645218843898B88C782 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		7B66E88DFA9B973C0D4CE6A4 /* Build configuration list for PBXProject "Veyo" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CA03FF2AF941DB4BE7788617 /* Debug */,
+				6F2245270F51F84AFCAD509A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		13D77C5D7E28182C2F81D7A3 /* XCLocalSwiftPackageReference "." */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = .;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		00876A2530DA00BB1CC40366 /* DevelopPanels */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = DevelopPanels;
+		};
+		1BBE2C5547C0DCE187916B57 /* EditEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = EditEngine;
+		};
+		3516C11AF91C7974CAC6C577 /* VideoEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = VideoEngine;
+		};
+		B4AB5B9EF258F4B01C113D59 /* RawCore */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = RawCore;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 246FEC2935B749A36B4109D5 /* Project object */;
+}
