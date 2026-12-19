@@ -479,6 +479,7 @@ final class AppState: ObservableObject {
     @Published var lastMobileHandoff: MobileHandoffRecord?
     @Published var linkedMobileProjectID: UUID?
     @Published var lastBidirectionalSyncAt: Date?
+    private var isApplyingRemoteSync: Bool = false
     private var recentProjectsRefreshTask: Task<Void, Never>?
     @Published var pendingDeletePhotos: [PhotoItem] = []
     @Published var pendingDeleteVideos: [VideoItem] = []
@@ -1813,9 +1814,17 @@ final class AppState: ObservableObject {
     }
 
     func receiveHandoffPackFromLAN(_ pack: VeyoHandoffPack, peerName: String, peerID: String?, allowAutoMergeIfLinked: Bool = true) {
-        if allowAutoMergeIfLinked,
-           hasValidWorkspaceDirectory,
-           linkedMobileProjectID == pack.projectID {
+        let isSameProjectOpen: Bool = {
+            guard hasValidWorkspaceDirectory else { return false }
+            if linkedMobileProjectID == pack.projectID { return true }
+            if let dirName = workspaceDirectory?.lastPathComponent,
+               dirName.caseInsensitiveCompare(pack.projectName) == .orderedSame {
+                return true
+            }
+            return false
+        }()
+
+        if allowAutoMergeIfLinked, isSameProjectOpen {
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let result = await self.applyBidirectionalMergeFromMobilePack(pack)
@@ -1823,10 +1832,8 @@ final class AppState: ObservableObject {
                 if updated > 0 || result.linkedFromUSB > 0 {
                     var parts: [String] = []
                     if result.linkedFromUSB > 0 { parts.append("U 盘直连 \(result.linkedFromUSB) 个新原片") }
-                    if updated > 0 { parts.append("更新 \(updated) 项调色/星标") }
-                    self.showToast("已与 \(peerName) 自动双向同步「\(pack.projectName)」：\(parts.joined(separator: "、"))")
-                } else {
-                    self.showToast("已与 \(peerName) 完成同步：「\(pack.projectName)」已是最新一致")
+                    if updated > 0 { parts.append("同步 \(updated) 项改动") }
+                    self.showToast("已从 \(peerName) 实时同步「\(pack.projectName)」：\(parts.joined(separator: "、"))")
                 }
             }
             return
@@ -2341,6 +2348,9 @@ final class AppState: ObservableObject {
         pack: VeyoHandoffPack?,
         policy: HandoffMergePolicy
     ) -> (updatedPhotos: Int, updatedVideos: Int) {
+        isApplyingRemoteSync = true
+        lanSync.suppressAutoPush(for: 2.0)
+        defer { isApplyingRemoteSync = false }
         var updatedPhotoCount = 0
         var updatedVideoCount = 0
         var activePhotoAffected = false
@@ -5013,6 +5023,7 @@ final class AppState: ObservableObject {
 
     private func scheduleCatalogSave() {
         guard !isRestoringCatalog, hasValidWorkspaceDirectory, let dir = workspaceDirectory else { return }
+        let shouldTriggerLiveSync = !isApplyingRemoteSync
         catalogSaveTask?.cancel()
         catalogSaveTask = Task { [weak self] in
             do {
@@ -5025,6 +5036,9 @@ final class AppState: ObservableObject {
             await Task.detached(priority: .utility) {
                 try? CatalogStore.save(snapshot, to: dir)
             }.value
+            if shouldTriggerLiveSync && !self.isApplyingRemoteSync {
+                self.lanSync.scheduleSilentAutoPushIfOnline()
+            }
         }
     }
 

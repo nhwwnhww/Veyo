@@ -36,6 +36,8 @@ final class LANSyncManager: ObservableObject {
     private var listener: NWListener?
     private var browser: NWBrowser?
     private weak var appState: AppState?
+    private var autoPushTask: Task<Void, Never>?
+    private var suppressAutoPushUntil: Date = .distantPast
 
     init() {
         let key = "com.veyo.lansync.deviceID"
@@ -437,6 +439,47 @@ final class LANSyncManager: ObservableObject {
             appState.showToast(summary)
         } catch {
             lastErrorMessage = "双向同步失败：\(error.localizedDescription)"
+        }
+    }
+
+    func suppressAutoPush(for seconds: TimeInterval) {
+        let target = Date().addingTimeInterval(seconds)
+        if target > suppressAutoPushUntil {
+            suppressAutoPushUntil = target
+        }
+    }
+
+    /// Silently pushes local edits (ratings/grades) to an online iPhone if both apps are open on the same LAN
+    /// and share the same project (by linked ID or project name). Does nothing when offline or no peer matches.
+    func scheduleSilentAutoPushIfOnline() {
+        guard Date() >= suppressAutoPushUntil, !isSyncing else { return }
+        guard let appState, appState.hasValidWorkspaceDirectory, let dir = appState.workspaceDirectory else { return }
+        let dirName = dir.lastPathComponent
+        let linkedID = appState.linkedMobileProjectID
+
+        let matchedTarget: (peer: LANSyncPeer, projectID: UUID)? = {
+            for peer in discoveredPeers where peer.platform == .iOS {
+                if let linkedID, let match = peer.projects.first(where: { $0.id == linkedID }) {
+                    return (peer, match.id)
+                }
+                if let match = peer.projects.first(where: { $0.name.caseInsensitiveCompare(dirName) == .orderedSame }) {
+                    return (peer, match.id)
+                }
+            }
+            return nil
+        }()
+
+        guard let target = matchedTarget else { return }
+        autoPushTask?.cancel()
+        autoPushTask = Task { @MainActor [weak self] in
+            do {
+                try await Task.sleep(for: .milliseconds(900))
+            } catch {
+                return
+            }
+            guard let self, !Task.isCancelled, !self.isSyncing, Date() >= self.suppressAutoPushUntil else { return }
+            guard let pack = self.buildCurrentDesktopPack(overrideProjectID: target.projectID) else { return }
+            _ = try? await self.sendProjectPack(pack, to: target.peer)
         }
     }
 
