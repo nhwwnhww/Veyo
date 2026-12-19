@@ -38,6 +38,20 @@ struct LANSyncSheet: View {
                 .cornerRadius(8)
             }
 
+            if let status = lanSync.lastStatusMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundColor(.green)
+                    Text(status)
+                        .font(.system(size: 12))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                    Spacer()
+                }
+                .padding(10)
+                .background(Color.green.opacity(0.12))
+                .cornerRadius(8)
+            }
+
             if lanSync.discoveredPeers.isEmpty {
                 emptyPeersView
             } else {
@@ -82,7 +96,7 @@ struct LANSyncSheet: View {
             }
         }
         .padding(20)
-        .frame(width: 560)
+        .frame(width: 600)
         .background(DevelopTheme.panelBackground)
         .onAppear {
             lanSync.refreshPeers()
@@ -148,15 +162,26 @@ struct LANSyncSheet: View {
 
                 Spacer()
 
-                if appState.hasValidWorkspaceDirectory {
+                HStack(spacing: 6) {
                     Button {
-                        Task { await lanSync.pushCurrentProjectToPeer(peer) }
+                        Task { await lanSync.syncPresetsWithPeer(peer) }
                     } label: {
-                        Label("推送 Mac 当前项目到手机", systemImage: "arrow.up.circle")
+                        Label("同步预设", systemImage: "slider.horizontal.3")
                             .font(.system(size: 11, weight: .medium))
                     }
                     .buttonStyle(.bordered)
                     .disabled(lanSync.isSyncing)
+
+                    if appState.hasValidWorkspaceDirectory {
+                        Button {
+                            Task { await lanSync.pushCurrentProjectToPeer(peer) }
+                        } label: {
+                            Label("推送 Mac 当前项目到手机", systemImage: "arrow.up.circle")
+                                .font(.system(size: 11, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .disabled(lanSync.isSyncing)
+                    }
                 }
             }
 

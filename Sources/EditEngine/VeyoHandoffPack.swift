@@ -517,6 +517,93 @@ public enum VeyoHandoffMapper {
         VideoHSLChannelAdjustment(hue: band.hue, saturation: band.saturation, luminance: band.luminance)
     }
 
+    public static func makePhotoGrade(from settings: EditSettings) -> HandoffPhotoGrade {
+        let s = settings
+        let relTemp: Double = s.temperature.map { min(max(($0 - 5500.0) / 30.0, -100.0), 100.0) } ?? 0.0
+        let relTint: Double = s.tint.map { min(max($0, -100.0), 100.0) } ?? 0.0
+        let aspectStr: String = switch s.crop.aspectRatio {
+        case .original: "original"
+        case .square: "ratio1x1"
+        case .r4x5: "ratio4x5"
+        case .r3x2: "ratio3x2"
+        case .r16x9: "ratio16x9"
+        default: "free"
+        }
+
+        let curve = HandoffToneCurve(
+            isEnabled: s.toneCurve.isEnabled,
+            refineSaturation: s.toneCurve.refineSaturation,
+            rgb: s.toneCurve.points.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
+            red: s.toneCurve.redPoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
+            green: s.toneCurve.greenPoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
+            blue: s.toneCurve.bluePoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) }
+        )
+
+        func hslBand(_ adj: HSLAdjustment) -> HandoffHSLBand {
+            HandoffHSLBand(hue: adj.hue, saturation: adj.saturation, luminance: adj.luminance)
+        }
+        let mixer = HandoffColorMixer(
+            isEnabled: s.colorMixerEnabled,
+            red: hslBand(s.hsl[.red]),
+            orange: hslBand(s.hsl[.orange]),
+            yellow: hslBand(s.hsl[.yellow]),
+            green: hslBand(s.hsl[.green]),
+            aqua: hslBand(s.hsl[.aqua]),
+            blue: hslBand(s.hsl[.blue]),
+            purple: hslBand(s.hsl[.purple]),
+            magenta: hslBand(s.hsl[.magenta])
+        )
+
+        let pointColor: HandoffPointColor? = s.pointColorSwatches.isEmpty
+            ? nil
+            : HandoffPointColor(
+                isEnabled: true,
+                swatches: s.pointColorSwatches.map { swatch in
+                    HandoffPointColorSwatch(
+                        sourceR: swatch.sourceR,
+                        sourceG: swatch.sourceG,
+                        sourceB: swatch.sourceB,
+                        sourceHue: swatch.sourceHue,
+                        sourceSaturation: swatch.sourceSaturation,
+                        sourceLuminance: swatch.sourceLuminance,
+                        hueShift: swatch.hueShift,
+                        saturationShift: swatch.saturationShift,
+                        luminanceShift: swatch.luminanceShift,
+                        range: swatch.range
+                    )
+                }
+            )
+
+        return HandoffPhotoGrade(
+            exposure: s.exposure,
+            contrast: s.contrast,
+            highlights: s.highlights,
+            shadows: s.shadows,
+            whites: s.whites,
+            blacks: s.blacks,
+            temperature: relTemp,
+            tint: relTint,
+            texture: s.texture,
+            clarity: s.clarity,
+            dehaze: s.dehaze,
+            vibrance: s.vibrance,
+            saturation: s.saturation,
+            bloom: s.bloomAmount,
+            grain: s.grainAmount,
+            isMonochrome: s.saturation <= -99.5,
+            cropX: s.crop.rect.origin.x,
+            cropY: s.crop.rect.origin.y,
+            cropWidth: s.crop.rect.size.width,
+            cropHeight: s.crop.rect.size.height,
+            cropAspect: aspectStr,
+            rotationQuarterTurns: s.crop.quarterTurns,
+            toneCurve: curve,
+            colorMixer: mixer,
+            pointColor: pointColor,
+            maskCount: 0
+        )
+    }
+
     private static func clamp(_ value: Double, _ range: ClosedRange<Double>) -> Double {
         guard value.isFinite else { return 0 }
         return min(max(value, range.lowerBound), range.upperBound)
@@ -581,69 +668,7 @@ extension VeyoHandoffPack {
 
         for photo in photos {
             let s = photo.settings
-            let relTemp: Double = s.temperature.map { min(max(($0 - 5500.0) / 30.0, -100.0), 100.0) } ?? 0.0
-            let relTint: Double = s.tint.map { min(max($0, -100.0), 100.0) } ?? 0.0
-            let aspectStr: String = switch s.crop.aspectRatio {
-            case .original: "original"
-            case .square: "ratio1x1"
-            case .r4x5: "ratio4x5"
-            case .r3x2: "ratio3x2"
-            case .r16x9: "ratio16x9"
-            default: "free"
-            }
-
-            let curve = HandoffToneCurve(
-                isEnabled: s.toneCurve.isEnabled,
-                refineSaturation: s.toneCurve.refineSaturation,
-                rgb: s.toneCurve.points.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
-                red: s.toneCurve.redPoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
-                green: s.toneCurve.greenPoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
-                blue: s.toneCurve.bluePoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) }
-            )
-
-            func hslBand(_ adj: HSLAdjustment) -> HandoffHSLBand {
-                HandoffHSLBand(hue: adj.hue, saturation: adj.saturation, luminance: adj.luminance)
-            }
-            let mixer = HandoffColorMixer(
-                isEnabled: s.colorMixerEnabled,
-                red: hslBand(s.hsl[.red]),
-                orange: hslBand(s.hsl[.orange]),
-                yellow: hslBand(s.hsl[.yellow]),
-                green: hslBand(s.hsl[.green]),
-                aqua: hslBand(s.hsl[.aqua]),
-                blue: hslBand(s.hsl[.blue]),
-                purple: hslBand(s.hsl[.purple]),
-                magenta: hslBand(s.hsl[.magenta])
-            )
-
-            let photoGrade = HandoffPhotoGrade(
-                exposure: s.exposure,
-                contrast: s.contrast,
-                highlights: s.highlights,
-                shadows: s.shadows,
-                whites: s.whites,
-                blacks: s.blacks,
-                temperature: relTemp,
-                tint: relTint,
-                texture: s.texture,
-                clarity: s.clarity,
-                dehaze: s.dehaze,
-                vibrance: s.vibrance,
-                saturation: s.saturation,
-                bloom: s.bloomAmount,
-                grain: s.grainAmount,
-                isMonochrome: s.saturation <= -99.5,
-                cropX: s.crop.rect.origin.x,
-                cropY: s.crop.rect.origin.y,
-                cropWidth: s.crop.rect.size.width,
-                cropHeight: s.crop.rect.size.height,
-                cropAspect: aspectStr,
-                rotationQuarterTurns: s.crop.quarterTurns,
-                toneCurve: curve,
-                colorMixer: mixer,
-                pointColor: nil,
-                maskCount: 0
-            )
+            let photoGrade = VeyoHandoffMapper.makePhotoGrade(from: s)
 
             items.append(VeyoHandoffItem(
                 assetType: "photo",

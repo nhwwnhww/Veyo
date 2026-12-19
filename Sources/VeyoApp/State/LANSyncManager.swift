@@ -1,6 +1,8 @@
 import EditEngine
 import Foundation
+import ImageIO
 import Network
+import UniformTypeIdentifiers
 
 struct LANSyncPeer: Identifiable, Equatable {
     let id: String
@@ -24,6 +26,7 @@ final class LANSyncManager: ObservableObject {
     @Published var discoveredPeers: [LANSyncPeer] = []
     @Published var isSyncing: Bool = false
     @Published var syncProgressText: String?
+    @Published var lastStatusMessage: String?
     @Published var lastErrorMessage: String?
 
     let deviceID: String
@@ -63,6 +66,7 @@ final class LANSyncManager: ObservableObject {
 
     func refreshPeers() {
         lastErrorMessage = nil
+        lastStatusMessage = nil
         browser?.cancel()
         browser = nil
         startBrowser()
@@ -203,6 +207,105 @@ final class LANSyncManager: ObservableObject {
                             }
                         }
 
+                    case .requestPreviewImage:
+                        let requestedName = (header.filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !requestedName.isEmpty else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                filename: header.filename,
+                                message: "缺少请求的照片文件名"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                            continue
+                        }
+
+                        let matchedPhoto = self.appState?.photos.first(where: { $0.filename == requestedName })
+                            ?? self.appState?.photos.first(where: { $0.filename.caseInsensitiveCompare(requestedName) == .orderedSame })
+
+                        guard let photo = matchedPhoto else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                filename: requestedName,
+                                message: "Mac 当前项目中未找到照片：\(requestedName)"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                            continue
+                        }
+
+                        let photoID = photo.id
+                        let photoURL = photo.url
+                        let photoFilename = photo.filename
+                        let photoSettings = photo.settings
+                        let workspaceDir = self.appState?.workspaceDirectory
+
+                        let jpegData = await Task.detached(priority: .userInitiated) {
+                            Self.loadOrGeneratePreviewJPEG(
+                                photoID: photoID,
+                                photoURL: photoURL,
+                                settings: photoSettings,
+                                workspaceDir: workspaceDir
+                            )
+                        }.value
+
+                        if let jpegData, !jpegData.isEmpty {
+                            let reply = LANSyncFrameHeader(
+                                kind: .previewImageData,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                projectName: header.projectName,
+                                filename: photoFilename
+                            )
+                            try await LANSyncFramer.send(header: reply, payload: jpegData, over: connection)
+                        } else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                filename: photoFilename,
+                                message: "无法为「\(photoFilename)」生成 2048px 预览图"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                        }
+
+                    case .syncPresets:
+                        do {
+                            let result = try UserPhotoPresetStore.mergeAndSave(remote: header.presets ?? [])
+                            let reply = LANSyncFrameHeader(
+                                kind: .syncPresets,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                presets: result.merged
+                            )
+                            try await LANSyncFramer.send(header: reply, over: connection)
+                            if result.addedCount > 0 || result.updatedCount > 0 {
+                                let msg = "已同步预设：新增 \(result.addedCount) 个，更新 \(result.updatedCount) 个"
+                                self.lastStatusMessage = msg
+                                self.appState?.showToast(msg)
+                            }
+                        } catch {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                message: "Mac 保存自定义预设失败：\(error.localizedDescription)"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                        }
+
                     default:
                         return
                     }
@@ -256,6 +359,7 @@ final class LANSyncManager: ObservableObject {
     func pullProjectFromPeer(_ peer: LANSyncPeer, project: LANSyncProjectSummary) async {
         isSyncing = true
         lastErrorMessage = nil
+        lastStatusMessage = nil
         syncProgressText = "正在从 \(peer.name) 拉取「\(project.name)」索引与编辑…"
         defer {
             isSyncing = false
@@ -297,6 +401,7 @@ final class LANSyncManager: ObservableObject {
         }
         isSyncing = true
         lastErrorMessage = nil
+        lastStatusMessage = nil
         syncProgressText = "正在推送「\(pack.projectName)」编辑到 \(peer.name)…"
         defer {
             isSyncing = false
@@ -341,6 +446,7 @@ final class LANSyncManager: ObservableObject {
         guard !filenames.isEmpty else { return [] }
         isSyncing = true
         lastErrorMessage = nil
+        lastStatusMessage = nil
         defer {
             isSyncing = false
             syncProgressText = nil
@@ -382,7 +488,116 @@ final class LANSyncManager: ObservableObject {
         return savedURLs
     }
 
+    func syncPresetsWithPeer(_ peer: LANSyncPeer) async {
+        isSyncing = true
+        lastErrorMessage = nil
+        lastStatusMessage = nil
+        syncProgressText = "正在与 \(peer.name) 同步自定义预设…"
+        defer {
+            isSyncing = false
+            syncProgressText = nil
+        }
+
+        let localPresets = UserPhotoPresetStore.load()
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: peer.endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        do {
+            try await Self.waitUntilReady(connection)
+            let req = LANSyncFrameHeader(
+                kind: .syncPresets,
+                deviceID: deviceID,
+                deviceName: deviceName,
+                platform: .macOS,
+                presets: localPresets
+            )
+            try await LANSyncFramer.send(header: req, over: connection)
+            let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
+            if reply.kind == .syncPresets {
+                let result = try UserPhotoPresetStore.mergeAndSave(remote: reply.presets ?? [])
+                let summary: String
+                if result.addedCount == 0 && result.updatedCount == 0 {
+                    summary = "预设已是最新（共 \(result.merged.count) 个）"
+                } else {
+                    summary = "预设同步完成：新增 \(result.addedCount) 个，更新 \(result.updatedCount) 个（共 \(result.merged.count) 个）"
+                }
+                lastStatusMessage = summary
+                appState?.showToast(summary)
+            } else {
+                lastErrorMessage = reply.message ?? "预设同步未收到对端有效响应"
+            }
+        } catch {
+            lastErrorMessage = "同步预设失败：\(error.localizedDescription)"
+        }
+    }
+
     // MARK: - Helpers
+
+    nonisolated private static func loadOrGeneratePreviewJPEG(
+        photoID: UUID,
+        photoURL: URL,
+        settings: EditSettings,
+        workspaceDir: URL?
+    ) -> Data? {
+        if let dir = workspaceDir {
+            let fingerprint = PreviewPyramidStore.settingsFingerprint(settings, showBeforeAfter: false)
+            let cachedURL = PreviewPyramidStore.previewURL(
+                for: photoID,
+                level: .standard,
+                fingerprint: fingerprint,
+                in: dir
+            )
+            if FileManager.default.fileExists(atPath: cachedURL.path),
+               let cachedData = try? Data(contentsOf: cachedURL),
+               !cachedData.isEmpty {
+                return cachedData
+            }
+        }
+
+        guard FileManager.default.fileExists(atPath: photoURL.path),
+              let source = CGImageSourceCreateWithURL(photoURL as CFURL, nil) else {
+            return nil
+        }
+
+        let alwaysOptions: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: 2048,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        let fallbackOptions: [CFString: Any] = [
+            kCGImageSourceThumbnailMaxPixelSize: 2048,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+
+        guard let cgImage = CGImageSourceCreateThumbnailAtIndex(source, 0, alwaysOptions as CFDictionary)
+            ?? CGImageSourceCreateThumbnailAtIndex(source, 0, fallbackOptions as CFDictionary) else {
+            return nil
+        }
+
+        let mutableData = NSMutableData()
+        guard let dest = CGImageDestinationCreateWithData(
+            mutableData,
+            UTType.jpeg.identifier as CFString,
+            1,
+            nil
+        ) else {
+            return nil
+        }
+        let props: [CFString: Any] = [
+            kCGImageDestinationLossyCompressionQuality: 0.85
+        ]
+        CGImageDestinationAddImage(dest, cgImage, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest), mutableData.length > 0 else {
+            return nil
+        }
+        return mutableData as Data
+    }
 
     private func buildLocalProjectSummaries() -> [LANSyncProjectSummary] {
         guard let appState else { return [] }
