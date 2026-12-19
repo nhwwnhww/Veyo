@@ -133,5 +133,11 @@
             </dict>
         </dict>
     </array>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>Veyo 需要访问局域网以发现同一 Wi-Fi 下的 iPhone 并同步项目索引、调色参数与原片。</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_veyo-sync._tcp</string>
+    </array>
 </dict>
 </plist>

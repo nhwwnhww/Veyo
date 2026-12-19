@@ -1,0 +1,455 @@
+import EditEngine
+import Foundation
+import Network
+
+struct LANSyncPeer: Identifiable, Equatable {
+    let id: String
+    var name: String
+    var platform: LANSyncPlatform
+    var endpoint: NWEndpoint
+    var projects: [LANSyncProjectSummary]
+    var lastSeen: Date
+
+    static func == (lhs: LANSyncPeer, rhs: LANSyncPeer) -> Bool {
+        lhs.id == rhs.id &&
+        lhs.name == rhs.name &&
+        lhs.platform == rhs.platform &&
+        lhs.projects == rhs.projects
+    }
+}
+
+@MainActor
+final class LANSyncManager: ObservableObject {
+    @Published var isListening: Bool = false
+    @Published var discoveredPeers: [LANSyncPeer] = []
+    @Published var isSyncing: Bool = false
+    @Published var syncProgressText: String?
+    @Published var lastErrorMessage: String?
+
+    let deviceID: String
+    let deviceName: String
+
+    private let networkQueue = DispatchQueue(label: "com.veyo.desktop.lansync", qos: .userInitiated)
+    private var listener: NWListener?
+    private var browser: NWBrowser?
+    private weak var appState: AppState?
+
+    init() {
+        let key = "com.veyo.lansync.deviceID"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty {
+            self.deviceID = saved
+        } else {
+            let newID = UUID().uuidString
+            UserDefaults.standard.set(newID, forKey: key)
+            self.deviceID = newID
+        }
+        self.deviceName = Host.current().localizedName ?? "Veyo Mac"
+    }
+
+    func start(appState: AppState) {
+        self.appState = appState
+        guard listener == nil else { return }
+        startListener()
+        startBrowser()
+    }
+
+    func stop() {
+        listener?.cancel()
+        listener = nil
+        browser?.cancel()
+        browser = nil
+        isListening = false
+    }
+
+    func refreshPeers() {
+        lastErrorMessage = nil
+        browser?.cancel()
+        browser = nil
+        startBrowser()
+        for peer in discoveredPeers {
+            Task { await probePeer(endpoint: peer.endpoint, fallbackName: peer.name) }
+        }
+    }
+
+    // MARK: - Bonjour Listener & Browser
+
+    private func startListener() {
+        do {
+            let params = NWParameters.tcp
+            params.includePeerToPeer = true
+            let newListener = try NWListener(using: params)
+            newListener.service = NWListener.Service(
+                name: deviceName,
+                type: VeyoLANSyncConstants.bonjourServiceType
+            )
+            newListener.stateUpdateHandler = { [weak self] state in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    switch state {
+                    case .ready:
+                        self.isListening = true
+                    case .failed(let err):
+                        self.isListening = false
+                        self.lastErrorMessage = "局域网服务启动失败：\(err.localizedDescription)"
+                    case .cancelled:
+                        self.isListening = false
+                    default:
+                        break
+                    }
+                }
+            }
+            newListener.newConnectionHandler = { [weak self] connection in
+                self?.handleIncomingConnection(connection)
+            }
+            newListener.start(queue: networkQueue)
+            self.listener = newListener
+        } catch {
+            lastErrorMessage = "无法启动局域网监听：\(error.localizedDescription)"
+        }
+    }
+
+    private func startBrowser() {
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let descriptor = NWBrowser.Descriptor.bonjour(
+            type: VeyoLANSyncConstants.bonjourServiceType,
+            domain: nil
+        )
+        let newBrowser = NWBrowser(for: descriptor, using: params)
+        newBrowser.browseResultsChangedHandler = { [weak self] results, _ in
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                var activeEndpoints: Set<String> = []
+                for result in results {
+                    guard case let .service(name, _, _, _) = result.endpoint else { continue }
+                    if name == self.deviceName { continue }
+                    let key = name
+                    activeEndpoints.insert(key)
+                    if !self.discoveredPeers.contains(where: { $0.name == name }) {
+                        Task { await self.probePeer(endpoint: result.endpoint, fallbackName: name) }
+                    }
+                }
+                self.discoveredPeers.removeAll { !activeEndpoints.contains($0.name) }
+            }
+        }
+        newBrowser.start(queue: networkQueue)
+        self.browser = newBrowser
+    }
+
+    // MARK: - Incoming Server Loop
+
+    private func handleIncomingConnection(_ connection: NWConnection) {
+        connection.start(queue: networkQueue)
+        Task { [weak self] in
+            defer { connection.cancel() }
+            guard let self else { return }
+            do {
+                try await Self.waitUntilReady(connection)
+                while true {
+                    let (header, _) = try await LANSyncFramer.receiveFrame(from: connection)
+                    switch header.kind {
+                    case .hello:
+                        let myProjects = await self.buildLocalProjectSummaries()
+                        let reply = LANSyncFrameHeader(
+                            kind: .hello,
+                            deviceID: self.deviceID,
+                            deviceName: self.deviceName,
+                            platform: .macOS,
+                            projects: myProjects
+                        )
+                        try await LANSyncFramer.send(header: reply, over: connection)
+
+                    case .requestProjectPack:
+                        if let pack = await self.buildCurrentDesktopPack() {
+                            let reply = LANSyncFrameHeader(
+                                kind: .projectPack,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: pack.projectID,
+                                projectName: pack.projectName,
+                                handoffPack: pack
+                            )
+                            try await LANSyncFramer.send(header: reply, over: connection)
+                        } else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                message: "Mac 当前没有打开的项目"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                        }
+
+                    case .projectPack:
+                        if let pack = header.handoffPack {
+                            let ack = LANSyncFrameHeader(
+                                kind: .ack,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                message: "Mac 已收到项目「\(pack.projectName)」"
+                            )
+                            try await LANSyncFramer.send(header: ack, over: connection)
+                            await MainActor.run {
+                                self.appState?.receiveHandoffPackFromLAN(
+                                    pack,
+                                    peerName: header.deviceName,
+                                    peerID: header.deviceID
+                                )
+                            }
+                        }
+
+                    default:
+                        return
+                    }
+                }
+            } catch {
+                // Connection closed normally after request/response exchange
+            }
+        }
+    }
+
+    // MARK: - Outgoing Client Operations
+
+    private func probePeer(endpoint: NWEndpoint, fallbackName: String) async {
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        do {
+            try await Self.waitUntilReady(connection)
+            let hello = LANSyncFrameHeader(
+                kind: .hello,
+                deviceID: deviceID,
+                deviceName: deviceName,
+                platform: .macOS,
+                projects: buildLocalProjectSummaries()
+            )
+            try await LANSyncFramer.send(header: hello, over: connection)
+            let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
+            guard reply.deviceID != deviceID else { return }
+
+            let peer = LANSyncPeer(
+                id: reply.deviceID,
+                name: reply.deviceName.isEmpty ? fallbackName : reply.deviceName,
+                platform: reply.platform,
+                endpoint: endpoint,
+                projects: reply.projects ?? [],
+                lastSeen: Date()
+            )
+            if let idx = discoveredPeers.firstIndex(where: { $0.id == peer.id }) {
+                discoveredPeers[idx] = peer
+            } else {
+                discoveredPeers.append(peer)
+            }
+        } catch {
+            // Peer may not be ready yet; silently ignore probe failure
+        }
+    }
+
+    func pullProjectFromPeer(_ peer: LANSyncPeer, project: LANSyncProjectSummary) async {
+        isSyncing = true
+        lastErrorMessage = nil
+        syncProgressText = "正在从 \(peer.name) 拉取「\(project.name)」索引与编辑…"
+        defer {
+            isSyncing = false
+            syncProgressText = nil
+        }
+
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: peer.endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        do {
+            try await Self.waitUntilReady(connection)
+            let req = LANSyncFrameHeader(
+                kind: .requestProjectPack,
+                deviceID: deviceID,
+                deviceName: deviceName,
+                platform: .macOS,
+                projectID: project.id,
+                projectName: project.name
+            )
+            try await LANSyncFramer.send(header: req, over: connection)
+            let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
+            if reply.kind == .projectPack, let pack = reply.handoffPack {
+                appState?.receiveHandoffPackFromLAN(pack, peerName: peer.name, peerID: peer.id)
+            } else {
+                lastErrorMessage = reply.message ?? "未能从手机获取项目数据"
+            }
+        } catch {
+            lastErrorMessage = "拉取失败：\(error.localizedDescription)"
+        }
+    }
+
+    func pushCurrentProjectToPeer(_ peer: LANSyncPeer) async {
+        guard let pack = buildCurrentDesktopPack() else {
+            lastErrorMessage = "请先在 Mac 打开一个项目再推送到手机"
+            return
+        }
+        isSyncing = true
+        lastErrorMessage = nil
+        syncProgressText = "正在推送「\(pack.projectName)」编辑到 \(peer.name)…"
+        defer {
+            isSyncing = false
+            syncProgressText = nil
+        }
+
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: peer.endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        do {
+            try await Self.waitUntilReady(connection)
+            let frame = LANSyncFrameHeader(
+                kind: .projectPack,
+                deviceID: deviceID,
+                deviceName: deviceName,
+                platform: .macOS,
+                projectID: pack.projectID,
+                projectName: pack.projectName,
+                handoffPack: pack
+            )
+            try await LANSyncFramer.send(header: frame, over: connection)
+            let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
+            if reply.kind == .ack {
+                appState?.showToast(reply.message ?? "已推送编辑到 \(peer.name)")
+            } else {
+                lastErrorMessage = reply.message ?? "推送未被手机确认"
+            }
+        } catch {
+            lastErrorMessage = "推送失败：\(error.localizedDescription)"
+        }
+    }
+
+    func pullOriginalMediaFiles(
+        from peer: LANSyncPeer,
+        projectID: UUID,
+        filenames: [String],
+        into destinationDirectory: URL
+    ) async -> [URL] {
+        guard !filenames.isEmpty else { return [] }
+        isSyncing = true
+        lastErrorMessage = nil
+        defer {
+            isSyncing = false
+            syncProgressText = nil
+        }
+
+        try? FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
+
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: peer.endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        var savedURLs: [URL] = []
+        do {
+            try await Self.waitUntilReady(connection)
+            for (index, filename) in filenames.enumerated() {
+                syncProgressText = "正在从 \(peer.name) 拉取原片 \(index + 1)/\(filenames.count)：\(filename)"
+                let req = LANSyncFrameHeader(
+                    kind: .requestMediaFile,
+                    deviceID: deviceID,
+                    deviceName: deviceName,
+                    platform: .macOS,
+                    projectID: projectID,
+                    filename: filename
+                )
+                try await LANSyncFramer.send(header: req, over: connection)
+                let (reply, payload) = try await LANSyncFramer.receiveFrame(from: connection)
+                if reply.kind == .mediaFileData, !payload.isEmpty {
+                    let safeName = URL(fileURLWithPath: reply.filename ?? filename).lastPathComponent
+                    let targetURL = destinationDirectory.appendingPathComponent(safeName)
+                    try payload.write(to: targetURL, options: .atomic)
+                    savedURLs.append(targetURL)
+                }
+            }
+        } catch {
+            lastErrorMessage = "拉取原片中断：\(error.localizedDescription)"
+        }
+        return savedURLs
+    }
+
+    // MARK: - Helpers
+
+    private func buildLocalProjectSummaries() -> [LANSyncProjectSummary] {
+        guard let appState else { return [] }
+        var result: [LANSyncProjectSummary] = []
+        if let dir = appState.workspaceDirectory {
+            let rated = appState.photos.filter { $0.rating > 0 }.count
+                + appState.videoWorkspace.videos.filter { $0.rating > 0 }.count
+            let edited = appState.photos.filter { !$0.settings.isDefault }.count
+                + appState.videoWorkspace.videos.filter { !$0.grade.isDefault }.count
+            result.append(LANSyncProjectSummary(
+                id: UUID(),
+                name: dir.lastPathComponent,
+                photoCount: appState.photos.count,
+                videoCount: appState.videoWorkspace.videos.count,
+                ratedCount: rated,
+                editedCount: edited,
+                updatedAt: Date()
+            ))
+        }
+        return result
+    }
+
+    private func buildCurrentDesktopPack() -> VeyoHandoffPack? {
+        guard let appState, let dir = appState.workspaceDirectory else { return nil }
+        let photoInputs = appState.photos.map { photo in
+            DesktopHandoffPhotoInput(
+                filename: photo.filename,
+                fileSizeBytes: photo.fileSizeBytes,
+                rating: photo.rating,
+                settings: photo.settings
+            )
+        }
+        let videoInputs = appState.videoWorkspace.videos.map { video in
+            DesktopHandoffVideoInput(
+                filename: video.filename,
+                fileSizeBytes: video.fileSizeBytes ?? video.metadata?.fileSizeBytes,
+                rating: video.rating,
+                grade: video.grade
+            )
+        }
+        return VeyoHandoffPack.buildFromDesktop(
+            projectName: dir.lastPathComponent,
+            photos: photoInputs,
+            videos: videoInputs
+        )
+    }
+
+    private static func waitUntilReady(_ connection: NWConnection) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let lock = NSLock()
+            var resumed = false
+            connection.stateUpdateHandler = { state in
+                lock.lock()
+                defer { lock.unlock() }
+                guard !resumed else { return }
+                switch state {
+                case .ready:
+                    resumed = true
+                    continuation.resume(returning: ())
+                case .failed(let error):
+                    resumed = true
+                    continuation.resume(throwing: error)
+                case .cancelled:
+                    resumed = true
+                    continuation.resume(throwing: LANSyncFramingError.connectionClosed)
+                default:
+                    break
+                }
+            }
+        }
+    }
+}

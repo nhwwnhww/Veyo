@@ -102,6 +102,7 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 appState.isSyncSheetPresented ||
                 appState.isDevRestartErrorSheetPresented ||
                 appState.isHandoffImportSheetPresented ||
+                appState.isLANSyncSheetPresented ||
                 appState.isShowingProjectsHome {
                 return false
             }

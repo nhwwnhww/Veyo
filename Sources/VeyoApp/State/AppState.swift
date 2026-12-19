@@ -395,6 +395,11 @@ final class AppState: ObservableObject {
     @Published var isDevRestartErrorSheetPresented: Bool = false
     @Published var isHandoffImportSheetPresented: Bool = false
     @Published var pendingHandoffReport: HandoffPreviewReport?
+    @Published var pendingHandoffPack: VeyoHandoffPack?
+    @Published var pendingHandoffSourcePeerID: String?
+    @Published var isLANSyncSheetPresented: Bool = false
+    let lanSync = LANSyncManager()
+    private var lanSyncChangeCancellable: AnyCancellable?
     private var lastOpenedHandoffSignature: (path: String, timestamp: CFAbsoluteTime)?
     @Published var lastSyncOptions: EditSettingsSyncOptions = EditSettingsSyncOptions()
     @Published var selectedMaskID: UUID? {
@@ -621,6 +626,10 @@ final class AppState: ObservableObject {
 
         configureDevRestartCallbacks()
         configureVideoWorkspaceCallbacks()
+        lanSyncChangeCancellable = lanSync.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+        }
+        lanSync.start(appState: self)
         startVolumeMonitoring()
 
         var resolvedDir: URL?
@@ -1772,37 +1781,145 @@ final class AppState: ObservableObject {
             case .failure(let error):
                 self.showToast("无法读取接力包：\(error.localizedDescription)")
             case .success(let pack):
-                let photoCandidates = self.photos.map { photo in
-                    HandoffCatalogCandidate(
-                        id: photo.id,
-                        filename: photo.filename,
-                        fileSizeBytes: photo.fileSizeBytes,
-                        isEdited: !photo.settings.isDefault || photo.rating > 0
-                    )
-                }
-                let videoCandidates = self.videoWorkspace.videos.map { video in
-                    HandoffCatalogCandidate(
-                        id: video.id,
-                        filename: video.filename,
-                        fileSizeBytes: video.fileSizeBytes ?? video.metadata?.fileSizeBytes,
-                        isEdited: !video.grade.isDefault || video.rating > 0
-                    )
-                }
-                let report = VeyoHandoffMatcher.preview(
-                    pack: pack,
-                    photos: photoCandidates,
-                    videos: videoCandidates
-                )
-                self.pendingHandoffReport = report
+                self.pendingHandoffPack = pack
+                self.pendingHandoffSourcePeerID = nil
+                self.rebuildPendingHandoffReport()
                 self.isHandoffImportSheetPresented = true
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
         }
     }
 
+    func receiveHandoffPackFromLAN(_ pack: VeyoHandoffPack, peerName: String, peerID: String?) {
+        guard hasValidWorkspaceDirectory else {
+            showToast("收到来自 \(peerName) 的同步项目「\(pack.projectName)」，请先打开或新建一个 Mac 项目")
+            isLANSyncSheetPresented = false
+            return
+        }
+        pendingHandoffPack = pack
+        pendingHandoffSourcePeerID = peerID
+        rebuildPendingHandoffReport()
+        isLANSyncSheetPresented = false
+        isShowingProjectsHome = false
+        isHandoffImportSheetPresented = true
+        NSApplication.shared.activate(ignoringOtherApps: true)
+        showToast("已从 \(peerName) 收到「\(pack.projectName)」同步索引")
+    }
+
+    func rebuildPendingHandoffReport() {
+        guard let pack = pendingHandoffPack else {
+            pendingHandoffReport = nil
+            return
+        }
+        let photoCandidates = photos.map { photo in
+            HandoffCatalogCandidate(
+                id: photo.id,
+                filename: photo.filename,
+                fileSizeBytes: photo.fileSizeBytes,
+                isEdited: !photo.settings.isDefault || photo.rating > 0
+            )
+        }
+        let videoCandidates = videoWorkspace.videos.map { video in
+            HandoffCatalogCandidate(
+                id: video.id,
+                filename: video.filename,
+                fileSizeBytes: video.fileSizeBytes ?? video.metadata?.fileSizeBytes,
+                isEdited: !video.grade.isDefault || video.rating > 0
+            )
+        }
+        pendingHandoffReport = VeyoHandoffMatcher.preview(
+            pack: pack,
+            photos: photoCandidates,
+            videos: videoCandidates
+        )
+    }
+
+    func autoLinkUnmatchedHandoffFilesFromFolder() {
+        guard let report = pendingHandoffReport, !report.unmatchedFilenames.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.title = "选择包含原片的本地文件夹或 SD 卡进行自动 Link"
+        panel.prompt = "扫描并自动 Link"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folderURL = panel.url else { return }
+
+        let targetNames = Set(report.unmatchedFilenames.map { $0.lowercased() })
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let matchedURLs: [URL] = await Task.detached(priority: .userInitiated) {
+                var found: [URL] = []
+                let keys: [URLResourceKey] = [.isRegularFileKey]
+                if let enumerator = FileManager.default.enumerator(
+                    at: folderURL,
+                    includingPropertiesForKeys: keys,
+                    options: [.skipsHiddenFiles]
+                ) {
+                    for case let fileURL as URL in enumerator {
+                        if targetNames.contains(fileURL.lastPathComponent.lowercased()) {
+                            found.append(fileURL)
+                        }
+                    }
+                }
+                return found
+            }.value
+
+            guard !matchedURLs.isEmpty else {
+                self.showToast("所选目录中未找到匹配的未导入原片")
+                return
+            }
+            self.importURLs(matchedURLs)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            self.rebuildPendingHandoffReport()
+            self.showToast("已自动 Link \(matchedURLs.count) 个原片文件")
+        }
+    }
+
+    func pullUnmatchedOriginalsFromLANPeer(starredOnly: Bool) {
+        guard let pack = pendingHandoffPack,
+              let report = pendingHandoffReport,
+              let workspaceDir = workspaceDirectory,
+              let peerID = pendingHandoffSourcePeerID,
+              let peer = lanSync.discoveredPeers.first(where: { $0.id == peerID }) else {
+            showToast("未连接到来源手机设备，请确认两台设备在同一 Wi-Fi 下")
+            return
+        }
+        let unmatchedSet = Set(report.unmatchedFilenames.map { $0.lowercased() })
+        let targetFilenames = pack.items.compactMap { item -> String? in
+            guard unmatchedSet.contains(item.filename.lowercased()) else { return nil }
+            if starredOnly && item.rating < 3 { return nil }
+            return item.filename
+        }
+        guard !targetFilenames.isEmpty else {
+            showToast(starredOnly ? "未匹配文件中没有 ≥3 星的精选素材" : "没有需要拉取的未匹配文件")
+            return
+        }
+
+        let destDir = workspaceDir.appendingPathComponent("SyncedMedia", isDirectory: true)
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let savedURLs = await self.lanSync.pullOriginalMediaFiles(
+                from: peer,
+                projectID: pack.projectID,
+                filenames: targetFilenames,
+                into: destDir
+            )
+            guard !savedURLs.isEmpty else {
+                self.showToast("未能从手机拉取原片，请确认手机端 Veyo 处于前台")
+                return
+            }
+            self.importURLs(savedURLs)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            self.rebuildPendingHandoffReport()
+            self.showToast("已从 \(peer.name) 拉取并 Link \(savedURLs.count) 个原片")
+        }
+    }
+
     func dismissHandoffImportSheet() {
         isHandoffImportSheetPresented = false
         pendingHandoffReport = nil
+        pendingHandoffPack = nil
+        pendingHandoffSourcePeerID = nil
     }
 
     func applyPendingHandoffPack(policy: HandoffMergePolicy) {

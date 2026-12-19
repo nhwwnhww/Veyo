@@ -155,6 +155,9 @@ struct TopBarView: View {
                         Button("返回项目主页") {
                             appState.openProjectsHome()
                         }
+                        Button("局域网双向同步…") {
+                            appState.isLANSyncSheetPresented = true
+                        }
                         Button("导入手机接力包…") {
                             appState.importHandoffPackViaPanel()
                         }

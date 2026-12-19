@@ -1,0 +1,204 @@
+import EditEngine
+import SwiftUI
+
+struct LANSyncSheet: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var lanSync: LANSyncManager
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            headerSection
+
+            if let progress = lanSync.syncProgressText {
+                HStack(spacing: 10) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(progress)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                    Spacer()
+                }
+                .padding(10)
+                .background(DevelopTheme.accent.opacity(0.14))
+                .cornerRadius(8)
+            }
+
+            if let error = lanSync.lastErrorMessage {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                    Text(error)
+                        .font(.system(size: 12))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                    Spacer()
+                }
+                .padding(10)
+                .background(Color.orange.opacity(0.12))
+                .cornerRadius(8)
+            }
+
+            if lanSync.discoveredPeers.isEmpty {
+                emptyPeersView
+            } else {
+                ScrollView {
+                    VStack(spacing: 12) {
+                        ForEach(lanSync.discoveredPeers) { peer in
+                            peerCard(peer)
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+                .frame(minHeight: 220, maxHeight: 380)
+            }
+
+            HStack {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(lanSync.isListening ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(lanSync.isListening
+                         ? "局域网广播已开启：\(lanSync.deviceName)"
+                         : "局域网服务初始化中…")
+                        .font(.system(size: 11))
+                        .foregroundColor(DevelopTheme.labelSecondary)
+                }
+
+                Spacer()
+
+                Button {
+                    lanSync.refreshPeers()
+                } label: {
+                    Label("刷新设备", systemImage: "arrow.clockwise")
+                        .font(.system(size: 12))
+                }
+                .buttonStyle(.bordered)
+                .disabled(lanSync.isSyncing)
+
+                Button("关闭") {
+                    appState.isLANSyncSheetPresented = false
+                }
+                .keyboardShortcut(.cancelAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 560)
+        .background(DevelopTheme.background)
+        .onAppear {
+            lanSync.refreshPeers()
+        }
+    }
+
+    private var headerSection: some View {
+        HStack(alignment: .center, spacing: 12) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(DevelopTheme.accent.opacity(0.16))
+                    .frame(width: 40, height: 40)
+                Image(systemName: "wifi")
+                    .font(.system(size: 18, weight: .semibold))
+                    .foregroundColor(DevelopTheme.accent)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("局域网双向同步 (Veyo LAN Sync)")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundColor(DevelopTheme.labelPrimary)
+                Text("同 Wi-Fi 或个人热点下自动发现 iPhone，无需 AirDrop 即可同步项目索引、星级调色与原片。")
+                    .font(.system(size: 12))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+            }
+            Spacer()
+        }
+    }
+
+    private var emptyPeersView: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "iphone.radiowaves.left.and.right")
+                .font(.system(size: 32, weight: .light))
+                .foregroundColor(DevelopTheme.labelSecondary.opacity(0.7))
+            Text("暂未发现局域网内的 Veyo Mobile 设备")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundColor(DevelopTheme.labelPrimary)
+            Text("请确保 iPhone 与 Mac 连在同一个 Wi-Fi（或手机热点），并在手机上打开 Veyo Mobile 的「局域网同步」界面。")
+                .font(.system(size: 11))
+                .foregroundColor(DevelopTheme.labelSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 400)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 44)
+        .background(DevelopTheme.surfaceSlate.opacity(0.4))
+        .cornerRadius(10)
+    }
+
+    private func peerCard(_ peer: LANSyncPeer) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Image(systemName: peer.platform == .iOS ? "iphone" : "laptopcomputer")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(.green)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(peer.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                    Text("\(peer.projects.count) 个项目 · 已在线")
+                        .font(.system(size: 11))
+                        .foregroundColor(DevelopTheme.labelSecondary)
+                }
+
+                Spacer()
+
+                if appState.hasValidWorkspaceDirectory {
+                    Button {
+                        Task { await lanSync.pushCurrentProjectToPeer(peer) }
+                    } label: {
+                        Label("推送 Mac 当前项目到手机", systemImage: "arrow.up.circle")
+                            .font(.system(size: 11, weight: .medium))
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(lanSync.isSyncing)
+                }
+            }
+
+            if peer.projects.isEmpty {
+                Text("对方暂无可同步项目")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(peer.projects) { project in
+                        HStack(spacing: 10) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(project.name)
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundColor(DevelopTheme.labelPrimary)
+                                Text("\(project.photoCount) 照片 · \(project.videoCount) 视频 · \(project.ratedCount) 已评星 · \(project.editedCount) 已调色")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(DevelopTheme.labelSecondary)
+                            }
+                            Spacer()
+                            Button {
+                                Task { await lanSync.pullProjectFromPeer(peer, project: project) }
+                            } label: {
+                                Label("拉取到 Mac", systemImage: "arrow.down.circle.fill")
+                                    .font(.system(size: 12, weight: .medium))
+                            }
+                            .buttonStyle(.borderedProminent)
+                            .tint(DevelopTheme.accent)
+                            .disabled(lanSync.isSyncing)
+                        }
+                        .padding(10)
+                        .background(DevelopTheme.background.opacity(0.6))
+                        .cornerRadius(8)
+                    }
+                }
+            }
+        }
+        .padding(14)
+        .background(DevelopTheme.surfaceSlate.opacity(0.65))
+        .cornerRadius(10)
+        .overlay(
+            RoundedRectangle(cornerRadius: 10)
+                .stroke(Color.white.opacity(0.08), lineWidth: 1)
+        )
+    }
+}

@@ -119,8 +119,63 @@ struct HandoffImportSheet: View {
                 )
             }
 
+            if !report.unmatchedFilenames.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("自动补齐未匹配原片（无需手动重复导入）")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+
+                    HStack(spacing: 8) {
+                        Button {
+                            appState.autoLinkUnmatchedHandoffFilesFromFolder()
+                        } label: {
+                            Label("选本地目录 / SD 卡自动 Link…", systemImage: "folder.badge.plus")
+                                .font(.caption.weight(.medium))
+                        }
+                        .buttonStyle(.bordered)
+
+                        if appState.pendingHandoffSourcePeerID != nil {
+                            Button {
+                                appState.pullUnmatchedOriginalsFromLANPeer(starredOnly: true)
+                            } label: {
+                                Label("拉取 ≥3★ 精选原片", systemImage: "wifi")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(appState.lanSync.isSyncing)
+
+                            Button {
+                                appState.pullUnmatchedOriginalsFromLANPeer(starredOnly: false)
+                            } label: {
+                                Label("拉取全部原片", systemImage: "arrow.down.circle")
+                                    .font(.caption.weight(.medium))
+                            }
+                            .buttonStyle(.bordered)
+                            .disabled(appState.lanSync.isSyncing)
+                        }
+                    }
+
+                    if let progress = appState.lanSync.syncProgressText {
+                        HStack(spacing: 6) {
+                            ProgressView()
+                                .controlSize(.small)
+                            Text(progress)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(DevelopTheme.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .stroke(DevelopTheme.accent.opacity(0.28), lineWidth: 1)
+                )
+            }
+
             if report.totalMatchedCount == 0 {
-                Text("当前桌面 Catalog 中没有匹配到接力包里的原片。请先将读卡器/硬盘中的原片导入到当前 Veyo 目录，再双击 .veyopack 导入参数。")
+                Text("当前桌面 Catalog 中尚未匹配到原片。可直接点击上方「自动 Link」或「从手机拉取原片」，匹配完成后即可一键导入全部调色与星标。")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .padding(10)

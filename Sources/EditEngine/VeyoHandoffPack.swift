@@ -522,3 +522,185 @@ public enum VeyoHandoffMapper {
         return min(max(value, range.lowerBound), range.upperBound)
     }
 }
+
+// MARK: - Bidirectional Export (Desktop -> Mobile)
+
+public struct DesktopHandoffPhotoInput: Sendable {
+    public let filename: String
+    public let fileSizeBytes: Int64?
+    public let rating: Int
+    public let settings: EditSettings
+
+    public init(filename: String, fileSizeBytes: Int64?, rating: Int, settings: EditSettings) {
+        self.filename = filename
+        self.fileSizeBytes = fileSizeBytes
+        self.rating = rating
+        self.settings = settings
+    }
+}
+
+public struct DesktopHandoffVideoInput: Sendable {
+    public let filename: String
+    public let fileSizeBytes: Int64?
+    public let rating: Int
+    public let grade: VideoGradeSettings
+
+    public init(filename: String, fileSizeBytes: Int64?, rating: Int, grade: VideoGradeSettings) {
+        self.filename = filename
+        self.fileSizeBytes = fileSizeBytes
+        self.rating = rating
+        self.grade = grade
+    }
+}
+
+extension VeyoHandoffPack {
+    public static func decode(from data: Data) throws -> VeyoHandoffPack {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let pack = try decoder.decode(VeyoHandoffPack.self, from: data)
+        guard pack.schemaVersion <= currentSchemaVersion else {
+            throw VeyoHandoffError.unsupportedSchemaVersion(pack.schemaVersion)
+        }
+        return pack
+    }
+
+    public func encodeJSON() throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        return try encoder.encode(self)
+    }
+
+    public static func buildFromDesktop(
+        projectID: UUID = UUID(),
+        projectName: String,
+        photos: [DesktopHandoffPhotoInput],
+        videos: [DesktopHandoffVideoInput]
+    ) -> VeyoHandoffPack {
+        var items: [VeyoHandoffItem] = []
+        items.reserveCapacity(photos.count + videos.count)
+
+        for photo in photos {
+            let s = photo.settings
+            let relTemp: Double = s.temperature.map { min(max(($0 - 5500.0) / 30.0, -100.0), 100.0) } ?? 0.0
+            let relTint: Double = s.tint.map { min(max($0, -100.0), 100.0) } ?? 0.0
+            let aspectStr: String = switch s.crop.aspectRatio {
+            case .original: "original"
+            case .square: "ratio1x1"
+            case .r4x5: "ratio4x5"
+            case .r3x2: "ratio3x2"
+            case .r16x9: "ratio16x9"
+            default: "free"
+            }
+
+            let curve = HandoffToneCurve(
+                isEnabled: s.toneCurve.isEnabled,
+                refineSaturation: s.toneCurve.refineSaturation,
+                rgb: s.toneCurve.points.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
+                red: s.toneCurve.redPoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
+                green: s.toneCurve.greenPoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) },
+                blue: s.toneCurve.bluePoints.map { HandoffCurvePoint(x: $0.x, y: $0.y) }
+            )
+
+            func hslBand(_ adj: HSLAdjustment) -> HandoffHSLBand {
+                HandoffHSLBand(hue: adj.hue, saturation: adj.saturation, luminance: adj.luminance)
+            }
+            let mixer = HandoffColorMixer(
+                isEnabled: s.colorMixerEnabled,
+                red: hslBand(s.hsl[.red]),
+                orange: hslBand(s.hsl[.orange]),
+                yellow: hslBand(s.hsl[.yellow]),
+                green: hslBand(s.hsl[.green]),
+                aqua: hslBand(s.hsl[.aqua]),
+                blue: hslBand(s.hsl[.blue]),
+                purple: hslBand(s.hsl[.purple]),
+                magenta: hslBand(s.hsl[.magenta])
+            )
+
+            let photoGrade = HandoffPhotoGrade(
+                exposure: s.exposure,
+                contrast: s.contrast,
+                highlights: s.highlights,
+                shadows: s.shadows,
+                whites: s.whites,
+                blacks: s.blacks,
+                temperature: relTemp,
+                tint: relTint,
+                texture: s.texture,
+                clarity: s.clarity,
+                dehaze: s.dehaze,
+                vibrance: s.vibrance,
+                saturation: s.saturation,
+                bloom: s.bloomAmount,
+                grain: s.grainAmount,
+                isMonochrome: s.saturation <= -99.5,
+                cropX: s.crop.rect.origin.x,
+                cropY: s.crop.rect.origin.y,
+                cropWidth: s.crop.rect.size.width,
+                cropHeight: s.crop.rect.size.height,
+                cropAspect: aspectStr,
+                rotationQuarterTurns: s.crop.quarterTurns,
+                toneCurve: curve,
+                colorMixer: mixer,
+                pointColor: nil,
+                maskCount: 0
+            )
+
+            items.append(VeyoHandoffItem(
+                assetType: "photo",
+                filename: photo.filename,
+                relativePath: nil,
+                fileSizeBytes: photo.fileSizeBytes,
+                rating: photo.rating,
+                isEdited: !s.isDefault || photo.rating > 0,
+                photoGrade: photoGrade,
+                videoGrade: nil
+            ))
+        }
+
+        for video in videos {
+            let g = video.grade
+            let profileStr: String = switch g.inputSpace {
+            case .canonLog3CinemaGamut: "canonLog3ToRec709"
+            case .appleLog: "appleLogToRec709"
+            default: "rec709Direct"
+            }
+            let videoGrade = HandoffVideoGrade(
+                inputProfile: profileStr,
+                toneMapping: g.toneMapping == .none ? "none" : "softRollOff",
+                exposure: g.primary.exposure,
+                contrast: g.primary.contrast,
+                highlights: g.primary.highlights,
+                shadows: g.primary.shadows,
+                temperature: g.primary.temperature,
+                tint: g.primary.tint,
+                saturation: g.primary.saturation,
+                toneCurve: nil,
+                colorMixer: nil,
+                trimStartSeconds: 0,
+                trimEndSeconds: nil,
+                lookPresetID: nil
+            )
+            items.append(VeyoHandoffItem(
+                assetType: "video",
+                filename: video.filename,
+                relativePath: nil,
+                fileSizeBytes: video.fileSizeBytes,
+                rating: video.rating,
+                isEdited: !g.isDefault || video.rating > 0,
+                photoGrade: nil,
+                videoGrade: videoGrade
+            ))
+        }
+
+        return VeyoHandoffPack(
+            schemaVersion: VeyoHandoffPack.currentSchemaVersion,
+            exportedAt: Date(),
+            sourceApp: "VeyoDesktop",
+            projectID: projectID,
+            projectName: projectName,
+            workflowMode: videos.isEmpty ? "photo" : "video",
+            items: items
+        )
+    }
+}
+

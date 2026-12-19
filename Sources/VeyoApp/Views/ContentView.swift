@@ -87,6 +87,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isHandoffImportSheetPresented) {
             HandoffImportSheet(appState: appState)
         }
+        .sheet(isPresented: $appState.isLANSyncSheetPresented) {
+            LANSyncSheet(appState: appState, lanSync: appState.lanSync)
+        }
         .onOpenURL { url in
             appState.handleOpenedURLs([url])
         }

@@ -67,6 +67,7 @@ struct VeyoApp: App {
              appState.isSyncSheetPresented ||
              appState.isDevRestartErrorSheetPresented ||
              appState.isHandoffImportSheetPresented ||
+             appState.isLANSyncSheetPresented ||
              appState.isShowingProjectsHome)
     }
 

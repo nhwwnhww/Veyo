@@ -147,6 +147,31 @@ struct ProjectsHomeView: View {
                 }
 
                 Button {
+                    appState.isLANSyncSheetPresented = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "wifi")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(appState.lanSync.discoveredPeers.isEmpty ? DevelopTheme.labelPrimary : .green)
+                        Text(appState.lanSync.discoveredPeers.isEmpty
+                             ? "局域网同步"
+                             : "局域网同步 (\(appState.lanSync.discoveredPeers.count))")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(DevelopTheme.labelPrimary)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 7)
+                    .background(
+                        appState.lanSync.discoveredPeers.isEmpty
+                            ? DevelopTheme.surfaceSlate
+                            : Color.green.opacity(0.18)
+                    )
+                    .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .help("同一 Wi-Fi 下自动发现 iPhone 并双向同步项目")
+
+                Button {
                     appState.importHandoffPackViaPanel()
                 } label: {
                     Label("导入手机接力包…", systemImage: "iphone.and.arrow.forward")
