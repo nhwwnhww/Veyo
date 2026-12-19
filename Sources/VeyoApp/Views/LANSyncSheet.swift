@@ -205,7 +205,7 @@ struct LANSyncSheet: View {
                             Button {
                                 Task { await lanSync.pullProjectFromPeer(peer, project: project) }
                             } label: {
-                                Label("拉取到 Mac", systemImage: "arrow.down.circle.fill")
+                                Label("克隆 / 拉取到 Mac", systemImage: "arrow.down.circle.fill")
                                     .font(.system(size: 12, weight: .medium))
                             }
                             .buttonStyle(.borderedProminent)

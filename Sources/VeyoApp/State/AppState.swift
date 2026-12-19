@@ -7,6 +7,15 @@ import RawCore
 import UniformTypeIdentifiers
 import VideoEngine
 
+struct HandoffVolumeScanResult: Sendable, Equatable {
+    let scannedVolumeNames: [String]
+    let matchedVolumeNames: [String]
+    let matchedFileURLs: [URL]
+    let matchedCount: Int
+    let totalCount: Int
+    let missingFilenames: [String]
+}
+
 @MainActor
 final class ZoomController: ObservableObject {
     struct Viewport: Equatable {
@@ -397,10 +406,16 @@ final class AppState: ObservableObject {
     @Published var pendingHandoffReport: HandoffPreviewReport?
     @Published var pendingHandoffPack: VeyoHandoffPack?
     @Published var pendingHandoffSourcePeerID: String?
+    @Published var pendingHandoffSourcePeerName: String?
+    @Published var isScanningHandoffVolumes: Bool = false
+    @Published var handoffVolumeScanResult: HandoffVolumeScanResult?
+    @Published var isCloningHandoffProject: Bool = false
+    @Published var handoffCloneProgressText: String?
     @Published var isLANSyncSheetPresented: Bool = false
     let lanSync = LANSyncManager()
     private var lanSyncChangeCancellable: AnyCancellable?
     private var lastOpenedHandoffSignature: (path: String, timestamp: CFAbsoluteTime)?
+    private var handoffVolumeScanTask: Task<Void, Never>?
     @Published var lastSyncOptions: EditSettingsSyncOptions = EditSettingsSyncOptions()
     @Published var selectedMaskID: UUID? {
         didSet {
@@ -746,6 +761,9 @@ final class AppState: ObservableObject {
 
     private func handleVolumeMounted() {
         revalidateMissingItems()
+        if isHandoffImportSheetPresented && pendingHandoffPack != nil {
+            scanExternalVolumesForPendingHandoff()
+        }
     }
 
     private func handleVolumeUnmounted() {
@@ -1767,12 +1785,6 @@ final class AppState: ObservableObject {
             guard let self else { return }
             await self.catalogLoadTask?.value
 
-            guard self.hasValidWorkspaceDirectory else {
-                self.showToast("请先选择 Veyo 数据目录后再导入手机接力包")
-                self.isWorkspaceSetupPresented = true
-                return
-            }
-
             let decodedResult: Result<VeyoHandoffPack, Error> = await Task.detached(priority: .userInitiated) {
                 Result { try VeyoHandoffPack.decode(from: standardized) }
             }.value
@@ -1783,25 +1795,23 @@ final class AppState: ObservableObject {
             case .success(let pack):
                 self.pendingHandoffPack = pack
                 self.pendingHandoffSourcePeerID = nil
+                self.pendingHandoffSourcePeerName = nil
                 self.rebuildPendingHandoffReport()
                 self.isHandoffImportSheetPresented = true
+                self.scanExternalVolumesForPendingHandoff()
                 NSApplication.shared.activate(ignoringOtherApps: true)
             }
         }
     }
 
     func receiveHandoffPackFromLAN(_ pack: VeyoHandoffPack, peerName: String, peerID: String?) {
-        guard hasValidWorkspaceDirectory else {
-            showToast("收到来自 \(peerName) 的同步项目「\(pack.projectName)」，请先打开或新建一个 Mac 项目")
-            isLANSyncSheetPresented = false
-            return
-        }
         pendingHandoffPack = pack
         pendingHandoffSourcePeerID = peerID
+        pendingHandoffSourcePeerName = peerName
         rebuildPendingHandoffReport()
         isLANSyncSheetPresented = false
-        isShowingProjectsHome = false
         isHandoffImportSheetPresented = true
+        scanExternalVolumesForPendingHandoff()
         NSApplication.shared.activate(ignoringOtherApps: true)
         showToast("已从 \(peerName) 收到「\(pack.projectName)」同步索引")
     }
@@ -1834,6 +1844,339 @@ final class AppState: ObservableObject {
         )
     }
 
+    func defaultNewProjectParentDirectory() -> URL {
+        let fm = FileManager.default
+        if let current = workspaceDirectory?.deletingLastPathComponent().standardizedFileURL {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: current.path, isDirectory: &isDir), isDir.boolValue {
+                return current
+            }
+        }
+        if let firstRecent = recentProjects.first?.url.deletingLastPathComponent().standardizedFileURL {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: firstRecent.path, isDirectory: &isDir), isDir.boolValue {
+                return firstRecent
+            }
+        }
+        if let pictures = fm.urls(for: .picturesDirectory, in: .userDomainMask).first {
+            let veyoProjects = pictures.appendingPathComponent("Veyo Projects", isDirectory: true)
+            if !fm.fileExists(atPath: veyoProjects.path) {
+                try? fm.createDirectory(at: veyoProjects, withIntermediateDirectories: true)
+            }
+            return veyoProjects.standardizedFileURL
+        }
+        return fm.homeDirectoryForCurrentUser.appendingPathComponent("Desktop", isDirectory: true).standardizedFileURL
+    }
+
+    func scanExternalVolumesForPendingHandoff(additionalDirectories: [URL] = []) {
+        guard let pack = pendingHandoffPack else { return }
+        handoffVolumeScanTask?.cancel()
+        isScanningHandoffVolumes = true
+        let targetProjectID = pack.projectID
+        handoffVolumeScanTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            let result = await Task.detached(priority: .userInitiated) {
+                Self.scanExternalVolumes(for: pack, additionalDirectories: additionalDirectories)
+            }.value
+            guard !Task.isCancelled, self.pendingHandoffPack?.projectID == targetProjectID else { return }
+            self.handoffVolumeScanResult = result
+            self.isScanningHandoffVolumes = false
+        }
+    }
+
+    func pickAdditionalFolderForHandoffClone() {
+        let panel = NSOpenPanel()
+        panel.title = "选择包含原片的外接盘或本地文件夹"
+        panel.prompt = "扫描匹配"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        guard panel.runModal() == .OK, let folderURL = panel.url else { return }
+        scanExternalVolumesForPendingHandoff(additionalDirectories: [folderURL])
+    }
+
+    func autoLinkUnmatchedHandoffFilesFromExternalVolumes() {
+        guard let report = pendingHandoffReport, !report.unmatchedFilenames.isEmpty else { return }
+        let unmatchedSet = Set(report.unmatchedFilenames.map { $0.lowercased() })
+        guard let scanResult = handoffVolumeScanResult else {
+            scanExternalVolumesForPendingHandoff()
+            return
+        }
+        let urlsToLink = scanResult.matchedFileURLs.filter { unmatchedSet.contains($0.lastPathComponent.lowercased()) }
+        guard !urlsToLink.isEmpty else {
+            showToast("外接 U 盘中未找到可补齐的未匹配原片")
+            return
+        }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let added = await self.importURLsAsync(urlsToLink, suppressToast: true)
+            self.rebuildPendingHandoffReport()
+            let total = added.addedPhotos + added.addedVideos
+            if total > 0 {
+                self.showToast("已从外接盘自动 Link \(total) 个原片文件")
+            } else {
+                self.showToast("外接盘原片已在当前项目中")
+            }
+        }
+    }
+
+    func cloneMobileProjectToMac(
+        projectName: String,
+        parentDirectory: URL,
+        matchedMediaURLs: [URL],
+        pullMissingFromLAN: Bool
+    ) {
+        guard let pack = pendingHandoffPack, !isCloningHandoffProject else { return }
+        let rawName = projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = (rawName.isEmpty ? pack.projectName : rawName)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+
+        let fm = FileManager.default
+        var finalName = baseName
+        var suffix = 2
+        while fm.fileExists(atPath: parentDirectory.appendingPathComponent(finalName, isDirectory: true).path) {
+            finalName = "\(baseName) (\(suffix))"
+            suffix += 1
+        }
+
+        isCloningHandoffProject = true
+        handoffCloneProgressText = "正在创建 Mac 项目「\(finalName)」…"
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                self.isCloningHandoffProject = false
+                self.handoffCloneProgressText = nil
+            }
+
+            guard self.createNewProject(name: finalName, parentDirectory: parentDirectory) else {
+                return
+            }
+            await self.catalogLoadTask?.value
+
+            if !matchedMediaURLs.isEmpty {
+                self.handoffCloneProgressText = "正在零拷贝直连 \(matchedMediaURLs.count) 个外接盘原片…"
+                _ = await self.importURLsAsync(matchedMediaURLs, suppressToast: true)
+            }
+
+            self.rebuildPendingHandoffReport()
+
+            if pullMissingFromLAN,
+               let report = self.pendingHandoffReport,
+               !report.unmatchedFilenames.isEmpty,
+               let workspaceDir = self.workspaceDirectory,
+               let peerID = self.pendingHandoffSourcePeerID,
+               let peer = self.lanSync.discoveredPeers.first(where: { $0.id == peerID }) {
+                self.handoffCloneProgressText = "正在从 \(peer.name) 拉取 \(report.unmatchedFilenames.count) 个缺失原片…"
+                let destDir = workspaceDir.appendingPathComponent("SyncedMedia", isDirectory: true)
+                let savedURLs = await self.lanSync.pullOriginalMediaFiles(
+                    from: peer,
+                    projectID: pack.projectID,
+                    filenames: report.unmatchedFilenames,
+                    into: destDir
+                )
+                if !savedURLs.isEmpty {
+                    _ = await self.importURLsAsync(savedURLs, suppressToast: true)
+                    self.rebuildPendingHandoffReport()
+                }
+            }
+
+            self.handoffCloneProgressText = "正在应用手机端评星与调色参数…"
+            let workflowMode = pack.workflowMode.lowercased()
+            self.applyPendingHandoffPack(policy: .overwriteAll, customToastTitle: "已一键克隆「\(finalName)」")
+
+            if workflowMode == "video" && !self.videoWorkspace.videos.isEmpty {
+                self.mediaMode = .video
+            } else if !self.photos.isEmpty {
+                self.mediaMode = .photo
+            } else if !self.videoWorkspace.videos.isEmpty {
+                self.mediaMode = .video
+            }
+
+            if self.mediaMode == .photo {
+                if let firstEdited = self.photos.first(where: { !$0.settings.isDefault || $0.rating > 0 }) ?? self.photos.first {
+                    self.selectPhoto(firstEdited)
+                }
+            } else if let firstVideo = self.videoWorkspace.videos.first(where: { !$0.grade.isDefault || $0.rating > 0 }) ?? self.videoWorkspace.videos.first {
+                self.videoWorkspace.activeVideoID = firstVideo.id
+            }
+        }
+    }
+
+    nonisolated private static func scanExternalVolumes(
+        for pack: VeyoHandoffPack,
+        additionalDirectories: [URL]
+    ) -> HandoffVolumeScanResult {
+        let fm = FileManager.default
+        let volumeKeys: [URLResourceKey] = [
+            .volumeNameKey,
+            .volumeIsInternalKey,
+            .volumeIsRemovableKey,
+            .volumeIsEjectableKey,
+            .volumeIsLocalKey
+        ]
+        let mounted = fm.mountedVolumeURLs(includingResourceValuesForKeys: volumeKeys, options: [.skipHiddenVolumes]) ?? []
+
+        var roots: [(url: URL, name: String)] = []
+        var seenRootPaths = Set<String>()
+
+        for volumeURL in mounted {
+            let std = volumeURL.standardizedFileURL
+            if std.path == "/" || std.path.hasPrefix("/System") { continue }
+            let values = try? std.resourceValues(forKeys: Set(volumeKeys))
+            let isLocal = values?.volumeIsLocal ?? true
+            let isInternal = values?.volumeIsInternal ?? true
+            let isRemovable = values?.volumeIsRemovable ?? false
+            let isEjectable = values?.volumeIsEjectable ?? false
+            guard isLocal && (!isInternal || isRemovable || isEjectable) else { continue }
+            if seenRootPaths.insert(std.path).inserted {
+                roots.append((std, values?.volumeName ?? std.lastPathComponent))
+            }
+        }
+
+        for dir in additionalDirectories {
+            let std = dir.standardizedFileURL
+            if seenRootPaths.insert(std.path).inserted {
+                roots.append((std, std.lastPathComponent))
+            }
+        }
+
+        let scannedNames = roots.map(\.name)
+        let targetNames = Set(pack.items.map { $0.filename.lowercased() })
+        guard !roots.isEmpty, !targetNames.isEmpty else {
+            return HandoffVolumeScanResult(
+                scannedVolumeNames: scannedNames,
+                matchedVolumeNames: [],
+                matchedFileURLs: [],
+                matchedCount: 0,
+                totalCount: pack.items.count,
+                missingFilenames: pack.items.map(\.filename)
+            )
+        }
+
+        struct Candidate {
+            let url: URL
+            let rootName: String
+            let rootPath: String
+            let relativePathLower: String
+            let filenameLower: String
+            let fileSize: Int64?
+        }
+
+        let skippedDirNames: Set<String> = [
+            ".Spotlight-V100",
+            ".Trashes",
+            ".fseventsd",
+            ".TemporaryItems",
+            ".DocumentRevisions-V100",
+            "Backups.backupdb",
+            "$RECYCLE.BIN",
+            "System Volume Information"
+        ]
+
+        var candidatesByFilename: [String: [Candidate]] = [:]
+        var hitCountByRoot: [String: Int] = [:]
+        let fileKeys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .fileSizeKey]
+
+        for root in roots {
+            let rootPrefix = root.url.path.hasSuffix("/") ? root.url.path : root.url.path + "/"
+            guard let enumerator = fm.enumerator(
+                at: root.url,
+                includingPropertiesForKeys: fileKeys,
+                options: [.skipsHiddenFiles, .skipsPackageDescendants]
+            ) else { continue }
+
+            for case let fileURL as URL in enumerator {
+                let name = fileURL.lastPathComponent
+                if skippedDirNames.contains(name) {
+                    enumerator.skipDescendants()
+                    continue
+                }
+                let lowerName = name.lowercased()
+                guard targetNames.contains(lowerName) else { continue }
+                let values = try? fileURL.resourceValues(forKeys: Set(fileKeys))
+                guard values?.isRegularFile == true else { continue }
+                let std = fileURL.standardizedFileURL
+                let relPath = std.path.hasPrefix(rootPrefix) ? String(std.path.dropFirst(rootPrefix.count)) : name
+                let size = values?.fileSize.map { Int64($0) }
+                let candidate = Candidate(
+                    url: std,
+                    rootName: root.name,
+                    rootPath: root.url.path,
+                    relativePathLower: relPath.lowercased(),
+                    filenameLower: lowerName,
+                    fileSize: size
+                )
+                candidatesByFilename[lowerName, default: []].append(candidate)
+                hitCountByRoot[root.url.path, default: 0] += 1
+            }
+        }
+
+        var matchedURLs: [URL] = []
+        var seenMatchedPaths = Set<String>()
+        var matchedRootNames = Set<String>()
+        var missingFilenames: [String] = []
+        var matchedCount = 0
+
+        for item in pack.items {
+            let lowerName = item.filename.lowercased()
+            guard let candidates = candidatesByFilename[lowerName], !candidates.isEmpty else {
+                missingFilenames.append(item.filename)
+                continue
+            }
+            let normalizedRel = item.relativePath?
+                .trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                .lowercased()
+
+            let best = candidates.max { lhs, rhs in
+                func score(_ c: Candidate) -> (Int, Int, Int) {
+                    let relMatch: Bool = {
+                        guard let rel = normalizedRel, !rel.isEmpty else { return false }
+                        return c.relativePathLower == rel || c.relativePathLower.hasSuffix("/" + rel)
+                    }()
+                    let sizeMatch: Bool = {
+                        guard let expected = item.fileSizeBytes, let actual = c.fileSize else { return false }
+                        return expected == actual
+                    }()
+                    let tier: Int
+                    if relMatch && sizeMatch {
+                        tier = 100
+                    } else if relMatch {
+                        tier = 80
+                    } else if sizeMatch {
+                        tier = 60
+                    } else {
+                        tier = 40
+                    }
+                    let affinity = hitCountByRoot[c.rootPath] ?? 0
+                    return (tier, affinity, -c.url.path.count)
+                }
+                return score(lhs) < score(rhs)
+            }
+
+            if let chosen = best {
+                matchedCount += 1
+                matchedRootNames.insert(chosen.rootName)
+                if seenMatchedPaths.insert(chosen.url.path).inserted {
+                    matchedURLs.append(chosen.url)
+                }
+            } else {
+                missingFilenames.append(item.filename)
+            }
+        }
+
+        let orderedMatchedRoots = scannedNames.filter { matchedRootNames.contains($0) }
+        return HandoffVolumeScanResult(
+            scannedVolumeNames: scannedNames,
+            matchedVolumeNames: orderedMatchedRoots,
+            matchedFileURLs: matchedURLs,
+            matchedCount: matchedCount,
+            totalCount: pack.items.count,
+            missingFilenames: missingFilenames
+        )
+    }
+
     func autoLinkUnmatchedHandoffFilesFromFolder() {
         guard let report = pendingHandoffReport, !report.unmatchedFilenames.isEmpty else { return }
         let panel = NSOpenPanel()
@@ -1855,8 +2198,7 @@ final class AppState: ObservableObject {
                 self.showToast("所选目录中未找到匹配的未导入原片")
                 return
             }
-            self.importURLs(matchedURLs)
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            _ = await self.importURLsAsync(matchedURLs, suppressToast: true)
             self.rebuildPendingHandoffReport()
             self.showToast("已自动 Link \(matchedURLs.count) 个原片文件")
         }
@@ -1912,21 +2254,27 @@ final class AppState: ObservableObject {
                 self.showToast("未能从手机拉取原片，请确认手机端 Veyo 处于前台")
                 return
             }
-            self.importURLs(savedURLs)
-            try? await Task.sleep(nanoseconds: 700_000_000)
+            _ = await self.importURLsAsync(savedURLs, suppressToast: true)
             self.rebuildPendingHandoffReport()
             self.showToast("已从 \(peer.name) 拉取并 Link \(savedURLs.count) 个原片")
         }
     }
 
     func dismissHandoffImportSheet() {
+        handoffVolumeScanTask?.cancel()
+        handoffVolumeScanTask = nil
         isHandoffImportSheetPresented = false
         pendingHandoffReport = nil
         pendingHandoffPack = nil
         pendingHandoffSourcePeerID = nil
+        pendingHandoffSourcePeerName = nil
+        isScanningHandoffVolumes = false
+        handoffVolumeScanResult = nil
+        isCloningHandoffProject = false
+        handoffCloneProgressText = nil
     }
 
-    func applyPendingHandoffPack(policy: HandoffMergePolicy) {
+    func applyPendingHandoffPack(policy: HandoffMergePolicy, customToastTitle: String? = nil) {
         guard let report = pendingHandoffReport else {
             dismissHandoffImportSheet()
             return
@@ -2045,7 +2393,19 @@ final class AppState: ObservableObject {
 
         dismissHandoffImportSheet()
 
-        if updatedPhotoCount == 0 && updatedVideoCount == 0 {
+        if let customToastTitle {
+            var parts: [String] = []
+            if report.matchedPhotos.count > 0 { parts.append("\(report.matchedPhotos.count) 张照片") }
+            if report.matchedVideos.count > 0 { parts.append("\(report.matchedVideos.count) 段视频") }
+            if parts.isEmpty {
+                showToast(customToastTitle)
+            } else {
+                let editNote = (updatedPhotoCount + updatedVideoCount) > 0
+                    ? "（含 \(updatedPhotoCount + updatedVideoCount) 项调色/星标）"
+                    : ""
+                showToast("\(customToastTitle)：直连 \(parts.joined(separator: "、"))\(editNote)")
+            }
+        } else if updatedPhotoCount == 0 && updatedVideoCount == 0 {
             showToast("没有需要更新的素材（已跳过已编辑或参数一致的文件）")
         } else {
             var parts: [String] = []
@@ -2072,10 +2432,18 @@ final class AppState: ObservableObject {
             isWorkspaceSetupPresented = true
             return
         }
-        isImporting = true
-
         Task {
-            await catalogLoadTask?.value
+            _ = await importURLsAsync(urls, suppressToast: false)
+        }
+    }
+
+    @discardableResult
+    func importURLsAsync(_ urls: [URL], suppressToast: Bool = false) async -> (addedPhotos: Int, addedVideos: Int) {
+        guard !urls.isEmpty, hasValidWorkspaceDirectory else { return (0, 0) }
+        isImporting = true
+        defer { isImporting = false }
+
+        await catalogLoadTask?.value
 
             let discovered: (
                 photos: [(url: URL, bookmark: Data?, fileSizeBytes: Int64?, fileTimestamp: Date?)],
@@ -2186,6 +2554,7 @@ final class AppState: ObservableObject {
                 summaryParts.append("\(videoImportResult.added.count) clip\(videoImportResult.added.count == 1 ? "" : "s")")
             }
 
+        if !suppressToast {
             if !summaryParts.isEmpty {
                 let dupNote = totalSkipped > 0 ? " (\(totalSkipped) duplicate skipped)" : ""
                 showToast("Imported \(summaryParts.joined(separator: ", "))\(dupNote)")
@@ -2203,9 +2572,9 @@ final class AppState: ObservableObject {
             } else if discovered.photos.isEmpty && discovered.videos.isEmpty {
                 showToast("No supported photo or video files found")
             }
-
-            isImporting = false
         }
+
+        return (newlyAddedPhotos.count, videoImportResult.added.count)
     }
 
     // MARK: - Auto-Reconnect & Batch Relink
