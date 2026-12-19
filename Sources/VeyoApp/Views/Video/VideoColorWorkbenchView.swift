@@ -937,6 +937,8 @@ private struct VideoMonitorTransportContent: View {
     @AppStorage("Veyo.VideoColor.scopeTransportToClip") private var scopeToActiveClip: Bool = false
     @State private var isScrubbing = false
     @State private var scrubSeconds: Double = 0
+    @State private var zoomScale: Double = 1.0
+    @State private var viewportOffsetSeconds: Double = 0.0
 
     private var timelineClips: [TimelineClip] {
         workspace.timeline.v1Clips
@@ -957,6 +959,53 @@ private struct VideoMonitorTransportContent: View {
 
     private var effectiveDuration: Double {
         max(0.001, max(workspace.timeline.totalDurationSeconds, player.durationSeconds))
+    }
+
+    private var scopeStartSeconds: Double {
+        if isSingleClipScopeActive, let clip = activeClip {
+            return clip.timelineStartSeconds
+        }
+        return 0
+    }
+
+    private var scopeDurationSeconds: Double {
+        if isSingleClipScopeActive, let clip = activeClip {
+            return max(0.001, clip.durationSeconds)
+        }
+        return effectiveDuration
+    }
+
+    private var maxZoomScale: Double {
+        let rawFPS = player.nominalFrameRate
+        let fps = (rawFPS.isFinite && rawFPS >= 12.0) ? rawFPS : 30.0
+        let minVisibleSeconds = max(0.25, 10.0 / fps)
+        let dynamicMax = scopeDurationSeconds / minVisibleSeconds
+        return min(60.0, max(8.0, dynamicMax))
+    }
+
+    private var clampedZoom: Double {
+        min(max(zoomScale, 1.0), maxZoomScale)
+    }
+
+    private var isZoomed: Bool {
+        clampedZoom > 1.01
+    }
+
+    private var visibleDurationSeconds: Double {
+        max(0.001, scopeDurationSeconds / clampedZoom)
+    }
+
+    private var clampedViewportOffset: Double {
+        let maxOffset = max(0, scopeDurationSeconds - visibleDurationSeconds)
+        return min(max(viewportOffsetSeconds, 0), maxOffset)
+    }
+
+    private var visibleStartSeconds: Double {
+        scopeStartSeconds + clampedViewportOffset
+    }
+
+    private var visibleEndSeconds: Double {
+        visibleStartSeconds + visibleDurationSeconds
     }
 
     private var rawSequenceSeconds: Double {
@@ -1024,7 +1073,7 @@ private struct VideoMonitorTransportContent: View {
                 .help(scopeToActiveClip ? "当前仅显示选中镜头区间（点击切换全片分段）" : "当前显示全片镜头分段（点击聚焦当前镜头）")
             }
 
-            // Interactive Segmented / Scoped Scrubber Bar
+            // Interactive Zoomable & Pannable Segmented Scrubber Bar
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
 
@@ -1036,9 +1085,25 @@ private struct VideoMonitorTransportContent: View {
                     } else {
                         fallbackCapsuleTrack(width: width)
                     }
+
+                    if isZoomed {
+                        miniViewportBar(width: width)
+                    }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(width: width, height: 26, alignment: .leading)
+                .clipped()
                 .contentShape(Rectangle())
+                .background(
+                    ScrubberTrackpadGestureBridge(
+                        isZoomed: { isZoomed },
+                        onMagnify: { delta, anchorFraction in
+                            applyZoom(magnificationDelta: delta, anchorFraction: anchorFraction)
+                        },
+                        onPanX: { deltaX, trackWidth in
+                            applyPan(deltaX: deltaX, trackWidth: trackWidth)
+                        }
+                    )
+                )
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
@@ -1049,7 +1114,29 @@ private struct VideoMonitorTransportContent: View {
                         }
                 )
             }
-            .frame(height: 24)
+            .frame(height: 26)
+            .frame(maxWidth: .infinity)
+
+            // Zoom Indicator Pill (appears when zoomed > 1x; click to fit all)
+            if isZoomed {
+                Button {
+                    resetZoom()
+                } label: {
+                    Text(String(format: "%.1fx", clampedZoom))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(DevelopTheme.accent)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(DevelopTheme.accent.opacity(0.15))
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(DevelopTheme.accent.opacity(0.5), lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("双指捏合缩放时间条，点击恢复 1.0x 全局预览")
+            }
 
             // Timecode + Loop + Mute
             HStack(spacing: 8) {
@@ -1090,105 +1177,156 @@ private struct VideoMonitorTransportContent: View {
         .padding(.horizontal, 12)
         .frame(height: 36)
         .background(DevelopTheme.panelBackground)
+        .onChange(of: scopeToActiveClip) { _, _ in
+            zoomScale = 1.0
+            viewportOffsetSeconds = 0.0
+        }
+        .onChange(of: workspace.activeTimelineClipID) { _, newClipID in
+            guard let newClipID else { return }
+            if isSingleClipScopeActive {
+                zoomScale = 1.0
+                viewportOffsetSeconds = 0.0
+            } else if isZoomed,
+                      let clip = timelineClips.first(where: { $0.id == newClipID }) {
+                ensureTimeVisible(clip.timelineStartSeconds)
+            }
+        }
     }
+
+    // MARK: - Segmented & Scoped Tracks
 
     @ViewBuilder
     private func segmentedSequenceTrack(width: CGFloat) -> some View {
-        let totalDur = effectiveDuration
+        let visStart = visibleStartSeconds
+        let visEnd = visibleEndSeconds
+        let visDur = visibleDurationSeconds
         let activeID = activeClip?.id
         let gap: CGFloat = timelineClips.count > 1 ? 2.5 : 0
-        let playheadX = CGFloat(min(max(rawSequenceSeconds / totalDur, 0), 1)) * width
+        let barHeight: CGFloat = isZoomed ? 15 : 16
+        let verticalOffset: CGFloat = isZoomed ? -2 : 0
 
         ZStack(alignment: .leading) {
             ForEach(Array(timelineClips.enumerated()), id: \.element.id) { index, clip in
-                let startFrac = min(max(clip.timelineStartSeconds / totalDur, 0), 1)
-                let endFrac = min(max(clip.timelineEndSeconds / totalDur, startFrac), 1)
-                let rawSegX = CGFloat(startFrac) * width
-                let rawSegW = CGFloat(endFrac - startFrac) * width
-                let insetLeft: CGFloat = index == 0 ? 0 : gap * 0.5
-                let insetRight: CGFloat = index == timelineClips.count - 1 ? 0 : gap * 0.5
-                let segX = rawSegX + insetLeft
-                let segW = max(3, rawSegW - insetLeft - insetRight)
-                let isActive = (clip.id == activeID)
+                let clipVisStart = max(clip.timelineStartSeconds, visStart)
+                let clipVisEnd = min(clip.timelineEndSeconds, visEnd)
+                if clipVisEnd > clipVisStart {
+                    let startFrac = (clipVisStart - visStart) / visDur
+                    let endFrac = (clipVisEnd - visStart) / visDur
+                    let rawSegX = CGFloat(startFrac) * width
+                    let rawSegW = CGFloat(endFrac - startFrac) * width
+                    let touchesTrueStart = clip.timelineStartSeconds >= visStart - 0.0001
+                    let touchesTrueEnd = clip.timelineEndSeconds <= visEnd + 0.0001
+                    let insetLeft: CGFloat = (index > 0 && touchesTrueStart) ? gap * 0.5 : 0
+                    let insetRight: CGFloat = (index < timelineClips.count - 1 && touchesTrueEnd) ? gap * 0.5 : 0
+                    let segX = rawSegX + insetLeft
+                    let segW = max(3, rawSegW - insetLeft - insetRight)
+                    let isActive = (clip.id == activeID)
 
-                let clipProgress: CGFloat = {
-                    guard clip.durationSeconds > 0 else { return 0 }
-                    if rawSequenceSeconds <= clip.timelineStartSeconds { return 0 }
-                    if rawSequenceSeconds >= clip.timelineEndSeconds { return 1 }
-                    return CGFloat((rawSequenceSeconds - clip.timelineStartSeconds) / clip.durationSeconds)
-                }()
+                    let clipProgress: CGFloat = {
+                        let visibleSpan = clipVisEnd - clipVisStart
+                        guard visibleSpan > 0 else { return 0 }
+                        if rawSequenceSeconds <= clipVisStart { return 0 }
+                        if rawSequenceSeconds >= clipVisEnd { return 1 }
+                        return CGFloat((rawSequenceSeconds - clipVisStart) / visibleSpan)
+                    }()
 
-                ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 3.5)
-                        .fill(isActive ? DevelopTheme.accent.opacity(0.16) : DevelopTheme.surfaceSlate.opacity(0.82))
-
-                    if clipProgress > 0 {
+                    ZStack(alignment: .leading) {
                         RoundedRectangle(cornerRadius: 3.5)
-                            .fill(isActive ? DevelopTheme.accent.opacity(0.45) : DevelopTheme.accent.opacity(0.22))
-                            .frame(width: max(2, segW * clipProgress))
-                    }
+                            .fill(isActive ? DevelopTheme.accent.opacity(0.16) : DevelopTheme.surfaceSlate.opacity(0.82))
 
-                    if segW >= 26 {
-                        Text(String(format: "%02d", index + 1))
-                            .font(.system(size: 8.5, weight: isActive ? .bold : .medium, design: .monospaced))
-                            .foregroundStyle(isActive ? DevelopTheme.labelPrimary : DevelopTheme.labelMuted)
-                            .padding(.leading, 5)
+                        if clipProgress > 0 {
+                            RoundedRectangle(cornerRadius: 3.5)
+                                .fill(isActive ? DevelopTheme.accent.opacity(0.45) : DevelopTheme.accent.opacity(0.22))
+                                .frame(width: max(2, segW * clipProgress))
+                        }
+
+                        if segW >= 24 {
+                            Text(String(format: "%02d", index + 1))
+                                .font(.system(size: 8.5, weight: isActive ? .bold : .medium, design: .monospaced))
+                                .foregroundStyle(isActive ? DevelopTheme.labelPrimary : DevelopTheme.labelMuted)
+                                .padding(.leading, 5)
+                        }
                     }
+                    .frame(width: segW, height: barHeight, alignment: .leading)
+                    .clipShape(RoundedRectangle(cornerRadius: 3.5))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 3.5)
+                            .stroke(
+                                isActive ? DevelopTheme.accent : DevelopTheme.border.opacity(0.75),
+                                lineWidth: isActive ? 1.3 : 0.7
+                            )
+                    )
+                    .offset(x: segX, y: verticalOffset)
                 }
-                .frame(width: segW, height: 15)
-                .clipShape(RoundedRectangle(cornerRadius: 3.5))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3.5)
-                        .stroke(
-                            isActive ? DevelopTheme.accent : DevelopTheme.border.opacity(0.75),
-                            lineWidth: isActive ? 1.3 : 0.7
-                        )
-                )
-                .offset(x: segX)
             }
 
-            playheadIndicator(atX: playheadX, trackWidth: width)
+            if isZoomed {
+                fineTickMarksOverlay(width: width, barHeight: barHeight, verticalOffset: verticalOffset)
+            }
+
+            if rawSequenceSeconds >= visStart && rawSequenceSeconds <= visEnd {
+                let playheadX = CGFloat((rawSequenceSeconds - visStart) / visDur) * width
+                playheadIndicator(atX: playheadX, trackWidth: width, verticalOffset: verticalOffset)
+            }
         }
+        .frame(width: width, height: 26, alignment: .leading)
     }
 
     @ViewBuilder
     private func singleClipScopedTrack(clip: TimelineClip, index: Int, width: CGFloat) -> some View {
-        let clipDur = max(0.001, clip.durationSeconds)
-        let localProgress = CGFloat(min(max((rawSequenceSeconds - clip.timelineStartSeconds) / clipDur, 0), 1))
-        let playheadX = localProgress * width
+        let visStart = visibleStartSeconds
+        let visEnd = visibleEndSeconds
+        let visDur = visibleDurationSeconds
+        let barHeight: CGFloat = isZoomed ? 15 : 16
+        let verticalOffset: CGFloat = isZoomed ? -2 : 0
+        let localProgress = CGFloat(min(max((rawSequenceSeconds - visStart) / visDur, 0), 1))
 
         ZStack(alignment: .leading) {
             RoundedRectangle(cornerRadius: 3.5)
                 .fill(DevelopTheme.accent.opacity(0.16))
-                .frame(width: width, height: 15)
+                .frame(width: width, height: barHeight)
+                .offset(y: verticalOffset)
 
-            if localProgress > 0 {
+            if rawSequenceSeconds > visStart {
                 RoundedRectangle(cornerRadius: 3.5)
                     .fill(DevelopTheme.accent.opacity(0.48))
-                    .frame(width: max(2, width * localProgress), height: 15)
+                    .frame(width: max(2, width * localProgress), height: barHeight)
+                    .offset(y: verticalOffset)
             }
 
             Text(String(format: "镜头 %02d", index))
                 .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                 .foregroundStyle(DevelopTheme.labelPrimary.opacity(0.9))
                 .padding(.leading, 6)
+                .offset(y: verticalOffset)
+
+            if isZoomed {
+                fineTickMarksOverlay(width: width, barHeight: barHeight, verticalOffset: verticalOffset)
+            }
 
             RoundedRectangle(cornerRadius: 3.5)
                 .stroke(DevelopTheme.accent, lineWidth: 1.3)
-                .frame(width: width, height: 15)
+                .frame(width: width, height: barHeight)
+                .offset(y: verticalOffset)
 
-            playheadIndicator(atX: playheadX, trackWidth: width)
+            if rawSequenceSeconds >= visStart && rawSequenceSeconds <= visEnd {
+                let playheadX = CGFloat((rawSequenceSeconds - visStart) / visDur) * width
+                playheadIndicator(atX: playheadX, trackWidth: width, verticalOffset: verticalOffset)
+            }
         }
+        .frame(width: width, height: 26, alignment: .leading)
     }
 
     @ViewBuilder
     private func fallbackCapsuleTrack(width: CGFloat) -> some View {
-        let progress = CGFloat(min(max(rawSequenceSeconds / effectiveDuration, 0), 1))
+        let visStart = visibleStartSeconds
+        let visDur = visibleDurationSeconds
+        let progress = CGFloat(min(max((rawSequenceSeconds - visStart) / visDur, 0), 1))
 
         ZStack(alignment: .leading) {
             Capsule()
                 .fill(DevelopTheme.surfaceSlate)
-                .frame(height: 4)
+                .frame(width: width, height: 4)
 
             Capsule()
                 .fill(DevelopTheme.accent)
@@ -1200,15 +1338,87 @@ private struct VideoMonitorTransportContent: View {
                 .shadow(color: Color.black.opacity(0.45), radius: 1.5)
                 .offset(x: max(0, min(width - 10, width * progress - 5)))
         }
+        .frame(width: width, height: 26, alignment: .leading)
     }
 
     @ViewBuilder
-    private func playheadIndicator(atX x: CGFloat, trackWidth: CGFloat) -> some View {
-        let clampedX = max(1, min(trackWidth - 1, x))
+    private func fineTickMarksOverlay(width: CGFloat, barHeight: CGFloat, verticalOffset: CGFloat) -> some View {
+        let visStart = visibleStartSeconds
+        let visEnd = visibleEndSeconds
+        let visDur = visibleDurationSeconds
+        let pixelsPerSec = Double(width) / max(0.001, visDur)
+        let rawFPS = player.nominalFrameRate
+        let fps = (rawFPS.isFinite && rawFPS >= 12.0) ? rawFPS : 30.0
+
+        let (minorStep, majorStep): (Double, Double) = {
+            if pixelsPerSec >= 380 {
+                return (1.0 / fps, 0.25)
+            } else if pixelsPerSec >= 150 {
+                return (0.1, 0.5)
+            } else if pixelsPerSec >= 55 {
+                return (0.5, 1.0)
+            } else {
+                return (1.0, 5.0)
+            }
+        }()
+
+        Canvas { context, size in
+            guard minorStep > 0 else { return }
+            let firstIdx = Int(ceil(visStart / minorStep))
+            let lastIdx = Int(floor(visEnd / minorStep))
+            guard lastIdx >= firstIdx, lastIdx - firstIdx <= 300 else { return }
+
+            for idx in firstIdx...lastIdx {
+                let t = Double(idx) * minorStep
+                let x = CGFloat((t - visStart) / visDur) * size.width
+                let isMajor = abs(t.truncatingRemainder(dividingBy: majorStep)) < minorStep * 0.25
+                    || abs(majorStep - abs(t.truncatingRemainder(dividingBy: majorStep))) < minorStep * 0.25
+                let tickH: CGFloat = isMajor ? 5.0 : 2.5
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: size.height))
+                path.addLine(to: CGPoint(x: x, y: size.height - tickH))
+                context.stroke(
+                    path,
+                    with: .color(Color.white.opacity(isMajor ? 0.34 : 0.16)),
+                    lineWidth: isMajor ? 0.9 : 0.6
+                )
+            }
+        }
+        .frame(width: width, height: barHeight)
+        .offset(y: verticalOffset)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func miniViewportBar(width: CGFloat) -> some View {
+        let thumbW = max(18, width * CGFloat(visibleDurationSeconds / scopeDurationSeconds))
+        let maxThumbX = max(0, width - thumbW)
+        let frac = (scopeDurationSeconds > visibleDurationSeconds)
+            ? clampedViewportOffset / (scopeDurationSeconds - visibleDurationSeconds)
+            : 0
+        let thumbX = maxThumbX * CGFloat(min(max(frac, 0), 1))
+
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(DevelopTheme.wellBackground.opacity(0.9))
+                .frame(width: width, height: 2.5)
+
+            Capsule()
+                .fill(DevelopTheme.accent.opacity(0.75))
+                .frame(width: thumbW, height: 2.5)
+                .offset(x: thumbX)
+        }
+        .frame(width: width, height: 26, alignment: .bottomLeading)
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder
+    private func playheadIndicator(atX x: CGFloat, trackWidth: CGFloat, verticalOffset: CGFloat) -> some View {
+        let clampedX = max(3, min(trackWidth - 3, x))
         ZStack(alignment: .top) {
             Rectangle()
                 .fill(Color.white)
-                .frame(width: 2, height: 21)
+                .frame(width: 2, height: 20)
                 .shadow(color: Color.black.opacity(0.65), radius: 1.5)
 
             Circle()
@@ -1217,18 +1427,81 @@ private struct VideoMonitorTransportContent: View {
                 .shadow(color: Color.black.opacity(0.5), radius: 1)
                 .offset(y: -2)
         }
-        .offset(x: clampedX - 3)
+        .offset(x: clampedX - 3, y: verticalOffset)
         .allowsHitTesting(false)
     }
 
+    // MARK: - Zoom, Pan & Scrub Actions
+
+    private func applyZoom(magnificationDelta: Double, anchorFraction: Double) {
+        let oldZoom = clampedZoom
+        let factor = exp(magnificationDelta * 1.15)
+        let rawNewZoom = oldZoom * factor
+        let newZoom: Double = rawNewZoom < 1.03 ? 1.0 : min(maxZoomScale, rawNewZoom)
+
+        if newZoom <= 1.0001 {
+            zoomScale = 1.0
+            viewportOffsetSeconds = 0.0
+            return
+        }
+
+        let oldVisibleDur = scopeDurationSeconds / oldZoom
+        let oldOffset = min(max(viewportOffsetSeconds, 0), max(0, scopeDurationSeconds - oldVisibleDur))
+        let anchorTimeInScope = oldOffset + anchorFraction * oldVisibleDur
+
+        let newVisibleDur = scopeDurationSeconds / newZoom
+        let maxNewOffset = max(0, scopeDurationSeconds - newVisibleDur)
+        let newOffset = min(max(anchorTimeInScope - anchorFraction * newVisibleDur, 0), maxNewOffset)
+
+        zoomScale = newZoom
+        viewportOffsetSeconds = newOffset
+    }
+
+    private func applyPan(deltaX: Double, trackWidth: Double) -> Bool {
+        guard isZoomed else { return false }
+        let secondsPerPoint = visibleDurationSeconds / max(1.0, trackWidth)
+        let maxOffset = max(0, scopeDurationSeconds - visibleDurationSeconds)
+        let nextOffset = min(max(clampedViewportOffset - deltaX * secondsPerPoint, 0), maxOffset)
+        viewportOffsetSeconds = nextOffset
+        return true
+    }
+
+    private func resetZoom() {
+        withAnimation(.easeOut(duration: 0.16)) {
+            zoomScale = 1.0
+            viewportOffsetSeconds = 0.0
+        }
+    }
+
+    private func ensureTimeVisible(_ timeSeconds: Double) {
+        let rel = timeSeconds - scopeStartSeconds
+        if rel < clampedViewportOffset || rel > clampedViewportOffset + visibleDurationSeconds {
+            let maxOffset = max(0, scopeDurationSeconds - visibleDurationSeconds)
+            let desired = rel - visibleDurationSeconds * 0.15
+            viewportOffsetSeconds = min(max(desired, 0), maxOffset)
+        }
+    }
+
     private func handleScrub(atX x: CGFloat, width: CGFloat, isEnded: Bool) {
+        // Gentle edge auto-pan when scrubbing close to viewport borders while zoomed in
+        if isZoomed && !isEnded {
+            let maxOffset = max(0, scopeDurationSeconds - visibleDurationSeconds)
+            if x < 12 && clampedViewportOffset > 0 {
+                viewportOffsetSeconds = max(0, clampedViewportOffset - visibleDurationSeconds * 0.035)
+            } else if x > width - 12 && clampedViewportOffset < maxOffset {
+                viewportOffsetSeconds = min(maxOffset, clampedViewportOffset + visibleDurationSeconds * 0.035)
+            }
+        }
+
         let frac = Double(min(max(x / width, 0), 1))
+        let rawTarget = visibleStartSeconds + frac * visibleDurationSeconds
         let targetSec: Double
+
         if isSingleClipScopeActive, let clip = activeClip {
             let maxClipSec = max(clip.timelineStartSeconds, clip.timelineEndSeconds - 0.001)
-            targetSec = min(maxClipSec, clip.timelineStartSeconds + frac * clip.durationSeconds)
+            targetSec = min(maxClipSec, max(clip.timelineStartSeconds, rawTarget))
         } else {
-            targetSec = frac * effectiveDuration
+            targetSec = min(max(rawTarget, 0), effectiveDuration)
             if let hitClip = timelineClips.first(where: { targetSec >= $0.timelineStartSeconds && targetSec < $0.timelineEndSeconds })
                 ?? timelineClips.last,
                workspace.activeTimelineClipID != hitClip.id {
@@ -1275,5 +1548,134 @@ private struct VideoMonitorTransportContent: View {
         }
         .buttonStyle(.plain)
         .help(help)
+    }
+}
+
+// MARK: - Native Trackpad Pinch-to-Zoom & Two-Finger Pan Bridge for Scrubber Bar
+
+private struct ScrubberTrackpadGestureBridge: NSViewRepresentable {
+    let isZoomed: () -> Bool
+    let onMagnify: (Double, Double) -> Void
+    let onPanX: (Double, Double) -> Bool
+
+    func makeNSView(context: Context) -> ScrubberTrackpadHostView {
+        let view = ScrubberTrackpadHostView(frame: .zero)
+        sync(view)
+        return view
+    }
+
+    func updateNSView(_ nsView: ScrubberTrackpadHostView, context: Context) {
+        sync(nsView)
+    }
+
+    static func dismantleNSView(_ nsView: ScrubberTrackpadHostView, coordinator: ()) {
+        nsView.removeEventMonitor()
+    }
+
+    private func sync(_ view: ScrubberTrackpadHostView) {
+        view.isZoomed = isZoomed
+        view.onMagnify = onMagnify
+        view.onPanX = onPanX
+    }
+}
+
+@MainActor
+private final class ScrubberTrackpadHostView: NSView {
+    var isZoomed: () -> Bool = { false }
+    var onMagnify: (Double, Double) -> Void = { _, _ in }
+    var onPanX: (Double, Double) -> Bool = { _, _ in false }
+
+    nonisolated(unsafe) private var eventMonitor: Any?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installEventMonitorIfNeeded()
+        } else {
+            removeEventMonitor()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            removeEventMonitor()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    deinit {
+        if let eventMonitor {
+            NSEvent.removeMonitor(eventMonitor)
+        }
+    }
+
+    private func installEventMonitorIfNeeded() {
+        guard eventMonitor == nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify, .scrollWheel]) { [weak self] event in
+            guard let self else { return event }
+            return self.handleEvent(event)
+        }
+    }
+
+    func removeEventMonitor() {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            eventMonitor = nil
+        }
+    }
+
+    private func handleEvent(_ event: NSEvent) -> NSEvent? {
+        guard let hostWindow = self.window,
+              event.window === hostWindow,
+              !self.isHiddenOrHasHiddenAncestor,
+              !self.visibleRect.isEmpty else {
+            return event
+        }
+
+        let localPoint = self.convert(event.locationInWindow, from: nil)
+        guard self.visibleRect.contains(localPoint) else {
+            return event
+        }
+
+        let trackWidth = max(1.0, Double(self.bounds.width))
+        let anchorFraction = min(max(Double(localPoint.x) / trackWidth, 0.0), 1.0)
+
+        switch event.type {
+        case .magnify:
+            let delta = Double(event.magnification)
+            if abs(delta) > 0.0001 {
+                onMagnify(delta, anchorFraction)
+            }
+            return nil
+
+        case .scrollWheel:
+            if event.modifierFlags.contains(.option) {
+                let rawDelta = abs(event.scrollingDeltaY) >= abs(event.scrollingDeltaX)
+                    ? Double(event.scrollingDeltaY)
+                    : Double(event.scrollingDeltaX)
+                let scaleFactor = event.hasPreciseScrollingDeltas ? 0.008 : 0.06
+                if abs(rawDelta) > 0.001 {
+                    onMagnify(rawDelta * scaleFactor, anchorFraction)
+                }
+                return nil
+            }
+
+            if isZoomed() {
+                let dx = Double(event.scrollingDeltaX)
+                let dy = Double(event.scrollingDeltaY)
+                if abs(dx) > 0.01 && abs(dx) >= abs(dy) * 0.5 {
+                    let consumed = onPanX(dx, trackWidth)
+                    return consumed ? nil : event
+                }
+            }
+            return event
+
+        default:
+            return event
+        }
     }
 }
