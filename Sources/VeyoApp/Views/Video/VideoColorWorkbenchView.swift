@@ -934,16 +934,48 @@ private struct VideoMonitorTransportContent: View {
     @ObservedObject var workspace: VideoWorkspaceState
     @ObservedObject var player: VideoPlayerController
 
+    @AppStorage("Veyo.VideoColor.scopeTransportToClip") private var scopeToActiveClip: Bool = false
     @State private var isScrubbing = false
     @State private var scrubSeconds: Double = 0
+
+    private var timelineClips: [TimelineClip] {
+        workspace.timeline.v1Clips
+    }
+
+    private var activeClip: TimelineClip? {
+        workspace.activeTimelineClip ?? workspace.playingTimelineClip
+    }
+
+    private var activeClipIndex: Int? {
+        guard let activeID = activeClip?.id else { return nil }
+        return timelineClips.firstIndex(where: { $0.id == activeID })
+    }
+
+    private var isSingleClipScopeActive: Bool {
+        scopeToActiveClip && timelineClips.count > 1 && activeClip != nil
+    }
 
     private var effectiveDuration: Double {
         max(0.001, max(workspace.timeline.totalDurationSeconds, player.durationSeconds))
     }
 
-    private var displaySeconds: Double {
+    private var rawSequenceSeconds: Double {
         let raw = isScrubbing ? scrubSeconds : player.currentTimeSeconds
         return min(max(raw, 0), effectiveDuration)
+    }
+
+    private var displayedCurrentSeconds: Double {
+        if isSingleClipScopeActive, let clip = activeClip {
+            return min(max(rawSequenceSeconds - clip.timelineStartSeconds, 0), max(0.001, clip.durationSeconds))
+        }
+        return rawSequenceSeconds
+    }
+
+    private var displayedTotalSeconds: Double {
+        if isSingleClipScopeActive, let clip = activeClip {
+            return max(0.001, clip.durationSeconds)
+        }
+        return effectiveDuration
     }
 
     var body: some View {
@@ -976,58 +1008,68 @@ private struct VideoMonitorTransportContent: View {
                 }
             }
 
-            // Interactive Scrubber Bar
+            // Full-Sequence vs Single-Clip Scope Toggle (when multiple clips exist)
+            if timelineClips.count > 1 {
+                HStack(spacing: 2) {
+                    scopePill(title: "全片", isSelected: !scopeToActiveClip) {
+                        scopeToActiveClip = false
+                    }
+                    scopePill(title: "单镜", isSelected: scopeToActiveClip) {
+                        scopeToActiveClip = true
+                    }
+                }
+                .padding(2)
+                .background(DevelopTheme.wellBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 4.5))
+                .help(scopeToActiveClip ? "当前仅显示选中镜头区间（点击切换全片分段）" : "当前显示全片镜头分段（点击聚焦当前镜头）")
+            }
+
+            // Interactive Segmented / Scoped Scrubber Bar
             GeometryReader { geo in
                 let width = max(1, geo.size.width)
-                let progress = CGFloat(min(max(displaySeconds / effectiveDuration, 0), 1))
 
                 ZStack(alignment: .leading) {
-                    Capsule()
-                        .fill(DevelopTheme.surfaceSlate)
-                        .frame(height: 4)
-
-                    Capsule()
-                        .fill(DevelopTheme.accent)
-                        .frame(width: max(4, width * progress), height: 4)
-
-                    Circle()
-                        .fill(DevelopTheme.labelPrimary)
-                        .frame(width: 10, height: 10)
-                        .shadow(color: Color.black.opacity(0.45), radius: 1.5)
-                        .offset(x: max(0, min(width - 10, width * progress - 5)))
+                    if isSingleClipScopeActive, let clip = activeClip {
+                        singleClipScopedTrack(clip: clip, index: (activeClipIndex ?? 0) + 1, width: width)
+                    } else if !timelineClips.isEmpty {
+                        segmentedSequenceTrack(width: width)
+                    } else {
+                        fallbackCapsuleTrack(width: width)
+                    }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .gesture(
                     DragGesture(minimumDistance: 0)
                         .onChanged { value in
-                            let frac = min(max(value.location.x / width, 0), 1)
-                            let sec = Double(frac) * effectiveDuration
-                            isScrubbing = true
-                            scrubSeconds = sec
-                            player.seek(toSeconds: sec, exact: false)
+                            handleScrub(atX: value.location.x, width: width, isEnded: false)
                         }
                         .onEnded { value in
-                            let frac = min(max(value.location.x / width, 0), 1)
-                            let sec = Double(frac) * effectiveDuration
-                            scrubSeconds = sec
-                            isScrubbing = false
-                            player.seek(toSeconds: sec, exact: true)
+                            handleScrub(atX: value.location.x, width: width, isEnded: true)
                         }
                 )
             }
-            .frame(height: 22)
+            .frame(height: 24)
 
             // Timecode + Loop + Mute
             HStack(spacing: 8) {
                 HStack(spacing: 4) {
-                    Text(VideoMetadataDisplay.smpteTimecode(seconds: displaySeconds, fps: player.nominalFrameRate))
+                    if isSingleClipScopeActive, let idx = activeClipIndex {
+                        Text(String(format: "#%02d", idx + 1))
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundStyle(DevelopTheme.accent)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1)
+                            .background(DevelopTheme.accent.opacity(0.16))
+                            .clipShape(RoundedRectangle(cornerRadius: 3))
+                    }
+                    Text(VideoMetadataDisplay.smpteTimecode(seconds: displayedCurrentSeconds, fps: player.nominalFrameRate))
                         .font(DevelopTheme.valueFont)
                         .foregroundStyle(player.isPlaying ? DevelopTheme.accent : DevelopTheme.labelPrimary)
                     Text("/")
                         .font(DevelopTheme.valueFont)
                         .foregroundStyle(DevelopTheme.labelMuted)
-                    Text(VideoMetadataDisplay.smpteTimecode(seconds: effectiveDuration, fps: player.nominalFrameRate))
+                    Text(VideoMetadataDisplay.smpteTimecode(seconds: displayedTotalSeconds, fps: player.nominalFrameRate))
                         .font(DevelopTheme.valueFont)
                         .foregroundStyle(DevelopTheme.labelSecondary)
                 }
@@ -1046,8 +1088,175 @@ private struct VideoMonitorTransportContent: View {
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 32)
+        .frame(height: 36)
         .background(DevelopTheme.panelBackground)
+    }
+
+    @ViewBuilder
+    private func segmentedSequenceTrack(width: CGFloat) -> some View {
+        let totalDur = effectiveDuration
+        let activeID = activeClip?.id
+        let gap: CGFloat = timelineClips.count > 1 ? 2.5 : 0
+        let playheadX = CGFloat(min(max(rawSequenceSeconds / totalDur, 0), 1)) * width
+
+        ZStack(alignment: .leading) {
+            ForEach(Array(timelineClips.enumerated()), id: \.element.id) { index, clip in
+                let startFrac = min(max(clip.timelineStartSeconds / totalDur, 0), 1)
+                let endFrac = min(max(clip.timelineEndSeconds / totalDur, startFrac), 1)
+                let rawSegX = CGFloat(startFrac) * width
+                let rawSegW = CGFloat(endFrac - startFrac) * width
+                let insetLeft: CGFloat = index == 0 ? 0 : gap * 0.5
+                let insetRight: CGFloat = index == timelineClips.count - 1 ? 0 : gap * 0.5
+                let segX = rawSegX + insetLeft
+                let segW = max(3, rawSegW - insetLeft - insetRight)
+                let isActive = (clip.id == activeID)
+
+                let clipProgress: CGFloat = {
+                    guard clip.durationSeconds > 0 else { return 0 }
+                    if rawSequenceSeconds <= clip.timelineStartSeconds { return 0 }
+                    if rawSequenceSeconds >= clip.timelineEndSeconds { return 1 }
+                    return CGFloat((rawSequenceSeconds - clip.timelineStartSeconds) / clip.durationSeconds)
+                }()
+
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 3.5)
+                        .fill(isActive ? DevelopTheme.accent.opacity(0.16) : DevelopTheme.surfaceSlate.opacity(0.82))
+
+                    if clipProgress > 0 {
+                        RoundedRectangle(cornerRadius: 3.5)
+                            .fill(isActive ? DevelopTheme.accent.opacity(0.45) : DevelopTheme.accent.opacity(0.22))
+                            .frame(width: max(2, segW * clipProgress))
+                    }
+
+                    if segW >= 26 {
+                        Text(String(format: "%02d", index + 1))
+                            .font(.system(size: 8.5, weight: isActive ? .bold : .medium, design: .monospaced))
+                            .foregroundStyle(isActive ? DevelopTheme.labelPrimary : DevelopTheme.labelMuted)
+                            .padding(.leading, 5)
+                    }
+                }
+                .frame(width: segW, height: 15)
+                .clipShape(RoundedRectangle(cornerRadius: 3.5))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3.5)
+                        .stroke(
+                            isActive ? DevelopTheme.accent : DevelopTheme.border.opacity(0.75),
+                            lineWidth: isActive ? 1.3 : 0.7
+                        )
+                )
+                .offset(x: segX)
+            }
+
+            playheadIndicator(atX: playheadX, trackWidth: width)
+        }
+    }
+
+    @ViewBuilder
+    private func singleClipScopedTrack(clip: TimelineClip, index: Int, width: CGFloat) -> some View {
+        let clipDur = max(0.001, clip.durationSeconds)
+        let localProgress = CGFloat(min(max((rawSequenceSeconds - clip.timelineStartSeconds) / clipDur, 0), 1))
+        let playheadX = localProgress * width
+
+        ZStack(alignment: .leading) {
+            RoundedRectangle(cornerRadius: 3.5)
+                .fill(DevelopTheme.accent.opacity(0.16))
+                .frame(width: width, height: 15)
+
+            if localProgress > 0 {
+                RoundedRectangle(cornerRadius: 3.5)
+                    .fill(DevelopTheme.accent.opacity(0.48))
+                    .frame(width: max(2, width * localProgress), height: 15)
+            }
+
+            Text(String(format: "镜头 %02d", index))
+                .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                .foregroundStyle(DevelopTheme.labelPrimary.opacity(0.9))
+                .padding(.leading, 6)
+
+            RoundedRectangle(cornerRadius: 3.5)
+                .stroke(DevelopTheme.accent, lineWidth: 1.3)
+                .frame(width: width, height: 15)
+
+            playheadIndicator(atX: playheadX, trackWidth: width)
+        }
+    }
+
+    @ViewBuilder
+    private func fallbackCapsuleTrack(width: CGFloat) -> some View {
+        let progress = CGFloat(min(max(rawSequenceSeconds / effectiveDuration, 0), 1))
+
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(DevelopTheme.surfaceSlate)
+                .frame(height: 4)
+
+            Capsule()
+                .fill(DevelopTheme.accent)
+                .frame(width: max(4, width * progress), height: 4)
+
+            Circle()
+                .fill(DevelopTheme.labelPrimary)
+                .frame(width: 10, height: 10)
+                .shadow(color: Color.black.opacity(0.45), radius: 1.5)
+                .offset(x: max(0, min(width - 10, width * progress - 5)))
+        }
+    }
+
+    @ViewBuilder
+    private func playheadIndicator(atX x: CGFloat, trackWidth: CGFloat) -> some View {
+        let clampedX = max(1, min(trackWidth - 1, x))
+        ZStack(alignment: .top) {
+            Rectangle()
+                .fill(Color.white)
+                .frame(width: 2, height: 21)
+                .shadow(color: Color.black.opacity(0.65), radius: 1.5)
+
+            Circle()
+                .fill(Color.white)
+                .frame(width: 6, height: 6)
+                .shadow(color: Color.black.opacity(0.5), radius: 1)
+                .offset(y: -2)
+        }
+        .offset(x: clampedX - 3)
+        .allowsHitTesting(false)
+    }
+
+    private func handleScrub(atX x: CGFloat, width: CGFloat, isEnded: Bool) {
+        let frac = Double(min(max(x / width, 0), 1))
+        let targetSec: Double
+        if isSingleClipScopeActive, let clip = activeClip {
+            let maxClipSec = max(clip.timelineStartSeconds, clip.timelineEndSeconds - 0.001)
+            targetSec = min(maxClipSec, clip.timelineStartSeconds + frac * clip.durationSeconds)
+        } else {
+            targetSec = frac * effectiveDuration
+            if let hitClip = timelineClips.first(where: { targetSec >= $0.timelineStartSeconds && targetSec < $0.timelineEndSeconds })
+                ?? timelineClips.last,
+               workspace.activeTimelineClipID != hitClip.id {
+                workspace.selectTimelineClip(
+                    hitClip.id,
+                    commandDown: false,
+                    shiftDown: false,
+                    seekToClipIfOutside: false
+                )
+            }
+        }
+
+        scrubSeconds = targetSec
+        isScrubbing = !isEnded
+        player.seek(toSeconds: targetSec, exact: isEnded)
+    }
+
+    private func scopePill(title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 9.5, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2.5)
+                .background(isSelected ? DevelopTheme.accent : Color.clear)
+                .clipShape(RoundedRectangle(cornerRadius: 3.5))
+        }
+        .buttonStyle(.plain)
     }
 
     private func transportButton(

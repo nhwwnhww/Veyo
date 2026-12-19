@@ -1565,11 +1565,13 @@ final class VideoWorkspaceState: ObservableObject {
         }
 
         if seekToClipIfOutside, !commandDown, !shiftDown, let player = playerController {
+            handlePlayheadEnteredClip(target.id)
             let now = player.currentTimeSeconds
             if now < target.timelineStartSeconds || now >= target.timelineEndSeconds {
-                player.seek(toSeconds: target.timelineStartSeconds, exact: true)
-            } else {
-                handlePlayheadEnteredClip(target.id)
+                let safeTargetTime: Double = target.timelineStartSeconds > 0
+                    ? min(target.timelineEndSeconds - 0.001, target.timelineStartSeconds + 0.002)
+                    : 0
+                player.seek(toSeconds: safeTargetTime, exact: true)
             }
         }
     }
@@ -2014,6 +2016,18 @@ final class VideoWorkspaceState: ObservableObject {
     private func handlePlayheadEnteredClip(_ clipID: UUID) {
         playingTimelineClipID = clipID
         guard let clip = timeline.v1Clips.first(where: { $0.id == clipID }) else { return }
+        if developTab == .color && selectedTimelineClipIDs.count <= 1 {
+            if activeTimelineClipID != clipID {
+                activeTimelineClipID = clipID
+            }
+            if selectedTimelineClipIDs != [clipID] {
+                selectedTimelineClipIDs = [clipID]
+            }
+            if let source = sourceVideo(for: clip), activeVideoID != source.id {
+                activeVideoID = source.id
+                selectedVideoIDs = [source.id]
+            }
+        }
         if activeOutputColorSpace != clip.grade.outputSpace {
             activeOutputColorSpace = clip.grade.outputSpace
         }
