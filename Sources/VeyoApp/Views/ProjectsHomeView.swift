@@ -928,6 +928,19 @@ private struct NewProjectSheet: View {
     @State private var projectName: String = ""
     @State private var parentDirectory: URL = NewProjectSheet.defaultParentDirectory()
     @State private var errorMessage: String?
+    @FocusState private var isNameFieldFocused: Bool
+
+    private static let todayDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
+
+    private var todayDateString: String {
+        Self.todayDateFormatter.string(from: Date())
+    }
 
     private static func defaultParentDirectory() -> URL {
         let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
@@ -960,6 +973,38 @@ private struct NewProjectSheet: View {
                     .foregroundColor(DevelopTheme.labelSecondary)
                 TextField("例如：塔斯马尼亚公路行 2026", text: $projectName)
                     .textFieldStyle(.roundedBorder)
+                    .focused($isNameFieldFocused)
+
+                HStack(spacing: 6) {
+                    Button {
+                        insertTodayDateAtCursor()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "calendar")
+                                .font(.system(size: 10.5, weight: .medium))
+                                .foregroundColor(DevelopTheme.accent)
+                            Text("今日日期")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundColor(DevelopTheme.labelPrimary)
+                            Text(todayDateString)
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(DevelopTheme.labelSecondary)
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 4)
+                        .background(DevelopTheme.surfaceSlate.opacity(0.65))
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(DevelopTheme.accent.opacity(0.35), lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .help("在当前光标位置插入今日日期（\(todayDateString)）")
+
+                    Spacer(minLength: 0)
+                }
+                .padding(.top, 2)
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -1023,7 +1068,21 @@ private struct NewProjectSheet: View {
             if let currentParent = appState.workspaceDirectory?.deletingLastPathComponent() {
                 parentDirectory = currentParent
             }
+            isNameFieldFocused = true
         }
+    }
+
+    private func insertTodayDateAtCursor() {
+        let dateText = todayDateString
+        if let editor = NSApp.keyWindow?.firstResponder as? NSTextView,
+           editor.string == projectName {
+            let range = editor.selectedRange()
+            editor.insertText(dateText, replacementRange: range)
+            projectName = editor.string
+            return
+        }
+        projectName += dateText
+        isNameFieldFocused = true
     }
 
     private func chooseParentDirectory() {
