@@ -87,7 +87,7 @@ final class ContractEnforcementTests: XCTestCase {
         let _: ExportOptions = ExportOptions()
         let _: (RawImageSource, EditSettings, ExportOptions, URL) async throws -> URL = Exporter.export(source:settings:options:toFolder:)
         let _: [Preset] = PresetLibrary.builtIn
-        let _: (Preset, EditSettings) -> EditSettings = PresetLibrary.apply(_:to:)
+        let _: (Preset, EditSettings, Double) -> EditSettings = PresetLibrary.apply(_:to:intensity:)
     }
 
     func testLintScriptPasses() throws {

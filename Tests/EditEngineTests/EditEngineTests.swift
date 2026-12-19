@@ -454,7 +454,7 @@ final class EditEngineTests: XCTestCase {
 
     // MARK: - Presets
 
-    func testPresetLibrary() {
+    func testPresetLibrary() throws {
         XCTAssertTrue((6...8).contains(PresetLibrary.builtIn.count))
 
         var current = EditSettings()
@@ -463,9 +463,8 @@ final class EditEngineTests: XCTestCase {
         current.crop.rect = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)
         current.crop.quarterTurns = 1
 
-        let bw = PresetLibrary.builtIn.first { $0.id == "bw-classic" }
-        XCTAssertNotNil(bw)
-        let applied = PresetLibrary.apply(bw!, to: current)
+        let bw = try XCTUnwrap(PresetLibrary.builtIn.first { $0.id == "film-mono" })
+        let applied = PresetLibrary.apply(bw, to: current)
         XCTAssertEqual(applied.temperature, 5200)
         XCTAssertEqual(applied.tint, 8)
         XCTAssertEqual(applied.crop, current.crop)

@@ -141,21 +141,21 @@ final class ToneCurveUpgradeTests: XCTestCase {
         XCTAssertTrue(ToneCurve.isChannelLinear(decoded.toneCurve.bluePoints))
 
         // Built-in presets stay intact and map to RGB point curve with refineSaturation = 100
-        let matte = try XCTUnwrap(PresetLibrary.builtIn.first { $0.id == "matte-fade" })
-        XCTAssertEqual(matte.settings.toneCurve.points.count, 4)
-        XCTAssertEqual(matte.settings.toneCurve.points[0].y, 0.08, accuracy: 1e-6)
-        XCTAssertEqual(matte.settings.toneCurve.refineSaturation, 100.0, accuracy: 1e-6)
-        XCTAssertTrue(matte.settings.toneCurve.isEnabled)
+        let airyJP = try XCTUnwrap(PresetLibrary.builtIn.first { $0.id == "film-airy-jp" })
+        XCTAssertEqual(airyJP.settings.toneCurve.points.count, 4)
+        XCTAssertEqual(airyJP.settings.toneCurve.points[0].y, 0.04, accuracy: 1e-6)
+        XCTAssertEqual(airyJP.settings.toneCurve.refineSaturation, 100.0, accuracy: 1e-6)
+        XCTAssertTrue(airyJP.settings.toneCurve.isEnabled)
 
-        let warmFilm = try XCTUnwrap(PresetLibrary.builtIn.first { $0.id == "warm-film" })
-        XCTAssertEqual(warmFilm.settings.toneCurve.points.count, 4)
-        XCTAssertEqual(warmFilm.settings.toneCurve.refineSaturation, 100.0, accuracy: 1e-6)
+        let classicNC = try XCTUnwrap(PresetLibrary.builtIn.first { $0.id == "film-classic-nc" })
+        XCTAssertEqual(classicNC.settings.toneCurve.points.count, 5)
+        XCTAssertEqual(classicNC.settings.toneCurve.refineSaturation, 100.0, accuracy: 1e-6)
 
         // Preset detection
         XCTAssertEqual(PointCurvePreset.detect(for: ToneCurve.linearPoints), .linear)
         XCTAssertEqual(PointCurvePreset.detect(for: PointCurvePreset.mediumContrast.points), .mediumContrast)
         XCTAssertEqual(PointCurvePreset.detect(for: PointCurvePreset.strongContrast.points), .strongContrast)
-        XCTAssertEqual(PointCurvePreset.detect(for: matte.settings.toneCurve.points), .custom)
+        XCTAssertEqual(PointCurvePreset.detect(for: airyJP.settings.toneCurve.points), .custom)
     }
 
     // MARK: - 2. Parametric Curve Math & Split Regions
