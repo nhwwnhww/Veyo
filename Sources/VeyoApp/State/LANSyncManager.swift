@@ -185,7 +185,7 @@ final class LANSyncManager: ObservableObject {
                                 deviceID: self.deviceID,
                                 deviceName: self.deviceName,
                                 platform: .macOS,
-                                message: "Mac 当前没有打开的项目"
+                                message: "Mac 当前没有打开的相册"
                             )
                             try await LANSyncFramer.send(header: errReply, over: connection)
                         }
@@ -197,7 +197,7 @@ final class LANSyncManager: ObservableObject {
                                 deviceID: self.deviceID,
                                 deviceName: self.deviceName,
                                 platform: .macOS,
-                                message: "Mac 已收到项目「\(pack.projectName)」"
+                                message: "Mac 已收到相册「\(pack.projectName)」"
                             )
                             try await LANSyncFramer.send(header: ack, over: connection)
                             await MainActor.run {
@@ -236,7 +236,7 @@ final class LANSyncManager: ObservableObject {
                                 platform: .macOS,
                                 projectID: header.projectID,
                                 filename: requestedName,
-                                message: "Mac 当前项目中未找到照片：\(requestedName)"
+                                message: "Mac 当前相册中未找到照片：\(requestedName)"
                             )
                             try await LANSyncFramer.send(header: errReply, over: connection)
                             continue
@@ -389,7 +389,7 @@ final class LANSyncManager: ObservableObject {
             if reply.kind == .projectPack, let pack = reply.handoffPack {
                 appState?.receiveHandoffPackFromLAN(pack, peerName: peer.name, peerID: peer.id)
             } else {
-                lastErrorMessage = reply.message ?? "未能从手机获取项目数据"
+                lastErrorMessage = reply.message ?? "未能从手机获取相册数据"
             }
         } catch {
             lastErrorMessage = "拉取失败：\(error.localizedDescription)"
@@ -398,7 +398,7 @@ final class LANSyncManager: ObservableObject {
 
     func bidirectionalSyncWithPeer(_ peer: LANSyncPeer, project: LANSyncProjectSummary) async {
         guard let appState, appState.hasValidWorkspaceDirectory else {
-            lastErrorMessage = "请先在 Mac 打开要同步的项目"
+            lastErrorMessage = "请先在 Mac 打开要同步的相册"
             return
         }
         isSyncing = true
@@ -416,7 +416,7 @@ final class LANSyncManager: ObservableObject {
             let mergeResult = await appState.applyBidirectionalMergeFromMobilePack(mobilePack)
 
             guard let desktopPack = buildCurrentDesktopPack(overrideProjectID: project.id) else {
-                lastErrorMessage = "无法构建 Mac 项目同步包"
+                lastErrorMessage = "无法构建 Mac 相册同步包"
                 return
             }
 
@@ -507,7 +507,7 @@ final class LANSyncManager: ObservableObject {
         throw NSError(
             domain: "VeyoLANSync",
             code: -10,
-            userInfo: [NSLocalizedDescriptionKey: reply.message ?? "未能从手机获取项目数据"]
+            userInfo: [NSLocalizedDescriptionKey: reply.message ?? "未能从手机获取相册数据"]
         )
     }
 
@@ -542,7 +542,7 @@ final class LANSyncManager: ObservableObject {
 
     func pushCurrentProjectToPeer(_ peer: LANSyncPeer) async {
         guard let pack = buildCurrentDesktopPack() else {
-            lastErrorMessage = "请先在 Mac 打开一个项目再推送到手机"
+            lastErrorMessage = "请先在 Mac 打开一个相册再推送到手机"
             return
         }
         isSyncing = true

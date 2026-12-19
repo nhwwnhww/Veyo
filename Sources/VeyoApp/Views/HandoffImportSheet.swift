@@ -11,8 +11,8 @@ struct HandoffImportSheet: View {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .cloneNewProject: return "一键克隆为新 Mac 项目"
-            case .mergeCurrentProject: return "合并到当前项目"
+            case .cloneNewProject: return "一键克隆为新 Mac 相册"
+            case .mergeCurrentProject: return "合并到当前相册"
             }
         }
     }
@@ -113,7 +113,7 @@ struct HandoffImportSheet: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(mode == .cloneNewProject || !appState.hasValidWorkspaceDirectory ? "一键克隆手机项目到 Mac" : "导入手机接力包")
+                    Text(mode == .cloneNewProject || !appState.hasValidWorkspaceDirectory ? "一键克隆手机相册到 Mac" : "导入手机接力包")
                         .font(.title3.weight(.semibold))
                     if let peerName = appState.pendingHandoffSourcePeerName {
                         Text(peerName)
@@ -131,7 +131,7 @@ struct HandoffImportSheet: View {
                             .background(DevelopTheme.accent.opacity(0.14), in: Capsule())
                     }
                 }
-                Text("来源项目：\(pack.projectName) · \(pack.items.count) 个素材 · 导出于 \(Self.dateFormatter.string(from: report.exportedAt))")
+                Text("来源相册：\(pack.projectName) · \(pack.items.count) 个素材 · 导出于 \(Self.dateFormatter.string(from: report.exportedAt))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -155,11 +155,11 @@ struct HandoffImportSheet: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 10) {
-                    Text("Mac 项目名")
+                    Text("Mac 相册名")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .frame(width: 72, alignment: .leading)
-                    TextField("输入新项目名称", text: $cloneProjectName)
+                    TextField("输入新相册名称", text: $cloneProjectName)
                         .textFieldStyle(.roundedBorder)
                         .disabled(appState.isCloningHandoffProject)
                 }
@@ -317,12 +317,12 @@ struct HandoffImportSheet: View {
         let matchedCount = appState.handoffVolumeScanResult?.matchedCount ?? 0
         let buttonTitle: String = {
             if appState.isCloningHandoffProject {
-                return "正在克隆项目…"
+                return "正在克隆相册…"
             }
             if matchedCount > 0 {
                 return "一键克隆到 Mac（直连 \(matchedCount) 个原片）"
             }
-            return "创建空项目并等待补齐原片"
+            return "创建空相册并等待补齐原片"
         }()
 
         return HStack {
@@ -351,7 +351,7 @@ struct HandoffImportSheet: View {
 
     private func chooseCloneParentDirectory() {
         let panel = NSOpenPanel()
-        panel.title = "选择新 Mac 项目的存放文件夹"
+        panel.title = "选择新 Mac 相册的存放文件夹"
         panel.prompt = "选择此目录"
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -482,7 +482,7 @@ struct HandoffImportSheet: View {
             }
 
             if report.totalMatchedCount == 0 {
-                Text("当前桌面 Catalog 中尚未匹配到原片。可切换到上方「一键克隆为新 Mac 项目」，或点击「自动扫 U 盘 Link」补齐原片。")
+                Text("当前桌面 Catalog 中尚未匹配到原片。可切换到上方「一键克隆为新 Mac 相册」，或点击「自动扫 U 盘 Link」补齐原片。")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .padding(10)

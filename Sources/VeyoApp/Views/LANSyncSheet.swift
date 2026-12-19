@@ -117,7 +117,7 @@ struct LANSyncSheet: View {
                 Text("局域网双向同步 (Veyo LAN Sync)")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(DevelopTheme.labelPrimary)
-                Text("同 Wi-Fi 或个人热点下自动发现 iPhone，无需 AirDrop 即可同步项目索引、星级调色与原片。")
+                Text("同 Wi-Fi 或个人热点下自动发现 iPhone，无需 AirDrop 即可同步相册索引、星级调色与原片。")
                     .font(.system(size: 12))
                     .foregroundColor(DevelopTheme.labelSecondary)
             }
@@ -155,7 +155,7 @@ struct LANSyncSheet: View {
                     Text(peer.name)
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(DevelopTheme.labelPrimary)
-                    Text("\(peer.projects.count) 个项目 · 已在线")
+                    Text("\(peer.projects.count) 个相册 · 已在线")
                         .font(.system(size: 11))
                         .foregroundColor(DevelopTheme.labelSecondary)
                 }
@@ -176,7 +176,7 @@ struct LANSyncSheet: View {
                         Button {
                             Task { await lanSync.pushCurrentProjectToPeer(peer) }
                         } label: {
-                            Label("推送 Mac 当前项目到手机", systemImage: "arrow.up.circle")
+                            Label("推送 Mac 当前相册到手机", systemImage: "arrow.up.circle")
                                 .font(.system(size: 11, weight: .medium))
                         }
                         .buttonStyle(.bordered)
@@ -186,7 +186,7 @@ struct LANSyncSheet: View {
             }
 
             if peer.projects.isEmpty {
-                Text("对方暂无可同步项目")
+                Text("对方暂无可同步相册")
                     .font(.system(size: 11))
                     .foregroundColor(DevelopTheme.labelSecondary)
             } else {
@@ -200,7 +200,7 @@ struct LANSyncSheet: View {
                                         .font(.system(size: 13, weight: .medium))
                                         .foregroundColor(DevelopTheme.labelPrimary)
                                     if isLinked {
-                                        Text("已绑定当前项目")
+                                        Text("已绑定当前相册")
                                             .font(.system(size: 10, weight: .semibold))
                                             .foregroundColor(.green)
                                             .padding(.horizontal, 6)

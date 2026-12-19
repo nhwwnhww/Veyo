@@ -1572,7 +1572,7 @@ final class AppState: ObservableObject {
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir), isDir.boolValue else {
             scopedURL?.stopAccessingSecurityScopedResource()
-            showToast("项目文件夹已移动或不存在：\(project.name)")
+            showToast("相册文件夹已移动或不存在：\(project.name)")
             refreshRecentProjectsMetadata()
             return
         }
@@ -1592,7 +1592,7 @@ final class AppState: ObservableObject {
             isShowingProjectsHome = false
         } catch {
             scopedURL?.stopAccessingSecurityScopedResource()
-            showToast("无法打开项目：\(error.localizedDescription)")
+            showToast("无法打开相册：\(error.localizedDescription)")
         }
     }
 
@@ -1608,7 +1608,7 @@ final class AppState: ObservableObject {
             try setWorkspaceDirectory(url)
             isShowingProjectsHome = false
         } catch {
-            showToast("无法打开项目文件夹：\(error.localizedDescription)")
+            showToast("无法打开相册文件夹：\(error.localizedDescription)")
         }
     }
 
@@ -1616,7 +1616,7 @@ final class AppState: ObservableObject {
     func createNewProject(name: String, parentDirectory: URL) -> Bool {
         let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleanName.isEmpty, !cleanName.contains("/"), !cleanName.contains(":") else {
-            showToast("项目名称不能为空，且不能包含 / 或 :")
+            showToast("相册名称不能为空，且不能包含 / 或 :")
             return false
         }
 
@@ -1625,10 +1625,10 @@ final class AppState: ObservableObject {
             try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
             try setWorkspaceDirectory(targetDir)
             isShowingProjectsHome = false
-            showToast("已创建项目：\(cleanName)")
+            showToast("已创建相册：\(cleanName)")
             return true
         } catch {
-            showToast("创建项目失败：\(error.localizedDescription)")
+            showToast("创建相册失败：\(error.localizedDescription)")
             return false
         }
     }
@@ -1955,7 +1955,7 @@ final class AppState: ObservableObject {
             if total > 0 {
                 self.showToast("已从外接盘自动 Link \(total) 个原片文件")
             } else {
-                self.showToast("外接盘原片已在当前项目中")
+                self.showToast("外接盘原片已在当前相册中")
             }
         }
     }
@@ -1981,7 +1981,7 @@ final class AppState: ObservableObject {
         }
 
         isCloningHandoffProject = true
-        handoffCloneProgressText = "正在创建 Mac 项目「\(finalName)」…"
+        handoffCloneProgressText = "正在创建 Mac 相册「\(finalName)」…"
 
         Task { @MainActor [weak self] in
             guard let self else { return }

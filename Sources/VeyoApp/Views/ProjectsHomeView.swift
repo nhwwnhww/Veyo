@@ -15,7 +15,7 @@ struct ProjectsHomeView: View {
     @FocusState private var isSearchFieldFocused: Bool
 
     enum ProjectFilter: String, CaseIterable, Identifiable {
-        case all = "全部项目"
+        case all = "全部相册"
         case handoff = "已从手机接力"
 
         var id: String { rawValue }
@@ -136,7 +136,7 @@ struct ProjectsHomeView: View {
         .alert(
             selectedProjects.count == 1
                 ? "从最近列表移除「\(selectedProjects[0].name)」？"
-                : "从最近列表移除 \(selectedProjects.count) 个项目？",
+                : "从最近列表移除 \(selectedProjects.count) 个相册？",
             isPresented: $isBatchRemoveConfirmationPresented
         ) {
             Button("取消", role: .cancel) {}
@@ -144,7 +144,7 @@ struct ProjectsHomeView: View {
                 removeSelectedProjects()
             }
         } message: {
-            Text("仅会从 Veyo 的最近项目列表中移除，不会删除本地项目文件夹或原始素材文件。")
+            Text("仅会从 Veyo 的最近相册列表中移除，不会删除本地相册文件夹或原始素材文件。")
         }
     }
 
@@ -249,7 +249,7 @@ struct ProjectsHomeView: View {
             appState.removeRecentProject(project)
         }
         clearSelection()
-        appState.showToast("已从最近列表移除 \(targets.count) 个项目")
+        appState.showToast("已从最近列表移除 \(targets.count) 个相册")
     }
 
     private var headerBar: some View {
@@ -259,7 +259,7 @@ struct ProjectsHomeView: View {
                     Text(BrandIdentity.displayName)
                         .font(.system(size: 20, weight: .bold))
                         .foregroundColor(DevelopTheme.labelPrimary)
-                    Text("项目主页")
+                    Text("相册主页")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(DevelopTheme.labelSecondary)
                         .padding(.horizontal, 8)
@@ -267,7 +267,7 @@ struct ProjectsHomeView: View {
                         .background(DevelopTheme.surfaceSlate)
                         .clipShape(Capsule())
                 }
-                Text("管理本地项目目录，快速切换最近项目，并查看 Veyo Mobile 手机接力导入状态")
+                Text("管理本地相册目录，快速切换最近相册，并查看 Veyo Mobile 手机接力导入状态")
                     .font(.system(size: 12))
                     .foregroundColor(DevelopTheme.labelSecondary)
             }
@@ -329,7 +329,7 @@ struct ProjectsHomeView: View {
                     .cornerRadius(6)
                 }
                 .buttonStyle(.plain)
-                .help("同一 Wi-Fi 下自动发现 iPhone 并双向同步项目")
+                .help("同一 Wi-Fi 下自动发现 iPhone 并双向同步相册")
 
                 Button {
                     appState.importHandoffPackViaPanel()
@@ -361,7 +361,7 @@ struct ProjectsHomeView: View {
                 Button {
                     isNewProjectSheetPresented = true
                 } label: {
-                    Label("新建项目", systemImage: "plus")
+                    Label("新建相册", systemImage: "plus")
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundColor(DevelopTheme.accentForeground)
                         .padding(.horizontal, 13)
@@ -426,7 +426,7 @@ struct ProjectsHomeView: View {
                 Image(systemName: "magnifyingglass")
                     .font(.system(size: 11))
                     .foregroundColor(DevelopTheme.labelMuted)
-                TextField("搜索项目名称、路径或手机项目名…", text: $searchText)
+                TextField("搜索相册名称、路径或手机相册名…", text: $searchText)
                     .textFieldStyle(.plain)
                     .font(.system(size: 12))
                     .foregroundColor(DevelopTheme.labelPrimary)
@@ -467,7 +467,7 @@ struct ProjectsHomeView: View {
                     )
             }
             .buttonStyle(.plain)
-            .help("刷新所有项目的素材数量与手机接力状态")
+            .help("刷新所有相册的素材数量与手机接力状态")
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 14)
@@ -479,7 +479,7 @@ struct ProjectsHomeView: View {
                 Image(systemName: "checkmark.circle.fill")
                     .font(.system(size: 13))
                     .foregroundColor(DevelopTheme.accent)
-                Text("已选择 \(selectedProjects.count) 个项目")
+                Text("已选择 \(selectedProjects.count) 个相册")
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundColor(DevelopTheme.labelPrimary)
                 Text("双击打开 · ⇧ 连选 · ⌘ 多选")
@@ -493,7 +493,7 @@ struct ProjectsHomeView: View {
                 Button {
                     appState.openRecentProject(single)
                 } label: {
-                    Label("打开项目", systemImage: "folder.fill")
+                    Label("打开相册", systemImage: "folder.fill")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(DevelopTheme.labelPrimary)
                         .padding(.horizontal, 11)
@@ -530,7 +530,7 @@ struct ProjectsHomeView: View {
                     .cornerRadius(6)
             }
             .buttonStyle(.plain)
-            .help("从最近项目列表中批量移除所选项目（不会删除本地文件）")
+            .help("从最近相册列表中批量移除所选相册（不会删除本地文件）")
 
             Button("取消选择") {
                 clearSelection()
@@ -574,13 +574,13 @@ struct ProjectsHomeView: View {
 
             HStack(spacing: 12) {
                 if selectedFilter == .handoff || !searchText.isEmpty {
-                    Button("显示全部项目") {
+                    Button("显示全部相册") {
                         selectedFilter = .all
                         searchText = ""
                     }
                     .buttonStyle(.bordered)
                 } else {
-                    Button("新建项目") {
+                    Button("新建相册") {
                         isNewProjectSheetPresented = true
                     }
                     .buttonStyle(.borderedProminent)
@@ -599,19 +599,19 @@ struct ProjectsHomeView: View {
 
     private var emptyTitle: String {
         if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "没有匹配「\(searchText)」的项目"
+            return "没有匹配「\(searchText)」的相册"
         }
         if selectedFilter == .handoff {
-            return "还没有已导入手机接力包的项目"
+            return "还没有已导入手机接力包的相册"
         }
-        return "还没有最近打开的项目"
+        return "还没有最近打开的相册"
     }
 
     private var emptySubtitle: String {
         if selectedFilter == .handoff {
-            return "在 iPhone 上用 Veyo Mobile 导出 .veyopack 并 AirDrop 到 Mac 后，双击或拖入任意项目即可同步星标与调色。"
+            return "在 iPhone 上用 Veyo Mobile 导出 .veyopack 并 AirDrop 到 Mac 后，双击或拖入任意相册即可同步星标与调色。"
         }
-        return "每个 Veyo 项目对应一个本地数据目录（零拷贝保存 catalog.json、缩略图缓存和调色参数）。新建或打开一个目录即可开始。"
+        return "每个 Veyo 相册对应一个本地数据目录（零拷贝保存 catalog.json、缩略图缓存和调色参数）。新建或打开一个目录即可开始。"
     }
 }
 
@@ -666,12 +666,12 @@ private struct ProjectCardView: View {
                     Spacer(minLength: 4)
 
                     Menu {
-                        Button("打开项目") {
+                        Button("打开相册") {
                             onOpen()
                         }
                         .disabled(project.isMissingDirectory)
 
-                        Button("导入手机接力包到此项目…") {
+                        Button("导入手机接力包到此相册…") {
                             onImportHandoff()
                         }
                         .disabled(project.isMissingDirectory)
@@ -759,7 +759,7 @@ private struct ProjectCardView: View {
                                 .font(.system(size: 26, weight: .light))
                                 .foregroundColor(project.isMissingDirectory ? .orange : DevelopTheme.labelMuted)
                             if project.totalMediaCount == 0 && !project.isMissingDirectory {
-                                Text("空项目")
+                                Text("空相册")
                                     .font(.system(size: 11))
                                     .foregroundColor(DevelopTheme.labelMuted)
                             }
@@ -939,23 +939,23 @@ private struct NewProjectSheet: View {
     }
 
     private var targetPreviewPath: String {
-        let folder = sanitizedName.isEmpty ? "新项目" : sanitizedName
+        let folder = sanitizedName.isEmpty ? "新相册" : sanitizedName
         return parentDirectory.appendingPathComponent(folder, isDirectory: true).path
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("新建 Veyo 项目")
+                Text("新建 Veyo 相册")
                     .font(.system(size: 17, weight: .semibold))
                     .foregroundColor(DevelopTheme.labelPrimary)
-                Text("将创建独立的项目数据目录，用于零拷贝保存图库索引、缩略图缓存、调色参数与手机接力记录。")
+                Text("将创建独立的相册数据目录，用于零拷贝保存图库索引、缩略图缓存、调色参数与手机接力记录。")
                     .font(.system(size: 12))
                     .foregroundColor(DevelopTheme.labelSecondary)
             }
 
             VStack(alignment: .leading, spacing: 6) {
-                Text("项目名称")
+                Text("相册名称")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(DevelopTheme.labelSecondary)
                 TextField("例如：塔斯马尼亚公路行 2026", text: $projectName)
@@ -1028,7 +1028,7 @@ private struct NewProjectSheet: View {
 
     private func chooseParentDirectory() {
         let panel = NSOpenPanel()
-        panel.title = "选择新项目存放位置"
+        panel.title = "选择新相册存放位置"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
@@ -1044,7 +1044,7 @@ private struct NewProjectSheet: View {
         if appState.createNewProject(name: sanitizedName, parentDirectory: parentDirectory) {
             dismiss()
         } else {
-            errorMessage = "创建项目目录失败，请检查名称或磁盘权限。"
+            errorMessage = "创建相册目录失败，请检查名称或磁盘权限。"
         }
     }
 }

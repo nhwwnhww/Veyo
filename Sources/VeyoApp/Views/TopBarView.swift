@@ -15,7 +15,7 @@ struct TopBarView: View {
                     HStack(spacing: 4) {
                         Image(systemName: "square.grid.2x2")
                             .font(.system(size: 10.5, weight: .semibold))
-                        Text("项目")
+                        Text("相册")
                             .font(.system(size: 11, weight: .semibold))
                     }
                     .foregroundColor(DevelopTheme.labelPrimary)
@@ -25,7 +25,7 @@ struct TopBarView: View {
                     .cornerRadius(5)
                 }
                 .buttonStyle(.plain)
-                .help("返回项目主页 (Cmd+Shift+P)")
+                .help("返回相册主页 (Cmd+Shift+P)")
 
                 // Global Plan-A Mode Switch (Photo | Video)
                 HStack(spacing: 2) {
@@ -114,7 +114,7 @@ struct TopBarView: View {
             HStack(spacing: 8) {
                 if let handoff = appState.lastMobileHandoff {
                     Menu {
-                        Text("来源项目：\(handoff.projectName)")
+                        Text("来源相册：\(handoff.projectName)")
                         Text("导入时间：\(handoff.importedAt.formatted(date: .abbreviated, time: .shortened))")
                         Text("已应用：照片 \(handoff.updatedPhotoCount)/\(handoff.matchedPhotoCount) · 视频 \(handoff.updatedVideoCount)/\(handoff.matchedVideoCount)")
                         if handoff.unmatchedCount > 0 {
@@ -124,7 +124,7 @@ struct TopBarView: View {
                         Button("再次导入手机接力包…") {
                             appState.importHandoffPackViaPanel()
                         }
-                        Button("返回项目主页") {
+                        Button("返回相册主页") {
                             appState.openProjectsHome()
                         }
                     } label: {
@@ -152,7 +152,7 @@ struct TopBarView: View {
 
                 if let workspaceDir = appState.workspaceDirectory {
                     Menu {
-                        Button("返回项目主页") {
+                        Button("返回相册主页") {
                             appState.openProjectsHome()
                         }
                         Button("局域网双向同步…") {

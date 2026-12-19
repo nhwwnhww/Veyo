@@ -96,7 +96,7 @@ struct VeyoApp: App {
             }
 
             CommandGroup(replacing: .newItem) {
-                Button("Projects Home…") {
+                Button("Albums Home…") {
                     appState.openProjectsHome()
                 }
                 .keyboardShortcut("p", modifiers: [.command, .shift])
