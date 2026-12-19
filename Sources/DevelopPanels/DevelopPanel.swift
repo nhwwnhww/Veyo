@@ -1,6 +1,28 @@
 import EditEngine
 import SwiftUI
 
+public struct DevelopCameraEXIF: Equatable, Sendable {
+    public let iso: Int?
+    public let lensModel: String?
+    public let focalLength: Double?
+    public let fNumber: Double?
+    public let shutterSpeedDescription: String?
+
+    public init(
+        iso: Int? = nil,
+        lensModel: String? = nil,
+        focalLength: Double? = nil,
+        fNumber: Double? = nil,
+        shutterSpeedDescription: String? = nil
+    ) {
+        self.iso = iso
+        self.lensModel = lensModel
+        self.focalLength = focalLength
+        self.fNumber = fNumber
+        self.shutterSpeedDescription = shutterSpeedDescription
+    }
+}
+
 public struct DevelopPanel: View {
     @Binding private var settings: EditSettings
     private let histogram: Histogram?
@@ -42,6 +64,7 @@ public struct DevelopPanel: View {
     @Binding private var isDetailLoupePickerActive: Bool
     @Binding private var showSharpeningMaskPreview: Bool
     private let photoISO: Int?
+    private let cameraEXIF: DevelopCameraEXIF?
     private let isNativeRAW: Bool
     private let onSmartEnhance: (() -> Void)?
     private let onPanDetailLoupe: (CGSize) -> Void
@@ -110,6 +133,7 @@ public struct DevelopPanel: View {
         isDetailLoupePickerActive: Binding<Bool> = .constant(false),
         showSharpeningMaskPreview: Binding<Bool> = .constant(false),
         photoISO: Int? = nil,
+        cameraEXIF: DevelopCameraEXIF? = nil,
         isNativeRAW: Bool = false,
         onSmartEnhance: (() -> Void)? = nil,
         onPanDetailLoupe: @escaping (CGSize) -> Void = { _ in },
@@ -156,6 +180,7 @@ public struct DevelopPanel: View {
         self._isDetailLoupePickerActive = isDetailLoupePickerActive
         self._showSharpeningMaskPreview = showSharpeningMaskPreview
         self.photoISO = photoISO
+        self.cameraEXIF = cameraEXIF
         self.isNativeRAW = isNativeRAW
         self.onSmartEnhance = onSmartEnhance
         self.onPanDetailLoupe = onPanDetailLoupe
@@ -172,6 +197,8 @@ public struct DevelopPanel: View {
                     showHighlightClipping: $showHighlightClipping
                 )
             }
+
+            cameraEXIFBar
 
             toolStrip
 
@@ -320,6 +347,73 @@ public struct DevelopPanel: View {
         }
         .background(DevelopTheme.panelBackground)
         .preferredColorScheme(.dark)
+    }
+
+    @ViewBuilder
+    private var cameraEXIFBar: some View {
+        if let exif = cameraEXIF {
+            let exposureParts = Self.formattedExposureParts(from: exif)
+            let lensName = exif.lensModel?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasLens = (lensName?.isEmpty == false)
+            if !exposureParts.isEmpty || hasLens {
+                VStack(alignment: .leading, spacing: 3) {
+                    if !exposureParts.isEmpty {
+                        Text(exposureParts.joined(separator: "  ·  "))
+                            .font(.system(size: 10.5, weight: .medium).monospacedDigit())
+                            .foregroundStyle(DevelopTheme.labelPrimary.opacity(0.92))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.85)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    if let lensName, !lensName.isEmpty {
+                        Text(lensName)
+                            .font(.system(size: 10, weight: .regular))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .help(lensName)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(DevelopTheme.panelBackground)
+                .overlay(alignment: .bottom) {
+                    Rectangle()
+                        .fill(DevelopTheme.divider)
+                        .frame(height: 1)
+                }
+            }
+        }
+    }
+
+    private static func formattedExposureParts(from exif: DevelopCameraEXIF) -> [String] {
+        var parts: [String] = []
+        if let iso = exif.iso {
+            parts.append("ISO \(iso)")
+        }
+        if let fl = exif.focalLength, fl > 0 {
+            let rounded = fl.rounded()
+            if abs(fl - rounded) < 0.05 {
+                parts.append("\(Int(rounded))mm")
+            } else {
+                parts.append(String(format: "%.1fmm", fl))
+            }
+        }
+        if let f = exif.fNumber, f > 0 {
+            let rounded = f.rounded()
+            if abs(f - rounded) < 0.05 {
+                parts.append(String(format: "f/%.0f", rounded))
+            } else {
+                parts.append(String(format: "f/%.1f", f))
+            }
+        }
+        if let rawShutter = exif.shutterSpeedDescription?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawShutter.isEmpty {
+            let normalized = rawShutter.replacingOccurrences(of: " s", with: "s")
+            parts.append(normalized.hasSuffix("s") ? normalized : "\(normalized)s")
+        }
+        return parts
     }
 
     private var toolStrip: some View {

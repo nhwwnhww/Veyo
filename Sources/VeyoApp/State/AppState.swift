@@ -248,6 +248,7 @@ final class AppState: ObservableObject {
         }
     }
     @Published var areSidebarsHidden: Bool = false
+    @Published var isDevelopLeftSidebarCollapsed: Bool = false
     @Published var isFullscreenPreview: Bool = false {
         didSet {
             if oldValue != isFullscreenPreview {

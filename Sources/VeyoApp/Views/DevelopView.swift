@@ -12,10 +12,12 @@ struct DevelopView: View {
 
     var body: some View {
         if let photo = appState.activePhoto {
+            let showLeftSidebar = !appState.areSidebarsHidden && !appState.isFullscreenPreview && !appState.isDevelopLeftSidebarCollapsed
             HStack(spacing: 0) {
-                if !appState.areSidebarsHidden && !appState.isFullscreenPreview {
+                if showLeftSidebar {
                     DevelopLeftSidebar(appState: appState, photo: photo)
                         .frame(width: 256)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
 
                     Divider().background(Color(white: 0.08))
                 }
@@ -29,6 +31,7 @@ struct DevelopView: View {
                         .frame(width: 312)
                 }
             }
+            .animation(.easeInOut(duration: 0.18), value: appState.isDevelopLeftSidebarCollapsed)
         } else {
             VStack(spacing: 12) {
                 Spacer()
@@ -240,10 +243,18 @@ struct DevelopView: View {
                     }
                 }
 
-                // Top overlays: Preview quality badge + Before/After badge
+                // Top overlays: Left sidebar expand button + Preview quality badge + Before/After badge
                 if !appState.isFullscreenPreview {
                     VStack {
-                        HStack {
+                        HStack(spacing: 8) {
+                            if !appState.areSidebarsHidden && appState.isDevelopLeftSidebarCollapsed {
+                                LeftSidebarExpandButton {
+                                    withAnimation(.easeInOut(duration: 0.18)) {
+                                        appState.isDevelopLeftSidebarCollapsed = false
+                                    }
+                                }
+                            }
+
                             if let mode = photo.source?.mode, mode != .nativeRAW {
                                 HStack(spacing: 6) {
                                     Image(systemName: "info.circle.fill")
@@ -565,6 +576,15 @@ private struct DevelopPanelHost: View {
             isDetailLoupePickerActive: $appState.isDetailLoupePickerActive,
             showSharpeningMaskPreview: $appState.showSharpeningMaskPreview,
             photoISO: photo.metadata?.iso,
+            cameraEXIF: photo.metadata.map { meta in
+                DevelopCameraEXIF(
+                    iso: meta.iso,
+                    lensModel: meta.lensModel,
+                    focalLength: meta.focalLength,
+                    fNumber: meta.fNumber,
+                    shutterSpeedDescription: meta.shutterSpeedDescription
+                )
+            },
             isNativeRAW: photo.source?.mode == .nativeRAW,
             onSmartEnhance: {
                 appState.applySmartEnhance()
@@ -1474,6 +1494,31 @@ private struct CanvasTrackpadMonitor: NSViewRepresentable {
 
 // MARK: - Left Sidebar (Navigator, Presets, History, Metadata)
 
+private struct LeftSidebarExpandButton: View {
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "sidebar.left")
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundColor(.white.opacity(isHovered ? 0.96 : 0.78))
+                .frame(width: 28, height: 26)
+                .background(Color.black.opacity(isHovered ? 0.72 : 0.48))
+                .clipShape(RoundedRectangle(cornerRadius: 6))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(Color.white.opacity(isHovered ? 0.24 : 0.12), lineWidth: 0.75)
+                )
+        }
+        .buttonStyle(.plain)
+        .onHover { hovering in
+            isHovered = hovering
+        }
+        .help("展开左侧栏")
+    }
+}
+
 private struct DevelopLeftSidebar: View {
     @ObservedObject var appState: AppState
     @ObservedObject var photo: PhotoItem
@@ -1482,11 +1527,35 @@ private struct DevelopLeftSidebar: View {
     @State private var presetsExpanded = true
     @State private var historyExpanded = true
     @State private var metadataExpanded = true
+    @State private var isCollapseButtonHovered = false
 
     var body: some View {
         ScrollView {
             VStack(spacing: 1) {
-                sidebarSection("Navigator", isExpanded: $navigatorExpanded) {
+                sidebarSection(
+                    "Navigator",
+                    isExpanded: $navigatorExpanded,
+                    headerTrailing: {
+                        Button {
+                            withAnimation(.easeInOut(duration: 0.18)) {
+                                appState.isDevelopLeftSidebarCollapsed = true
+                            }
+                        } label: {
+                            Image(systemName: "sidebar.left")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(isCollapseButtonHovered ? DevelopTheme.labelPrimary : DevelopTheme.labelSecondary)
+                                .frame(width: 24, height: 20)
+                                .background(isCollapseButtonHovered ? DevelopTheme.surfaceSlate : Color.clear)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .onHover { hovering in
+                            isCollapseButtonHovered = hovering
+                        }
+                        .help("收起左侧栏")
+                    }
+                ) {
                     navigatorContent
                 }
 
@@ -1526,28 +1595,41 @@ private struct DevelopLeftSidebar: View {
         isExpanded: Binding<Bool>,
         @ViewBuilder content: () -> Content
     ) -> some View {
+        sidebarSection(title, isExpanded: isExpanded, headerTrailing: { EmptyView() }, content: content)
+    }
+
+    private func sidebarSection<Trailing: View, Content: View>(
+        _ title: String,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder headerTrailing: () -> Trailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(spacing: 0) {
-            Button {
-                withAnimation(.easeInOut(duration: 0.15)) {
-                    isExpanded.wrappedValue.toggle()
+            HStack(spacing: 4) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        isExpanded.wrappedValue.toggle()
+                    }
+                } label: {
+                    HStack {
+                        Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(DevelopTheme.labelSecondary)
+                            .frame(width: 12)
+                        Text(title)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundColor(DevelopTheme.labelPrimary)
+                        Spacer()
+                    }
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
                 }
-            } label: {
-                HStack {
-                    Image(systemName: isExpanded.wrappedValue ? "chevron.down" : "chevron.right")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundColor(DevelopTheme.labelSecondary)
-                        .frame(width: 12)
-                    Text(title)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(DevelopTheme.labelPrimary)
-                    Spacer()
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-                .background(DevelopTheme.sectionHeaderBackground)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+
+                headerTrailing()
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 10)
+            .background(DevelopTheme.sectionHeaderBackground)
 
             if isExpanded.wrappedValue {
                 content()
