@@ -939,6 +939,7 @@ private struct VideoMonitorTransportContent: View {
     @State private var scrubSeconds: Double = 0
     @State private var zoomScale: Double = 1.0
     @State private var viewportOffsetSeconds: Double = 0.0
+    @State private var scrollScrubFinishTask: Task<Void, Never>?
 
     private var timelineClips: [TimelineClip] {
         workspace.timeline.v1Clips
@@ -1092,6 +1093,7 @@ private struct VideoMonitorTransportContent: View {
                 }
                 .frame(width: width, height: 26, alignment: .leading)
                 .clipped()
+                .frame(width: width, height: 36, alignment: .center)
                 .contentShape(Rectangle())
                 .background(
                     ScrubberTrackpadGestureBridge(
@@ -1099,8 +1101,8 @@ private struct VideoMonitorTransportContent: View {
                         onMagnify: { delta, anchorFraction in
                             applyZoom(magnificationDelta: delta, anchorFraction: anchorFraction)
                         },
-                        onPanX: { deltaX, trackWidth in
-                            applyPan(deltaX: deltaX, trackWidth: trackWidth)
+                        onHorizontalScroll: { deltaX, trackWidth, isEnded in
+                            applyHorizontalScroll(deltaX: deltaX, trackWidth: trackWidth, isEnded: isEnded)
                         }
                     )
                 )
@@ -1114,7 +1116,7 @@ private struct VideoMonitorTransportContent: View {
                         }
                 )
             }
-            .frame(height: 26)
+            .frame(height: 36)
             .frame(maxWidth: .infinity)
 
             // Zoom Indicator Pill (appears when zoomed > 1x; click to fit all)
@@ -1457,12 +1459,51 @@ private struct VideoMonitorTransportContent: View {
         viewportOffsetSeconds = newOffset
     }
 
-    private func applyPan(deltaX: Double, trackWidth: Double) -> Bool {
-        guard isZoomed else { return false }
+    private func applyHorizontalScroll(deltaX: Double, trackWidth: Double, isEnded: Bool) -> Bool {
         let secondsPerPoint = visibleDurationSeconds / max(1.0, trackWidth)
-        let maxOffset = max(0, scopeDurationSeconds - visibleDurationSeconds)
-        let nextOffset = min(max(clampedViewportOffset - deltaX * secondsPerPoint, 0), maxOffset)
-        viewportOffsetSeconds = nextOffset
+        // Natural two-finger swipe left (deltaX < 0) advances forward in time (+seconds)
+        let deltaSeconds = -deltaX * secondsPerPoint * 1.25
+        guard deltaSeconds.isFinite else { return false }
+
+        if isZoomed {
+            let maxOffset = max(0, scopeDurationSeconds - visibleDurationSeconds)
+            let nextOffset = min(max(clampedViewportOffset + deltaSeconds, 0), maxOffset)
+            viewportOffsetSeconds = nextOffset
+        }
+
+        let scopeEnd = scopeStartSeconds + scopeDurationSeconds
+        let maxPlayhead = isSingleClipScopeActive ? max(scopeStartSeconds, scopeEnd - 0.001) : effectiveDuration
+        let baseTime = isScrubbing ? scrubSeconds : player.currentTimeSeconds
+        let targetSec = min(max(baseTime + deltaSeconds, scopeStartSeconds), maxPlayhead)
+
+        if !isSingleClipScopeActive,
+           let hitClip = timelineClips.first(where: { targetSec >= $0.timelineStartSeconds && targetSec < $0.timelineEndSeconds })
+            ?? timelineClips.last,
+           workspace.activeTimelineClipID != hitClip.id {
+            workspace.selectTimelineClip(
+                hitClip.id,
+                commandDown: false,
+                shiftDown: false,
+                seekToClipIfOutside: false
+            )
+        }
+
+        scrubSeconds = targetSec
+        isScrubbing = !isEnded
+        player.seek(toSeconds: targetSec, exact: isEnded)
+
+        scrollScrubFinishTask?.cancel()
+        if isEnded {
+            scrollScrubFinishTask = nil
+        } else {
+            let finalTarget = targetSec
+            scrollScrubFinishTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(150))
+                guard !Task.isCancelled else { return }
+                isScrubbing = false
+                player.seek(toSeconds: finalTarget, exact: true)
+            }
+        }
         return true
     }
 
@@ -1556,7 +1597,7 @@ private struct VideoMonitorTransportContent: View {
 private struct ScrubberTrackpadGestureBridge: NSViewRepresentable {
     let isZoomed: () -> Bool
     let onMagnify: (Double, Double) -> Void
-    let onPanX: (Double, Double) -> Bool
+    let onHorizontalScroll: (Double, Double, Bool) -> Bool
 
     func makeNSView(context: Context) -> ScrubberTrackpadHostView {
         let view = ScrubberTrackpadHostView(frame: .zero)
@@ -1575,7 +1616,7 @@ private struct ScrubberTrackpadGestureBridge: NSViewRepresentable {
     private func sync(_ view: ScrubberTrackpadHostView) {
         view.isZoomed = isZoomed
         view.onMagnify = onMagnify
-        view.onPanX = onPanX
+        view.onHorizontalScroll = onHorizontalScroll
     }
 }
 
@@ -1583,7 +1624,7 @@ private struct ScrubberTrackpadGestureBridge: NSViewRepresentable {
 private final class ScrubberTrackpadHostView: NSView {
     var isZoomed: () -> Bool = { false }
     var onMagnify: (Double, Double) -> Void = { _, _ in }
-    var onPanX: (Double, Double) -> Bool = { _, _ in false }
+    var onHorizontalScroll: (Double, Double, Bool) -> Bool = { _, _, _ in false }
 
     nonisolated(unsafe) private var eventMonitor: Any?
 
@@ -1664,15 +1705,28 @@ private final class ScrubberTrackpadHostView: NSView {
                 return nil
             }
 
-            if isZoomed() {
-                let dx = Double(event.scrollingDeltaX)
-                let dy = Double(event.scrollingDeltaY)
-                if abs(dx) > 0.01 && abs(dx) >= abs(dy) * 0.5 {
-                    let consumed = onPanX(dx, trackWidth)
-                    return consumed ? nil : event
-                }
+            let precise = event.hasPreciseScrollingDeltas
+            let rawDX = Double(event.scrollingDeltaX)
+            let rawDY = Double(event.scrollingDeltaY)
+            let isEnded = event.phase.contains(.ended)
+                || event.phase.contains(.cancelled)
+                || event.momentumPhase.contains(.ended)
+                || event.momentumPhase.contains(.cancelled)
+
+            let effectiveDX: Double
+            if abs(rawDX) > 0.01 && (!precise || abs(rawDX) >= abs(rawDY) * 0.35) {
+                effectiveDX = precise ? rawDX : rawDX * 16.0
+            } else if !precise && abs(rawDY) > 0.01 {
+                // Support standard vertical mouse wheel as horizontal scrub/pan while hovering the bar
+                effectiveDX = rawDY * 16.0
+            } else if isEnded {
+                effectiveDX = 0
+            } else {
+                return event
             }
-            return event
+
+            let consumed = onHorizontalScroll(effectiveDX, trackWidth, isEnded)
+            return consumed ? nil : event
 
         default:
             return event
