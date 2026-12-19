@@ -93,6 +93,45 @@
                 <string>public.movie</string>
             </array>
         </dict>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Veyo Mobile Handoff Package</string>
+            <key>CFBundleTypeRole</key>
+            <string>Editor</string>
+            <key>LSHandlerRank</key>
+            <string>Owner</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>veyopack</string>
+            </array>
+            <key>LSItemContentTypes</key>
+            <array>
+                <string>com.weiweng.veyo.handoffpack</string>
+            </array>
+        </dict>
+    </array>
+    <key>UTExportedTypeDeclarations</key>
+    <array>
+        <dict>
+            <key>UTTypeIdentifier</key>
+            <string>com.weiweng.veyo.handoffpack</string>
+            <key>UTTypeDescription</key>
+            <string>Veyo Mobile Handoff Package</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.json</string>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeTagSpecification</key>
+            <dict>
+                <key>public.filename-extension</key>
+                <array>
+                    <string>veyopack</string>
+                </array>
+                <key>public.mime-type</key>
+                <string>application/json</string>
+            </dict>
+        </dict>
     </array>
 </dict>
 </plist>

@@ -1,0 +1,738 @@
+import AppKit
+import DevelopPanels
+import EditEngine
+import SwiftUI
+
+struct ProjectsHomeView: View {
+    @ObservedObject var appState: AppState
+
+    @State private var searchText: String = ""
+    @State private var selectedFilter: ProjectFilter = .all
+    @State private var isNewProjectSheetPresented: Bool = false
+
+    enum ProjectFilter: String, CaseIterable, Identifiable {
+        case all = "全部项目"
+        case handoff = "已从手机接力"
+
+        var id: String { rawValue }
+    }
+
+    private var filteredProjects: [RecentProjectRecord] {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return appState.recentProjects.filter { project in
+            if selectedFilter == .handoff && project.lastMobileHandoff == nil {
+                return false
+            }
+            if query.isEmpty { return true }
+            if project.name.lowercased().contains(query) { return true }
+            if project.path.lowercased().contains(query) { return true }
+            if let mobileName = project.lastMobileHandoff?.projectName.lowercased(),
+               mobileName.contains(query) {
+                return true
+            }
+            return false
+        }
+    }
+
+    private var handoffProjectCount: Int {
+        appState.recentProjects.filter { $0.lastMobileHandoff != nil }.count
+    }
+
+    private let columns = [
+        GridItem(.adaptive(minimum: 310, maximum: 420), spacing: 18)
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            headerBar
+
+            Divider()
+                .background(DevelopTheme.surfaceSlate)
+
+            toolbarRow
+
+            if filteredProjects.isEmpty {
+                emptyStateView
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: columns, spacing: 18) {
+                        ForEach(filteredProjects) { project in
+                            ProjectCardView(
+                                project: project,
+                                coverImage: appState.projectCoverThumbnails[project.path],
+                                isCurrentWorkspace: appState.workspaceDirectory?.standardizedFileURL.path == project.path,
+                                onOpen: {
+                                    appState.openRecentProject(project)
+                                },
+                                onImportHandoff: {
+                                    appState.importHandoffPackIntoRecentProject(project)
+                                },
+                                onRevealInFinder: {
+                                    appState.revealRecentProjectInFinder(project)
+                                },
+                                onRemove: {
+                                    appState.removeRecentProject(project)
+                                }
+                            )
+                        }
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+                    .padding(.bottom, 32)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(DevelopTheme.canvasBackground)
+        .onAppear {
+            appState.refreshRecentProjectsMetadata()
+        }
+        .sheet(isPresented: $isNewProjectSheetPresented) {
+            NewProjectSheet(appState: appState)
+        }
+    }
+
+    private var headerBar: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 8) {
+                    Text(BrandIdentity.displayName)
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                    Text("项目主页")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(DevelopTheme.labelSecondary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 2)
+                        .background(DevelopTheme.surfaceSlate)
+                        .clipShape(Capsule())
+                }
+                Text("管理本地项目目录，快速切换最近项目，并查看 Veyo Mobile 手机接力导入状态")
+                    .font(.system(size: 12))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+            }
+
+            Spacer()
+
+            if let status = appState.statusMessage {
+                Text(status)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundColor(DevelopTheme.labelPrimary)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(DevelopTheme.surfaceSlate)
+                    .cornerRadius(6)
+                    .lineLimit(1)
+            }
+
+            HStack(spacing: 10) {
+                if appState.hasValidWorkspaceDirectory, let currentDir = appState.workspaceDirectory {
+                    Button {
+                        appState.closeProjectsHomeIfPossible()
+                    } label: {
+                        HStack(spacing: 5) {
+                            Image(systemName: "arrow.uturn.left")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text("返回「\(currentDir.lastPathComponent)」")
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(DevelopTheme.surfaceSlate)
+                        .cornerRadius(6)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                Button {
+                    appState.importHandoffPackViaPanel()
+                } label: {
+                    Label("导入手机接力包…", systemImage: "iphone.and.arrow.forward")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(DevelopTheme.surfaceSlate)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .help("选择从 Veyo Mobile AirDrop 传来的 .veyopack 文件 (Cmd+Shift+I)")
+
+                Button {
+                    appState.openExistingProjectViaPanel()
+                } label: {
+                    Label("打开已有目录…", systemImage: "folder")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(DevelopTheme.surfaceSlate)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    isNewProjectSheetPresented = true
+                } label: {
+                    Label("新建项目", systemImage: "plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(DevelopTheme.accentForeground)
+                        .padding(.horizontal, 13)
+                        .padding(.vertical, 7)
+                        .background(DevelopTheme.accent)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 18)
+        .background(DevelopTheme.panelBackground)
+    }
+
+    private var toolbarRow: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 6) {
+                ForEach(ProjectFilter.allCases) { filter in
+                    let isSelected = selectedFilter == filter
+                    let count = filter == .all ? appState.recentProjects.count : handoffProjectCount
+                    Button {
+                        selectedFilter = filter
+                    } label: {
+                        HStack(spacing: 5) {
+                            if filter == .handoff {
+                                Image(systemName: "iphone.and.arrow.forward")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            Text(filter.rawValue)
+                                .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                            Text("\(count)")
+                                .font(.system(size: 11, weight: .medium))
+                                .monospacedDigit()
+                                .foregroundColor(isSelected ? DevelopTheme.accentForeground.opacity(0.85) : DevelopTheme.labelMuted)
+                        }
+                        .foregroundColor(isSelected ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(isSelected ? DevelopTheme.accentSoft : DevelopTheme.panelBackground)
+                        .clipShape(Capsule())
+                        .overlay(
+                            Capsule()
+                                .stroke(isSelected ? DevelopTheme.accent.opacity(0.55) : DevelopTheme.surfaceSlate, lineWidth: 1)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Spacer()
+
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelMuted)
+                TextField("搜索项目名称、路径或手机项目名…", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundColor(DevelopTheme.labelPrimary)
+                    .frame(width: 240)
+                if !searchText.isEmpty {
+                    Button {
+                        searchText = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(DevelopTheme.labelMuted)
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(DevelopTheme.panelBackground)
+            .cornerRadius(6)
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .stroke(DevelopTheme.surfaceSlate, lineWidth: 1)
+            )
+
+            Button {
+                appState.refreshRecentProjectsMetadata()
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+                    .padding(7)
+                    .background(DevelopTheme.panelBackground)
+                    .cornerRadius(6)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(DevelopTheme.surfaceSlate, lineWidth: 1)
+                    )
+            }
+            .buttonStyle(.plain)
+            .help("刷新所有项目的素材数量与手机接力状态")
+        }
+        .padding(.horizontal, 28)
+        .padding(.vertical, 14)
+    }
+
+    private var emptyStateView: some View {
+        VStack(spacing: 14) {
+            Spacer()
+            Image(systemName: selectedFilter == .handoff ? "iphone.and.arrow.forward" : "folder.badge.plus")
+                .font(.system(size: 38, weight: .light))
+                .foregroundColor(DevelopTheme.labelMuted)
+
+            Text(emptyTitle)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundColor(DevelopTheme.labelPrimary)
+
+            Text(emptySubtitle)
+                .font(.system(size: 13))
+                .foregroundColor(DevelopTheme.labelSecondary)
+                .multilineTextAlignment(.center)
+                .frame(maxWidth: 420)
+
+            HStack(spacing: 12) {
+                if selectedFilter == .handoff || !searchText.isEmpty {
+                    Button("显示全部项目") {
+                        selectedFilter = .all
+                        searchText = ""
+                    }
+                    .buttonStyle(.bordered)
+                } else {
+                    Button("新建项目") {
+                        isNewProjectSheetPresented = true
+                    }
+                    .buttonStyle(.borderedProminent)
+
+                    Button("打开已有目录…") {
+                        appState.openExistingProjectViaPanel()
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.top, 4)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptyTitle: String {
+        if !searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "没有匹配「\(searchText)」的项目"
+        }
+        if selectedFilter == .handoff {
+            return "还没有已导入手机接力包的项目"
+        }
+        return "还没有最近打开的项目"
+    }
+
+    private var emptySubtitle: String {
+        if selectedFilter == .handoff {
+            return "在 iPhone 上用 Veyo Mobile 导出 .veyopack 并 AirDrop 到 Mac 后，双击或拖入任意项目即可同步星标与调色。"
+        }
+        return "每个 Veyo 项目对应一个本地数据目录（零拷贝保存 catalog.json、缩略图缓存和调色参数）。新建或打开一个目录即可开始。"
+    }
+}
+
+private struct ProjectCardView: View {
+    let project: RecentProjectRecord
+    let coverImage: CGImage?
+    let isCurrentWorkspace: Bool
+    let onOpen: () -> Void
+    let onImportHandoff: () -> Void
+    let onRevealInFinder: () -> Void
+    let onRemove: () -> Void
+
+    @State private var isHovering: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            coverArea
+
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(project.name)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(DevelopTheme.labelPrimary)
+                            .lineLimit(1)
+
+                        Text(abbreviatedPath(project.path))
+                            .font(.system(size: 11))
+                            .foregroundColor(DevelopTheme.labelMuted)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+
+                    Spacer(minLength: 4)
+
+                    Menu {
+                        Button("打开项目") {
+                            onOpen()
+                        }
+                        .disabled(project.isMissingDirectory)
+
+                        Button("导入手机接力包到此项目…") {
+                            onImportHandoff()
+                        }
+                        .disabled(project.isMissingDirectory)
+
+                        Divider()
+
+                        Button("在访达中显示") {
+                            onRevealInFinder()
+                        }
+                        .disabled(project.isMissingDirectory)
+
+                        Button("从最近列表移除", role: .destructive) {
+                            onRemove()
+                        }
+                    } label: {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundColor(DevelopTheme.labelSecondary)
+                            .frame(width: 26, height: 26)
+                            .background(DevelopTheme.surfaceSlate.opacity(0.6))
+                            .cornerRadius(6)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                }
+
+                statsRow
+
+                handoffStatusBox
+            }
+            .padding(14)
+        }
+        .background(DevelopTheme.panelBackground)
+        .cornerRadius(12)
+        .overlay(
+            RoundedRectangle(cornerRadius: 12)
+                .stroke(
+                    isCurrentWorkspace
+                        ? DevelopTheme.accent.opacity(0.85)
+                        : (isHovering ? DevelopTheme.labelMuted.opacity(0.55) : DevelopTheme.surfaceSlate),
+                    lineWidth: isCurrentWorkspace ? 1.5 : 1
+                )
+        )
+        .contentShape(Rectangle())
+        .onTapGesture {
+            if !project.isMissingDirectory {
+                onOpen()
+            }
+        }
+        .onHover { hovering in
+            isHovering = hovering
+        }
+    }
+
+    private var coverArea: some View {
+        ZStack(alignment: .topLeading) {
+            Group {
+                if let coverImage {
+                    Image(decorative: coverImage, scale: 1.0)
+                        .resizable()
+                        .aspectRatio(contentMode: .fill)
+                } else {
+                    ZStack {
+                        LinearGradient(
+                            colors: [
+                                DevelopTheme.surfaceSlate.opacity(0.85),
+                                DevelopTheme.canvasBackground
+                            ],
+                            startPoint: .topLeading,
+                            endPoint: .bottomTrailing
+                        )
+                        VStack(spacing: 6) {
+                            Image(systemName: project.isMissingDirectory ? "exclamationmark.triangle" : "photo.on.rectangle.angled")
+                                .font(.system(size: 26, weight: .light))
+                                .foregroundColor(project.isMissingDirectory ? .orange : DevelopTheme.labelMuted)
+                            if project.totalMediaCount == 0 && !project.isMissingDirectory {
+                                Text("空项目")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(DevelopTheme.labelMuted)
+                            }
+                        }
+                    }
+                }
+            }
+            .frame(height: 158)
+            .frame(maxWidth: .infinity)
+            .clipped()
+
+            HStack(spacing: 6) {
+                if isCurrentWorkspace {
+                    Text("当前打开")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(DevelopTheme.accentForeground)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(DevelopTheme.accent.opacity(0.92))
+                        .clipShape(Capsule())
+                }
+
+                if project.isMissingDirectory {
+                    Label("目录不存在", systemImage: "exclamationmark.triangle.fill")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.9))
+                        .clipShape(Capsule())
+                }
+
+                Spacer()
+
+                Text(relativeDateString(project.lastOpenedAt))
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.55))
+                    .clipShape(Capsule())
+            }
+            .padding(10)
+        }
+    }
+
+    private var statsRow: some View {
+        HStack(spacing: 12) {
+            statPill(icon: "photo", value: "\(project.photoCount)", label: "照片")
+            statPill(icon: "film", value: "\(project.videoCount)", label: "视频")
+            statPill(icon: "star.fill", value: "\(project.ratedCount)", label: "星标")
+            statPill(icon: "slider.horizontal.3", value: "\(project.editedCount)", label: "已调色")
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func statPill(icon: String, value: String, label: String) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: icon)
+                .font(.system(size: 10))
+                .foregroundColor(DevelopTheme.labelMuted)
+            Text(value)
+                .font(.system(size: 11.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundColor(DevelopTheme.labelPrimary)
+            Text(label)
+                .font(.system(size: 10.5))
+                .foregroundColor(DevelopTheme.labelSecondary)
+        }
+    }
+
+    @ViewBuilder
+    private var handoffStatusBox: some View {
+        if let handoff = project.lastMobileHandoff {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 11.5))
+                        .foregroundColor(Color(red: 0.42, green: 0.88, blue: 0.56))
+                    Text("已导入手机接力 · \(handoff.projectName)")
+                        .font(.system(size: 11.5, weight: .semibold))
+                        .foregroundColor(Color(red: 0.72, green: 0.96, blue: 0.79))
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(relativeDateString(handoff.importedAt))
+                        .font(.system(size: 10.5))
+                        .foregroundColor(Color(red: 0.58, green: 0.85, blue: 0.66))
+                }
+
+                HStack(spacing: 8) {
+                    Text("更新 照片 \(handoff.updatedPhotoCount)/\(handoff.matchedPhotoCount) · 视频 \(handoff.updatedVideoCount)/\(handoff.matchedVideoCount)")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundColor(DevelopTheme.labelPrimary.opacity(0.9))
+
+                    if handoff.unmatchedCount > 0 {
+                        Text("未匹配 \(handoff.unmatchedCount)")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.orange)
+                    }
+                    Spacer(minLength: 0)
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Color(red: 0.14, green: 0.28, blue: 0.19).opacity(0.65))
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(Color(red: 0.34, green: 0.72, blue: 0.46).opacity(0.4), lineWidth: 1)
+            )
+        } else {
+            HStack(spacing: 8) {
+                Image(systemName: "iphone")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelMuted)
+                Text("尚未导入手机接力包")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelMuted)
+                Spacer(minLength: 4)
+                Button("导入…") {
+                    onImportHandoff()
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundColor(DevelopTheme.accent)
+                .buttonStyle(.plain)
+                .disabled(project.isMissingDirectory)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(DevelopTheme.canvasBackground.opacity(0.7))
+            .cornerRadius(8)
+            .overlay(
+                RoundedRectangle(cornerRadius: 8)
+                    .stroke(DevelopTheme.surfaceSlate.opacity(0.8), lineWidth: 1)
+            )
+        }
+    }
+
+    private func abbreviatedPath(_ path: String) -> String {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        if path.hasPrefix(home) {
+            return "~" + path.dropFirst(home.count)
+        }
+        return path
+    }
+
+    private func relativeDateString(_ date: Date) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .abbreviated
+        return formatter.localizedString(for: date, relativeTo: Date())
+    }
+}
+
+private struct NewProjectSheet: View {
+    @ObservedObject var appState: AppState
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var projectName: String = ""
+    @State private var parentDirectory: URL = NewProjectSheet.defaultParentDirectory()
+    @State private var errorMessage: String?
+
+    private static func defaultParentDirectory() -> URL {
+        let pictures = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+        return pictures ?? FileManager.default.homeDirectoryForCurrentUser
+    }
+
+    private var sanitizedName: String {
+        projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var targetPreviewPath: String {
+        let folder = sanitizedName.isEmpty ? "新项目" : sanitizedName
+        return parentDirectory.appendingPathComponent(folder, isDirectory: true).path
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("新建 Veyo 项目")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundColor(DevelopTheme.labelPrimary)
+                Text("将创建独立的项目数据目录，用于零拷贝保存图库索引、缩略图缓存、调色参数与手机接力记录。")
+                    .font(.system(size: 12))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("项目名称")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+                TextField("例如：塔斯马尼亚公路行 2026", text: $projectName)
+                    .textFieldStyle(.roundedBorder)
+            }
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("存放位置")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundColor(DevelopTheme.labelSecondary)
+                HStack(spacing: 8) {
+                    Text(parentDirectory.path)
+                        .font(.system(size: 12))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 6)
+                        .background(DevelopTheme.canvasBackground)
+                        .cornerRadius(6)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(DevelopTheme.surfaceSlate, lineWidth: 1)
+                        )
+
+                    Button("选择位置…") {
+                        chooseParentDirectory()
+                    }
+                    .buttonStyle(.bordered)
+                }
+
+                Text("将创建：\(targetPreviewPath)")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelMuted)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            if let errorMessage {
+                Text(errorMessage)
+                    .font(.system(size: 12))
+                    .foregroundColor(.red)
+            }
+
+            HStack {
+                Spacer()
+                Button("取消") {
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+
+                Button("创建并打开") {
+                    createProject()
+                }
+                .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .disabled(sanitizedName.isEmpty)
+            }
+        }
+        .padding(22)
+        .frame(width: 460)
+        .background(DevelopTheme.panelBackground)
+        .onAppear {
+            if let currentParent = appState.workspaceDirectory?.deletingLastPathComponent() {
+                parentDirectory = currentParent
+            }
+        }
+    }
+
+    private func chooseParentDirectory() {
+        let panel = NSOpenPanel()
+        panel.title = "选择新项目存放位置"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = parentDirectory
+        if panel.runModal() == .OK, let url = panel.url {
+            parentDirectory = url
+        }
+    }
+
+    private func createProject() {
+        guard !sanitizedName.isEmpty else { return }
+        if appState.createNewProject(name: sanitizedName, parentDirectory: parentDirectory) {
+            dismiss()
+        } else {
+            errorMessage = "创建项目目录失败，请检查名称或磁盘权限。"
+        }
+    }
+}

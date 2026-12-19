@@ -9,49 +9,53 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            VStack(spacing: 0) {
-                if !appState.isFullscreenPreview {
-                    TopBarView(appState: appState)
-                }
+            if appState.isShowingProjectsHome {
+                ProjectsHomeView(appState: appState)
+            } else {
+                VStack(spacing: 0) {
+                    if !appState.isFullscreenPreview {
+                        TopBarView(appState: appState)
+                    }
 
-                Group {
-                    switch appState.mediaMode {
-                    case .photo:
-                        switch appState.activeModule {
-                        case .library:
-                            LibraryView(appState: appState)
-                        case .develop:
-                            DevelopView(appState: appState)
+                    Group {
+                        switch appState.mediaMode {
+                        case .photo:
+                            switch appState.activeModule {
+                            case .library:
+                                LibraryView(appState: appState)
+                            case .develop:
+                                DevelopView(appState: appState)
+                            }
+                        case .video:
+                            switch appState.activeModule {
+                            case .library:
+                                VideoLibraryView(workspace: appState.videoWorkspace)
+                            case .develop:
+                                VideoDevelopView(
+                                    workspace: appState.videoWorkspace,
+                                    areSidebarsHidden: appState.areSidebarsHidden,
+                                    isFullscreenPreview: appState.isFullscreenPreview
+                                )
+                            }
                         }
-                    case .video:
-                        switch appState.activeModule {
-                        case .library:
-                            VideoLibraryView(workspace: appState.videoWorkspace)
-                        case .develop:
-                            VideoDevelopView(
-                                workspace: appState.videoWorkspace,
-                                areSidebarsHidden: appState.areSidebarsHidden,
-                                isFullscreenPreview: appState.isFullscreenPreview
-                            )
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    if !appState.isFullscreenPreview {
+                        switch appState.mediaMode {
+                        case .photo:
+                            if !appState.photos.isEmpty {
+                                FilmstripView(appState: appState)
+                            }
+                        case .video:
+                            if appState.activeModule == .library && !appState.videoWorkspace.videos.isEmpty {
+                                VideoClipsStripView(workspace: appState.videoWorkspace)
+                            }
                         }
                     }
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-                if !appState.isFullscreenPreview {
-                    switch appState.mediaMode {
-                    case .photo:
-                        if !appState.photos.isEmpty {
-                            FilmstripView(appState: appState)
-                        }
-                    case .video:
-                        if appState.activeModule == .library && !appState.videoWorkspace.videos.isEmpty {
-                            VideoClipsStripView(workspace: appState.videoWorkspace)
-                        }
-                    }
-                }
+                .background(appState.isFullscreenPreview ? Color.black : DevelopTheme.canvasBackground)
             }
-            .background(appState.isFullscreenPreview ? Color.black : DevelopTheme.canvasBackground)
 
             if isDropTargeted {
                 RoundedRectangle(cornerRadius: 8)
@@ -79,6 +83,12 @@ struct ContentView: View {
         }
         .sheet(isPresented: $appState.isDevRestartErrorSheetPresented) {
             DevBuildErrorSheet(appState: appState)
+        }
+        .sheet(isPresented: $appState.isHandoffImportSheetPresented) {
+            HandoffImportSheet(appState: appState)
+        }
+        .onOpenURL { url in
+            appState.handleOpenedURLs([url])
         }
         .alert(
             appState.pendingDeleteTitle,

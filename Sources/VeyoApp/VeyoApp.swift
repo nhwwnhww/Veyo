@@ -2,8 +2,31 @@ import AppKit
 import EditEngine
 import SwiftUI
 
+@MainActor
+final class VeyoAppDelegate: NSObject, NSApplicationDelegate {
+    var onOpenURLs: (([URL]) -> Void)? {
+        didSet {
+            guard let handler = onOpenURLs, !pendingURLs.isEmpty else { return }
+            let queued = pendingURLs
+            pendingURLs = []
+            handler(queued)
+        }
+    }
+    private var pendingURLs: [URL] = []
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if let handler = onOpenURLs {
+            handler(urls)
+        } else {
+            pendingURLs.append(contentsOf: urls)
+        }
+    }
+}
+
 @main
 struct VeyoApp: App {
+    @NSApplicationDelegateAdaptor(VeyoAppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
 
     init() {
@@ -42,7 +65,9 @@ struct VeyoApp: App {
              appState.isDeleteConfirmationPresented ||
              appState.isWorkspaceSetupPresented ||
              appState.isSyncSheetPresented ||
-             appState.isDevRestartErrorSheetPresented)
+             appState.isDevRestartErrorSheetPresented ||
+             appState.isHandoffImportSheetPresented ||
+             appState.isShowingProjectsHome)
     }
 
     var body: some Scene {
@@ -50,6 +75,11 @@ struct VeyoApp: App {
             ContentView(appState: appState)
                 .frame(minWidth: 1080, minHeight: 700)
                 .preferredColorScheme(.dark)
+                .onAppear {
+                    appDelegate.onOpenURLs = { urls in
+                        appState.handleOpenedURLs(urls)
+                    }
+                }
         }
         .defaultSize(width: 1440, height: 900)
         .commands {
@@ -65,10 +95,22 @@ struct VeyoApp: App {
             }
 
             CommandGroup(replacing: .newItem) {
+                Button("Projects Home…") {
+                    appState.openProjectsHome()
+                }
+                .keyboardShortcut("p", modifiers: [.command, .shift])
+
+                Divider()
+
                 Button("Import Media or Folder…") {
                     appState.importViaPanel()
                 }
                 .keyboardShortcut("o", modifiers: [.command])
+
+                Button("Import Mobile Handoff Pack…") {
+                    appState.importHandoffPackViaPanel()
+                }
+                .keyboardShortcut("i", modifiers: [.command, .shift])
 
                 Button("Export…") {
                     guard !shouldIgnoreKeyShortcut else { return }

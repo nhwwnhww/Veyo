@@ -100,7 +100,9 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 appState.isDeleteConfirmationPresented ||
                 appState.isWorkspaceSetupPresented ||
                 appState.isSyncSheetPresented ||
-                appState.isDevRestartErrorSheetPresented {
+                appState.isDevRestartErrorSheetPresented ||
+                appState.isHandoffImportSheetPresented ||
+                appState.isShowingProjectsHome {
                 return false
             }
             if let responder = NSApp.keyWindow?.firstResponder, responder is NSText {

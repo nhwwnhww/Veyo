@@ -151,6 +151,45 @@ public enum MediaMode: String, Codable, CaseIterable, Identifiable, Sendable {
     }
 }
 
+public struct MobileHandoffRecord: Codable, Equatable, Sendable {
+    public var projectName: String
+    public var importedAt: Date
+    public var matchedPhotoCount: Int
+    public var matchedVideoCount: Int
+    public var updatedPhotoCount: Int
+    public var updatedVideoCount: Int
+    public var unmatchedCount: Int
+    public var policyRawValue: String
+
+    public init(
+        projectName: String,
+        importedAt: Date = Date(),
+        matchedPhotoCount: Int,
+        matchedVideoCount: Int,
+        updatedPhotoCount: Int,
+        updatedVideoCount: Int,
+        unmatchedCount: Int,
+        policyRawValue: String
+    ) {
+        self.projectName = projectName
+        self.importedAt = importedAt
+        self.matchedPhotoCount = matchedPhotoCount
+        self.matchedVideoCount = matchedVideoCount
+        self.updatedPhotoCount = updatedPhotoCount
+        self.updatedVideoCount = updatedVideoCount
+        self.unmatchedCount = unmatchedCount
+        self.policyRawValue = policyRawValue
+    }
+
+    public var totalMatchedCount: Int {
+        matchedPhotoCount + matchedVideoCount
+    }
+
+    public var totalUpdatedCount: Int {
+        updatedPhotoCount + updatedVideoCount
+    }
+}
+
 public struct CatalogDocument: Codable, Equatable, Sendable {
     public var version: Int
     public var updatedAt: Date
@@ -162,6 +201,8 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
     public var activeVideoID: UUID?
     public var mediaMode: MediaMode
     public var timeline: VideoTimelineSequence
+    /// Metadata about the most recent `.veyopack` import from Veyo Mobile.
+    public var lastMobileHandoff: MobileHandoffRecord?
 
     public init(
         version: Int = 1,
@@ -172,7 +213,8 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         videos: [CatalogVideoRecord] = [],
         activeVideoID: UUID? = nil,
         mediaMode: MediaMode = .photo,
-        timeline: VideoTimelineSequence = VideoTimelineSequence()
+        timeline: VideoTimelineSequence = VideoTimelineSequence(),
+        lastMobileHandoff: MobileHandoffRecord? = nil
     ) {
         self.version = version
         self.updatedAt = updatedAt
@@ -183,6 +225,7 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         self.activeVideoID = activeVideoID
         self.mediaMode = mediaMode
         self.timeline = timeline
+        self.lastMobileHandoff = lastMobileHandoff
     }
 
     public init(from decoder: Decoder) throws {
@@ -196,6 +239,7 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         self.activeVideoID = try container.decodeIfPresent(UUID.self, forKey: .activeVideoID)
         self.mediaMode = try container.decodeIfPresent(MediaMode.self, forKey: .mediaMode) ?? .photo
         self.timeline = try container.decodeIfPresent(VideoTimelineSequence.self, forKey: .timeline) ?? VideoTimelineSequence()
+        self.lastMobileHandoff = try container.decodeIfPresent(MobileHandoffRecord.self, forKey: .lastMobileHandoff)
     }
 }
 

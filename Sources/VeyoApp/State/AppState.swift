@@ -393,6 +393,9 @@ final class AppState: ObservableObject {
     }
     @Published var isSyncSheetPresented: Bool = false
     @Published var isDevRestartErrorSheetPresented: Bool = false
+    @Published var isHandoffImportSheetPresented: Bool = false
+    @Published var pendingHandoffReport: HandoffPreviewReport?
+    private var lastOpenedHandoffSignature: (path: String, timestamp: CFAbsoluteTime)?
     @Published var lastSyncOptions: EditSettingsSyncOptions = EditSettingsSyncOptions()
     @Published var selectedMaskID: UUID? {
         didSet {
@@ -450,6 +453,11 @@ final class AppState: ObservableObject {
     }
     @Published var workspaceDirectory: URL?
     @Published var isWorkspaceSetupPresented: Bool = false
+    @Published var isShowingProjectsHome: Bool = false
+    @Published var recentProjects: [RecentProjectRecord] = []
+    @Published var projectCoverThumbnails: [String: CGImage] = [:]
+    @Published var lastMobileHandoff: MobileHandoffRecord?
+    private var recentProjectsRefreshTask: Task<Void, Never>?
     @Published var pendingDeletePhotos: [PhotoItem] = []
     @Published var pendingDeleteVideos: [VideoItem] = []
     @Published var pendingDeleteTitle: String = ""
@@ -602,6 +610,7 @@ final class AppState: ObservableObject {
     init() {
         let restartSession = DevRestartSessionStore.consume()
         self.pendingRestartSession = restartSession
+        self.recentProjects = RecentProjectsStore.load(from: .standard)
 
         let prefs = LibraryFilterPreferencesStore.load(for: .photo, from: .standard)
         _photoSortOption = Published(initialValue: prefs.sortOption)
@@ -646,6 +655,16 @@ final class AppState: ObservableObject {
                 if resolvedFromLegacyKey {
                     Self.persistWorkspaceDefaults(for: standardized)
                 }
+                self.recentProjects = RecentProjectsStore.upsert(
+                    directory: standardized,
+                    bookmarkData: CatalogStore.createBookmark(for: standardized),
+                    lastOpenedAt: nil,
+                    in: .standard
+                )
+                if restartSession == nil {
+                    self.isShowingProjectsHome = true
+                    refreshRecentProjectsMetadata()
+                }
                 reloadLensProfiles(from: standardized)
                 loadCatalog(from: standardized)
                 return
@@ -664,6 +683,10 @@ final class AppState: ObservableObject {
         Self.clearSavedWorkspaceDefaults(from: .standard)
         SidecarStore.storageDirectory = nil
         reloadLensProfiles(from: nil)
+        if restartSession == nil {
+            self.isShowingProjectsHome = true
+            refreshRecentProjectsMetadata()
+        }
     }
 
     private func configureDevRestartCallbacks() {
@@ -1075,6 +1098,12 @@ final class AppState: ObservableObject {
         workspaceDirectory = standardized
         reloadLensProfiles(from: standardized)
         Self.persistWorkspaceDefaults(for: standardized)
+        recentProjects = RecentProjectsStore.upsert(
+            directory: standardized,
+            bookmarkData: CatalogStore.createBookmark(for: standardized),
+            lastOpenedAt: Date(),
+            in: .standard
+        )
         loadCatalog(from: standardized)
     }
 
@@ -1270,6 +1299,7 @@ final class AppState: ObservableObject {
                 self.activePhotoID = nil
                 self.selectedPhotoIDs = []
                 self.thumbnailSize = 180
+                self.lastMobileHandoff = nil
                 if let restartSession = self.pendingRestartSession {
                     self.pendingRestartSession = nil
                     self.mediaMode = restartSession.mediaMode
@@ -1280,6 +1310,7 @@ final class AppState: ObservableObject {
                 } else {
                     self.mediaMode = .photo
                 }
+                self.syncCurrentWorkspaceToRecentProjects()
                 self.showToast("Initialized catalog in \(directory.lastPathComponent)")
 
             case .failed(let message):
@@ -1288,11 +1319,13 @@ final class AppState: ObservableObject {
                 self.activePhotoID = nil
                 self.selectedPhotoIDs = []
                 self.mediaMode = .photo
+                self.lastMobileHandoff = nil
                 self.showToast("Failed to load catalog: \(message)")
 
             case let .loaded(doc, resolvedPhotos, resolvedVideos):
                 let restartSession = self.pendingRestartSession
                 self.pendingRestartSession = nil
+                self.lastMobileHandoff = doc.lastMobileHandoff
 
                 self.thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
 
@@ -1421,6 +1454,7 @@ final class AppState: ObservableObject {
                         self.showToast("Restored \(summary) from \(directory.lastPathComponent)")
                     }
                 }
+                self.syncCurrentWorkspaceToRecentProjects()
             }
         }
     }
@@ -1474,6 +1508,187 @@ final class AppState: ObservableObject {
         NSWorkspace.shared.activateFileViewerSelecting([dir])
     }
 
+    // MARK: - Projects Home
+
+    func openProjectsHome() {
+        syncCurrentWorkspaceToRecentProjects()
+        isShowingProjectsHome = true
+        refreshRecentProjectsMetadata()
+    }
+
+    func closeProjectsHomeIfPossible() {
+        guard hasValidWorkspaceDirectory else { return }
+        isShowingProjectsHome = false
+    }
+
+    func openRecentProject(_ project: RecentProjectRecord) {
+        var targetURL = project.url
+        var scopedURL: URL?
+
+        if let bookmarkData = project.bookmarkData,
+           let resolved = CatalogStore.resolveBookmark(bookmarkData) {
+            targetURL = resolved.url.standardizedFileURL
+            if resolved.isSecurityScoped, resolved.url.startAccessingSecurityScopedResource() {
+                scopedURL = resolved.url
+            }
+        }
+
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: targetURL.path, isDirectory: &isDir), isDir.boolValue else {
+            scopedURL?.stopAccessingSecurityScopedResource()
+            showToast("项目文件夹已移动或不存在：\(project.name)")
+            refreshRecentProjectsMetadata()
+            return
+        }
+
+        if workspaceDirectory?.standardizedFileURL.path == targetURL.path {
+            scopedURL?.stopAccessingSecurityScopedResource()
+            syncCurrentWorkspaceToRecentProjects()
+            isShowingProjectsHome = false
+            return
+        }
+
+        do {
+            try setWorkspaceDirectory(targetURL)
+            if let scopedURL {
+                workspaceSecurityScopedURL = scopedURL
+            }
+            isShowingProjectsHome = false
+        } catch {
+            scopedURL?.stopAccessingSecurityScopedResource()
+            showToast("无法打开项目：\(error.localizedDescription)")
+        }
+    }
+
+    func importHandoffPackIntoRecentProject(_ project: RecentProjectRecord) {
+        openRecentProject(project)
+        guard !isShowingProjectsHome else { return }
+        importHandoffPackViaPanel()
+    }
+
+    func openExistingProjectViaPanel() {
+        guard let url = presentWorkspaceFolderOpenPanel() else { return }
+        do {
+            try setWorkspaceDirectory(url)
+            isShowingProjectsHome = false
+        } catch {
+            showToast("无法打开项目文件夹：\(error.localizedDescription)")
+        }
+    }
+
+    @discardableResult
+    func createNewProject(name: String, parentDirectory: URL) -> Bool {
+        let cleanName = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanName.isEmpty, !cleanName.contains("/"), !cleanName.contains(":") else {
+            showToast("项目名称不能为空，且不能包含 / 或 :")
+            return false
+        }
+
+        let targetDir = parentDirectory.appendingPathComponent(cleanName, isDirectory: true).standardizedFileURL
+        do {
+            try FileManager.default.createDirectory(at: targetDir, withIntermediateDirectories: true)
+            try setWorkspaceDirectory(targetDir)
+            isShowingProjectsHome = false
+            showToast("已创建项目：\(cleanName)")
+            return true
+        } catch {
+            showToast("创建项目失败：\(error.localizedDescription)")
+            return false
+        }
+    }
+
+    func revealRecentProjectInFinder(_ project: RecentProjectRecord) {
+        NSWorkspace.shared.activateFileViewerSelecting([project.url])
+    }
+
+    func removeRecentProject(_ project: RecentProjectRecord) {
+        recentProjects = RecentProjectsStore.remove(path: project.path, in: .standard)
+        projectCoverThumbnails.removeValue(forKey: project.path)
+    }
+
+    func refreshRecentProjectsMetadata() {
+        recentProjectsRefreshTask?.cancel()
+        let snapshot = RecentProjectsStore.load(from: .standard)
+        if recentProjects != snapshot {
+            recentProjects = snapshot
+        }
+        guard !snapshot.isEmpty else { return }
+
+        recentProjectsRefreshTask = Task.detached(priority: .utility) { [weak self] in
+            var updatedRecords: [RecentProjectRecord] = []
+            var loadedCovers: [String: CGImage] = [:]
+
+            for var record in snapshot {
+                if Task.isCancelled { return }
+                var inspectURL = record.url
+                var scopedURL: URL?
+
+                if let bookmarkData = record.bookmarkData,
+                   let resolved = CatalogStore.resolveBookmark(bookmarkData) {
+                    inspectURL = resolved.url.standardizedFileURL
+                    if resolved.isSecurityScoped, resolved.url.startAccessingSecurityScopedResource() {
+                        scopedURL = resolved.url
+                    }
+                }
+                defer { scopedURL?.stopAccessingSecurityScopedResource() }
+
+                let summary = RecentProjectsStore.inspect(directory: inspectURL)
+                record.photoCount = summary.photoCount
+                record.videoCount = summary.videoCount
+                record.ratedCount = summary.ratedCount
+                record.editedCount = summary.editedCount
+                record.coverPhotoID = summary.coverPhotoID
+                record.lastMobileHandoff = summary.lastMobileHandoff
+                record.isMissingDirectory = summary.isMissingDirectory
+
+                if !summary.isMissingDirectory, let coverID = summary.coverPhotoID,
+                   let image = CatalogStore.loadThumbnail(for: coverID, in: inspectURL) {
+                    loadedCovers[record.path] = image
+                }
+                updatedRecords.append(record)
+            }
+
+            if Task.isCancelled { return }
+            let finalRecords = updatedRecords
+            let finalCovers = loadedCovers
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                self.recentProjects = finalRecords
+                RecentProjectsStore.save(finalRecords, to: .standard)
+                for (path, image) in finalCovers {
+                    self.projectCoverThumbnails[path] = image
+                }
+            }
+        }
+    }
+
+    private func syncCurrentWorkspaceToRecentProjects() {
+        guard let dir = workspaceDirectory?.standardizedFileURL else { return }
+        let ratedCount = photos.filter { $0.rating > 0 }.count + videoWorkspace.videos.filter { $0.rating > 0 }.count
+        let editedCount = photos.filter { !$0.params.isDefault }.count + videoWorkspace.videos.filter { !$0.grade.isDefault }.count
+        let coverPhotoID = activePhotoID ?? photos.first?.id
+
+        let summary = CatalogQuickSummary(
+            photoCount: photos.count,
+            videoCount: videoWorkspace.videos.count,
+            ratedCount: ratedCount,
+            editedCount: editedCount,
+            coverPhotoID: coverPhotoID,
+            lastMobileHandoff: lastMobileHandoff,
+            isMissingDirectory: false
+        )
+        recentProjects = RecentProjectsStore.upsert(
+            directory: dir,
+            bookmarkData: CatalogStore.createBookmark(for: dir),
+            summary: summary,
+            lastOpenedAt: nil,
+            in: .standard
+        )
+        if let coverThumb = activePhoto?.thumbnail ?? photos.first?.thumbnail {
+            projectCoverThumbnails[dir.path] = coverThumb
+        }
+    }
+
     // MARK: - Import
 
     func importViaPanel() {
@@ -1499,8 +1714,235 @@ final class AppState: ObservableObject {
         }
     }
 
+    // MARK: - Mobile Handoff (.veyopack) Import
+
+    func handleOpenedURLs(_ urls: [URL]) {
+        let handoffURLs = urls.filter { $0.pathExtension.lowercased() == VeyoHandoffPack.fileExtension }
+        let mediaURLs = urls.filter { $0.pathExtension.lowercased() != VeyoHandoffPack.fileExtension }
+        if let firstPack = handoffURLs.first {
+            openHandoffPack(from: firstPack)
+        }
+        if !mediaURLs.isEmpty {
+            importURLs(mediaURLs)
+        }
+    }
+
+    func importHandoffPackViaPanel() {
+        let panel = NSOpenPanel()
+        panel.title = "导入手机接力包 (.veyopack)"
+        panel.prompt = "打开接力包"
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        var allowed: [UTType] = [.json]
+        if let packType = UTType(filenameExtension: VeyoHandoffPack.fileExtension) {
+            allowed.insert(packType, at: 0)
+        }
+        panel.allowedContentTypes = allowed
+
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openHandoffPack(from: url)
+    }
+
+    func openHandoffPack(from url: URL) {
+        let standardized = url.standardizedFileURL
+        let now = CFAbsoluteTimeGetCurrent()
+        if let last = lastOpenedHandoffSignature,
+           last.path == standardized.path,
+           (now - last.timestamp) < 1.2 {
+            return
+        }
+        lastOpenedHandoffSignature = (standardized.path, now)
+
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.catalogLoadTask?.value
+
+            guard self.hasValidWorkspaceDirectory else {
+                self.showToast("请先选择 Veyo 数据目录后再导入手机接力包")
+                self.isWorkspaceSetupPresented = true
+                return
+            }
+
+            let decodedResult: Result<VeyoHandoffPack, Error> = await Task.detached(priority: .userInitiated) {
+                Result { try VeyoHandoffPack.decode(from: standardized) }
+            }.value
+
+            switch decodedResult {
+            case .failure(let error):
+                self.showToast("无法读取接力包：\(error.localizedDescription)")
+            case .success(let pack):
+                let photoCandidates = self.photos.map { photo in
+                    HandoffCatalogCandidate(
+                        id: photo.id,
+                        filename: photo.filename,
+                        fileSizeBytes: photo.fileSizeBytes,
+                        isEdited: !photo.settings.isDefault || photo.rating > 0
+                    )
+                }
+                let videoCandidates = self.videoWorkspace.videos.map { video in
+                    HandoffCatalogCandidate(
+                        id: video.id,
+                        filename: video.filename,
+                        fileSizeBytes: video.fileSizeBytes ?? video.metadata?.fileSizeBytes,
+                        isEdited: !video.grade.isDefault || video.rating > 0
+                    )
+                }
+                let report = VeyoHandoffMatcher.preview(
+                    pack: pack,
+                    photos: photoCandidates,
+                    videos: videoCandidates
+                )
+                self.pendingHandoffReport = report
+                self.isHandoffImportSheetPresented = true
+                NSApplication.shared.activate(ignoringOtherApps: true)
+            }
+        }
+    }
+
+    func dismissHandoffImportSheet() {
+        isHandoffImportSheetPresented = false
+        pendingHandoffReport = nil
+    }
+
+    func applyPendingHandoffPack(policy: HandoffMergePolicy) {
+        guard let report = pendingHandoffReport else {
+            dismissHandoffImportSheet()
+            return
+        }
+
+        var updatedPhotoCount = 0
+        var updatedVideoCount = 0
+        var activePhotoAffected = false
+        var activeVideoAffected = false
+        let historyLabel = "Mobile Handoff: \(report.projectName)"
+
+        let photosByID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
+        for match in report.matchedPhotos {
+            guard let photo = photosByID[match.targetID] else { continue }
+            if policy == .fillUneditedOnly && match.isTargetEdited {
+                continue
+            }
+            var changed = false
+            if match.item.rating > 0 || policy == .overwriteAll {
+                if photo.rating != match.item.rating {
+                    photo.rating = match.item.rating
+                    changed = true
+                }
+            }
+            if policy != .ratingsOnly, let mobileGrade = match.item.photoGrade {
+                let mapped = VeyoHandoffMapper.applyPhotoGrade(mobileGrade, to: photo.settings)
+                if mapped != photo.settings {
+                    photo.settings = mapped
+                    photo.recordHistory(label: historyLabel, newSettings: mapped)
+                    changed = true
+                }
+            }
+            if changed {
+                updatedPhotoCount += 1
+                scheduleSidecarSave(for: photo)
+                if photo.id == activePhotoID {
+                    activePhotoAffected = true
+                }
+            }
+        }
+
+        let videosByID = Dictionary(uniqueKeysWithValues: videoWorkspace.videos.map { ($0.id, $0) })
+        var updatedTimelineClips = videoWorkspace.timeline.v1Clips
+        var timelineChanged = false
+
+        for match in report.matchedVideos {
+            guard let video = videosByID[match.targetID] else { continue }
+            if policy == .fillUneditedOnly && match.isTargetEdited {
+                continue
+            }
+            var changed = false
+            if match.item.rating > 0 || policy == .overwriteAll {
+                if video.rating != match.item.rating {
+                    video.rating = match.item.rating
+                    changed = true
+                }
+            }
+            if policy != .ratingsOnly, let mobileGrade = match.item.videoGrade {
+                let mappedGrade = VeyoHandoffMapper.applyVideoGrade(mobileGrade, to: video.grade)
+                if mappedGrade != video.grade {
+                    video.grade = mappedGrade
+                    changed = true
+                    for idx in updatedTimelineClips.indices where updatedTimelineClips[idx].sourceVideoID == video.id {
+                        updatedTimelineClips[idx].grade = mappedGrade
+                        timelineChanged = true
+                    }
+                }
+                let mappedRange = VeyoHandoffMapper.makeVideoClipRange(
+                    trimStartSeconds: mobileGrade.trimStartSeconds,
+                    trimEndSeconds: mobileGrade.trimEndSeconds
+                )
+                if mappedRange != video.range {
+                    video.range = mappedRange
+                    changed = true
+                }
+            }
+            if changed {
+                updatedVideoCount += 1
+                if video.id == videoWorkspace.activeVideoID {
+                    activeVideoAffected = true
+                }
+            }
+        }
+
+        if timelineChanged {
+            videoWorkspace.timeline.v1Clips = updatedTimelineClips
+        }
+
+        if updatedPhotoCount > 0 || updatedVideoCount > 0 {
+            objectWillChange.send()
+            videoWorkspace.objectWillChange.send()
+            scheduleCatalogSave()
+            if activePhotoAffected && activeModule == .develop && mediaMode == .photo {
+                scheduleRender(immediatePreview: true)
+            }
+            if activeVideoAffected && activeModule == .develop && mediaMode == .video,
+               let activeVideo = videoWorkspace.activeVideo {
+                videoWorkspace.updateActiveGrade(activeVideo.grade)
+            }
+        }
+
+        if report.matchedPhotos.count + report.matchedVideos.count > 0 {
+            self.lastMobileHandoff = MobileHandoffRecord(
+                projectName: report.projectName,
+                importedAt: Date(),
+                matchedPhotoCount: report.matchedPhotos.count,
+                matchedVideoCount: report.matchedVideos.count,
+                updatedPhotoCount: updatedPhotoCount,
+                updatedVideoCount: updatedVideoCount,
+                unmatchedCount: report.unmatchedItems.count,
+                policyRawValue: policy.rawValue
+            )
+            scheduleCatalogSave()
+            syncCurrentWorkspaceToRecentProjects()
+        }
+
+        dismissHandoffImportSheet()
+
+        if updatedPhotoCount == 0 && updatedVideoCount == 0 {
+            showToast("没有需要更新的素材（已跳过已编辑或参数一致的文件）")
+        } else {
+            var parts: [String] = []
+            if updatedPhotoCount > 0 { parts.append("\(updatedPhotoCount) 张照片") }
+            if updatedVideoCount > 0 { parts.append("\(updatedVideoCount) 段视频") }
+            showToast("已导入手机接力包：更新 \(parts.joined(separator: "、"))")
+        }
+    }
+
     func importURLs(_ urls: [URL]) {
         guard !urls.isEmpty else { return }
+        let handoffURLs = urls.filter { $0.pathExtension.lowercased() == VeyoHandoffPack.fileExtension }
+        let nonHandoffURLs = urls.filter { $0.pathExtension.lowercased() != VeyoHandoffPack.fileExtension }
+        if let firstPack = handoffURLs.first {
+            openHandoffPack(from: firstPack)
+        }
+        guard !nonHandoffURLs.isEmpty else { return }
+        let urls = nonHandoffURLs
         if !hasValidWorkspaceDirectory {
             workspaceDirectory = nil
             SidecarStore.storageDirectory = nil
@@ -3937,7 +4379,8 @@ final class AppState: ObservableObject {
             videos: videoWorkspace.videos.map { $0.toCatalogRecord() },
             activeVideoID: videoWorkspace.activeVideoID,
             mediaMode: mediaMode,
-            timeline: videoWorkspace.timeline
+            timeline: videoWorkspace.timeline,
+            lastMobileHandoff: lastMobileHandoff
         )
     }
 

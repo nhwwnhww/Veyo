@@ -7,8 +7,26 @@ struct TopBarView: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            // Left: Photo | Video Toggle, Counts & Toast
+            // Left: Projects Home, Photo | Video Toggle, Counts & Toast
             HStack(spacing: 10) {
+                Button {
+                    appState.openProjectsHome()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "square.grid.2x2")
+                            .font(.system(size: 10.5, weight: .semibold))
+                        Text("项目")
+                            .font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundColor(DevelopTheme.labelPrimary)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(DevelopTheme.surfaceSlate)
+                    .cornerRadius(5)
+                }
+                .buttonStyle(.plain)
+                .help("返回项目主页 (Cmd+Shift+P)")
+
                 // Global Plan-A Mode Switch (Photo | Video)
                 HStack(spacing: 2) {
                     ForEach(MediaMode.allCases) { mode in
@@ -92,10 +110,55 @@ struct TopBarView: View {
 
             Spacer()
 
-            // Right: Data Folder, Import & Export
+            // Right: Mobile Handoff Badge, Data Folder, Import & Export
             HStack(spacing: 8) {
+                if let handoff = appState.lastMobileHandoff {
+                    Menu {
+                        Text("来源项目：\(handoff.projectName)")
+                        Text("导入时间：\(handoff.importedAt.formatted(date: .abbreviated, time: .shortened))")
+                        Text("已应用：照片 \(handoff.updatedPhotoCount)/\(handoff.matchedPhotoCount) · 视频 \(handoff.updatedVideoCount)/\(handoff.matchedVideoCount)")
+                        if handoff.unmatchedCount > 0 {
+                            Text("未匹配：\(handoff.unmatchedCount) 项")
+                        }
+                        Divider()
+                        Button("再次导入手机接力包…") {
+                            appState.importHandoffPackViaPanel()
+                        }
+                        Button("返回项目主页") {
+                            appState.openProjectsHome()
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: "iphone.and.arrow.forward")
+                                .font(.system(size: 10, weight: .semibold))
+                            Text("手机接力 · \(handoff.totalUpdatedCount)")
+                                .font(.system(size: 11, weight: .semibold))
+                                .monospacedDigit()
+                        }
+                        .foregroundColor(Color(red: 0.56, green: 0.92, blue: 0.68))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Color(red: 0.16, green: 0.34, blue: 0.22).opacity(0.85))
+                        .cornerRadius(5)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 5)
+                                .stroke(Color(red: 0.34, green: 0.72, blue: 0.46).opacity(0.45), lineWidth: 1)
+                        )
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("最近手机接力：\(handoff.projectName)（已更新 \(handoff.totalUpdatedCount) 项）")
+                }
+
                 if let workspaceDir = appState.workspaceDirectory {
                     Menu {
+                        Button("返回项目主页") {
+                            appState.openProjectsHome()
+                        }
+                        Button("导入手机接力包…") {
+                            appState.importHandoffPackViaPanel()
+                        }
+                        Divider()
                         Button("Reveal in Finder") {
                             appState.revealWorkspaceDirectoryInFinder()
                         }
