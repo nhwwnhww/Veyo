@@ -1363,7 +1363,7 @@ final class AppState: ObservableObject {
                 self.linkedMobileProjectID = doc.linkedMobileProjectID
                 self.lastBidirectionalSyncAt = doc.lastBidirectionalSyncAt
 
-                self.thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
+                self.thumbnailSize = LibraryThumbnailZoom.clamped(doc.filterState.thumbnailSize)
 
                 let restoredItems = resolvedPhotos.map { entry in
                     PhotoItem(

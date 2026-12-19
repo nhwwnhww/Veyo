@@ -452,7 +452,7 @@ final class VideoWorkspaceState: ObservableObject {
         isRestoring = true
         videos = restoredVideos
         flagFilter = .all
-        thumbnailSize = max(120, min(340, filterState.thumbnailSize))
+        thumbnailSize = LibraryThumbnailZoom.clamped(filterState.thumbnailSize)
 
         if let savedActiveID, restoredVideos.contains(where: { $0.id == savedActiveID }) {
             activeVideoID = savedActiveID

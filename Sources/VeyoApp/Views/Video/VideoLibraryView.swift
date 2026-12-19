@@ -155,15 +155,17 @@ struct VideoLibraryView: View {
 
     private var gridContent: some View {
         let cellSize = workspace.thumbnailSize
-        let columns = [GridItem(.adaptive(minimum: cellSize, maximum: cellSize + Layout.gridMaxOffset), spacing: Layout.gridSpacing)]
+        let spacing: CGFloat = cellSize < 120 ? 8 : Layout.gridSpacing
+        let columns = [GridItem(.adaptive(minimum: cellSize, maximum: cellSize + Layout.gridMaxOffset), spacing: spacing)]
         let displayed = workspace.displayedVideos
 
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVGrid(columns: columns, spacing: Layout.gridSpacing) {
+                LazyVGrid(columns: columns, spacing: spacing) {
                     ForEach(displayed) { clip in
                         VideoLibraryCard(
                             clip: clip,
+                            cellSize: cellSize,
                             hoverScrubService: workspace.hoverScrubService,
                             isSelected: workspace.selectedVideoIDs.contains(clip.id),
                             isActive: workspace.activeVideoID == clip.id,
@@ -192,8 +194,14 @@ struct VideoLibraryView: View {
                         .id(clip.id)
                     }
                 }
-                .padding(Layout.gridPadding)
+                .padding(cellSize < 120 ? 12 : Layout.gridPadding)
             }
+            .overlay(
+                LibraryPinchZoomMonitor(
+                    thumbnailSize: $workspace.thumbnailSize,
+                    isEnabled: true
+                )
+            )
             .onChange(of: workspace.videoSortOption) { _, _ in
                 scrollActiveClipIntoView(proxy: proxy, in: workspace.displayedVideos)
             }
@@ -237,8 +245,12 @@ private struct VideoLibraryCard: View {
     }
 
     @ObservedObject var clip: VideoItem
+    let cellSize: Double
     let hoverScrubService: VideoHoverScrubService
     let isSelected: Bool
+
+    private var isCompact: Bool { cellSize < 135 }
+    private var isUltraCompact: Bool { cellSize < 105 }
     let isActive: Bool
     let onSelect: (Bool, Bool) -> Void
     let onDoubleClick: () -> Void
@@ -455,47 +467,61 @@ private struct VideoLibraryCard: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 4) {
                 Text(clip.filename)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: isCompact ? 10 : 11, weight: .medium))
                     .foregroundColor(.white)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer()
-                MediaStarRatingRow(rating: clip.rating, onSetRating: onSetRating)
+                Spacer(minLength: 2)
+                if isUltraCompact {
+                    if clip.rating > 0 {
+                        HStack(spacing: 1) {
+                            Image(systemName: "star.fill")
+                                .font(.system(size: 8))
+                            Text("\(clip.rating)")
+                                .font(.system(size: 9, weight: .semibold))
+                        }
+                        .foregroundColor(.yellow)
+                    }
+                } else {
+                    MediaStarRatingRow(rating: clip.rating, onSetRating: onSetRating)
+                }
             }
 
-            if let meta = clip.metadata {
-                HStack(spacing: 5) {
-                    Text(VideoMetadataDisplay.codecSummary(meta))
-                        .font(.system(size: 9.5, weight: .medium))
-                        .foregroundColor(DevelopTheme.labelPrimary)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 1.5)
-                        .background(Color(white: 0.22))
-                        .cornerRadius(3)
-                        .lineLimit(1)
+            if !isCompact {
+                if let meta = clip.metadata {
+                    HStack(spacing: 5) {
+                        Text(VideoMetadataDisplay.codecSummary(meta))
+                            .font(.system(size: 9.5, weight: .medium))
+                            .foregroundColor(DevelopTheme.labelPrimary)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(Color(white: 0.22))
+                            .cornerRadius(3)
+                            .lineLimit(1)
 
-                    Text(VideoMetadataDisplay.fpsLabel(meta.nominalFrameRate))
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundColor(DevelopTheme.labelSecondary)
-                        .lineLimit(1)
+                        Text(VideoMetadataDisplay.fpsLabel(meta.nominalFrameRate))
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundColor(DevelopTheme.labelSecondary)
+                            .lineLimit(1)
 
-                    Spacer(minLength: 2)
+                        Spacer(minLength: 2)
 
-                    Text("\(meta.pixelWidth)×\(meta.pixelHeight)")
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .monospacedDigit()
-                        .foregroundColor(DevelopTheme.labelMuted)
-                        .lineLimit(1)
+                        Text("\(meta.pixelWidth)×\(meta.pixelHeight)")
+                            .font(.system(size: 9.5, design: .monospaced))
+                            .monospacedDigit()
+                            .foregroundColor(DevelopTheme.labelMuted)
+                            .lineLimit(1)
+                    }
+                } else {
+                    Text("Analyzing stream…")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(white: 0.45))
                 }
-            } else {
-                Text("Analyzing stream…")
-                    .font(.system(size: 10))
-                    .foregroundColor(Color(white: 0.45))
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
+        .padding(.horizontal, isCompact ? 5 : 8)
+        .padding(.vertical, isCompact ? 4 : 6)
         .background(DevelopTheme.panelBackground)
     }
 

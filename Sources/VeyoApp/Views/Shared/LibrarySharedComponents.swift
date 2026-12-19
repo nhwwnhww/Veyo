@@ -155,9 +155,10 @@ struct LibraryFilterBar: View {
                 Image(systemName: sizeIconSystemName)
                     .font(.system(size: 10))
                     .foregroundColor(Color(white: 0.55))
-                Slider(value: $thumbnailSize, in: 120...340, step: 10)
+                Slider(value: $thumbnailSize, in: LibraryThumbnailZoom.range)
                     .frame(width: 96)
                     .controlSize(.small)
+                    .help("拖动滑块或在网格区域双指捏合缩放缩略图大小")
                 Image(systemName: sizeIconSystemName)
                     .font(.system(size: 14))
                     .foregroundColor(Color(white: 0.55))
@@ -173,6 +174,140 @@ struct LibraryFilterBar: View {
         Divider()
             .frame(height: 16)
             .background(DevelopTheme.surfaceSlate)
+    }
+}
+
+/// Shared thumbnail sizing bounds and presets for Photo and Video Media Bins.
+enum LibraryThumbnailZoom {
+    static let minSize: Double = 80
+    static let maxSize: Double = 460
+    static let range: ClosedRange<Double> = minSize...maxSize
+    static let compactPreset: Double = 160
+    static let detailPreset: Double = 340
+
+    static func clamped(_ value: Double) -> Double {
+        guard value.isFinite else { return 180 }
+        return max(minSize, min(maxSize, value))
+    }
+}
+
+/// Non-hit-testing AppKit local event monitor that adds smooth trackpad two-finger
+/// pinch-to-zoom (`.magnify`) and two-finger double-tap (`.smartMagnify`) to the
+/// Library grid without blocking clicks, context menus, hover scrub, or scrolling.
+struct LibraryPinchZoomMonitor: NSViewRepresentable {
+    @Binding var thumbnailSize: Double
+    var isEnabled: Bool = true
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(thumbnailSize: $thumbnailSize, isEnabled: isEnabled)
+    }
+
+    func makeNSView(context: Context) -> NSView {
+        let view = PassthroughPinchHostView()
+        context.coordinator.hostView = view
+        context.coordinator.installMonitorIfNeeded()
+        return view
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.hostView = nsView
+        context.coordinator.thumbnailSize = $thumbnailSize
+        context.coordinator.isEnabled = isEnabled
+        context.coordinator.installMonitorIfNeeded()
+    }
+
+    static func dismantleNSView(_ nsView: NSView, coordinator: Coordinator) {
+        coordinator.removeMonitor()
+    }
+
+    private final class PassthroughPinchHostView: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    final class Coordinator {
+        var thumbnailSize: Binding<Double>
+        var isEnabled: Bool
+        weak var hostView: NSView?
+
+        private var monitor: Any?
+        private var isPinching = false
+        private var workingSize: Double = 180
+
+        init(thumbnailSize: Binding<Double>, isEnabled: Bool) {
+            self.thumbnailSize = thumbnailSize
+            self.isEnabled = isEnabled
+        }
+
+        deinit {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+            }
+        }
+
+        func installMonitorIfNeeded() {
+            guard monitor == nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify, .smartMagnify]) { [weak self] event in
+                guard let self else { return event }
+                return self.handleEvent(event)
+            }
+        }
+
+        func removeMonitor() {
+            if let monitor {
+                NSEvent.removeMonitor(monitor)
+                self.monitor = nil
+            }
+            isPinching = false
+        }
+
+        private func handleEvent(_ event: NSEvent) -> NSEvent? {
+            guard isEnabled,
+                  let host = hostView,
+                  let window = host.window,
+                  event.window === window else {
+                return event
+            }
+
+            if let responder = window.firstResponder, responder is NSText {
+                return event
+            }
+
+            let localPoint = host.convert(event.locationInWindow, from: nil)
+            guard host.bounds.contains(localPoint) else {
+                return event
+            }
+
+            switch event.type {
+            case .magnify:
+                if event.phase == .began || !isPinching {
+                    isPinching = true
+                    workingSize = LibraryThumbnailZoom.clamped(thumbnailSize.wrappedValue)
+                }
+
+                let factor = max(0.5, min(1.5, 1.0 + Double(event.magnification) * 1.15))
+                workingSize = LibraryThumbnailZoom.clamped(workingSize * factor)
+
+                let ended = event.phase == .ended || event.phase == .cancelled
+                if ended || abs(workingSize - thumbnailSize.wrappedValue) >= 1.0 {
+                    thumbnailSize.wrappedValue = workingSize
+                }
+                if ended {
+                    isPinching = false
+                }
+                return nil
+
+            case .smartMagnify:
+                let current = thumbnailSize.wrappedValue
+                let target = current < 250 ? LibraryThumbnailZoom.detailPreset : LibraryThumbnailZoom.compactPreset
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    thumbnailSize.wrappedValue = target
+                }
+                return nil
+
+            default:
+                return event
+            }
+        }
     }
 }
 

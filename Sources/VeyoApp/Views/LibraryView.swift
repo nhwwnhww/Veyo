@@ -59,14 +59,24 @@ struct LibraryView: View {
         .background(DevelopTheme.canvasBackground)
     }
 
+    private var isPinchZoomEnabled: Bool {
+        !appState.isExportSheetPresented
+            && !appState.isDeleteConfirmationPresented
+            && !appState.isWorkspaceSetupPresented
+            && !appState.isSyncSheetPresented
+            && !appState.isHandoffImportSheetPresented
+            && !appState.isLANSyncSheetPresented
+    }
+
     private var gridContent: some View {
         let cellSize = appState.thumbnailSize
-        let columns = [GridItem(.adaptive(minimum: cellSize, maximum: cellSize + 50), spacing: 12)]
+        let spacing: CGFloat = cellSize < 120 ? 8 : 12
+        let columns = [GridItem(.adaptive(minimum: cellSize, maximum: cellSize + 50), spacing: spacing)]
         let displayed = appState.filteredPhotos
 
         return ScrollViewReader { proxy in
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 12) {
+                LazyVGrid(columns: columns, spacing: spacing) {
                     ForEach(displayed) { photo in
                         LibraryThumbnailCell(
                             photo: photo,
@@ -98,8 +108,14 @@ struct LibraryView: View {
                         .id(photo.id)
                     }
                 }
-                .padding(16)
+                .padding(cellSize < 120 ? 12 : 16)
             }
+            .overlay(
+                LibraryPinchZoomMonitor(
+                    thumbnailSize: $appState.thumbnailSize,
+                    isEnabled: isPinchZoomEnabled
+                )
+            )
             .onChange(of: appState.photoSortOption) { _, _ in
                 scrollActivePhotoIntoView(proxy: proxy, in: appState.filteredPhotos)
             }
@@ -145,6 +161,9 @@ struct LibraryThumbnailCell: View {
     let onRequestMoveToTrash: ([PhotoItem]) -> Void
     let onLocateOriginal: (PhotoItem) -> Void
 
+    private var isCompact: Bool { cellSize < 125 }
+    private var isUltraCompact: Bool { cellSize < 105 }
+
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
@@ -154,7 +173,7 @@ struct LibraryThumbnailCell: View {
                     Image(decorative: cgImage, scale: 1.0, orientation: .up)
                         .resizable()
                         .scaledToFit()
-                        .padding(6)
+                        .padding(isCompact ? 3 : 6)
                         .opacity(photo.isMissing ? 0.55 : 1.0)
                 } else if photo.isMissing {
                     VStack(spacing: 4) {
@@ -218,7 +237,7 @@ struct LibraryThumbnailCell: View {
                                 .help(photo.source?.nativeDecodeFailureReason ?? (mode == .embeddedPreview ? "Embedded preview" : "Bitmap image"))
                         }
                     }
-                    .padding(6)
+                    .padding(isCompact ? 4 : 6)
                     Spacer()
                 }
             }
@@ -230,28 +249,42 @@ struct LibraryThumbnailCell: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 4) {
                     Text(photo.filename)
-                        .font(.system(size: 11, weight: .medium))
+                        .font(.system(size: isCompact ? 10 : 11, weight: .medium))
                         .foregroundColor(.white)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    Spacer()
-                    MediaStarRatingRow(rating: photo.rating, onSetRating: onSetRating)
+                    Spacer(minLength: 2)
+                    if isUltraCompact {
+                        if photo.rating > 0 {
+                            HStack(spacing: 1) {
+                                Image(systemName: "star.fill")
+                                    .font(.system(size: 8))
+                                Text("\(photo.rating)")
+                                    .font(.system(size: 9, weight: .semibold))
+                            }
+                            .foregroundColor(.yellow)
+                        }
+                    } else {
+                        MediaStarRatingRow(rating: photo.rating, onSetRating: onSetRating)
+                    }
                 }
 
-                if let meta = photo.metadata {
-                    Text(exifSummary(meta))
-                        .font(.system(size: 10))
-                        .foregroundColor(Color(white: 0.62))
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                } else {
-                    Text("Loading metadata…")
-                        .font(.system(size: 10))
-                        .foregroundColor(Color(white: 0.45))
+                if !isCompact {
+                    if let meta = photo.metadata {
+                        Text(exifSummary(meta))
+                            .font(.system(size: 10))
+                            .foregroundColor(Color(white: 0.62))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    } else {
+                        Text("Loading metadata…")
+                            .font(.system(size: 10))
+                            .foregroundColor(Color(white: 0.45))
+                    }
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, isCompact ? 5 : 8)
+            .padding(.vertical, isCompact ? 4 : 6)
             .background(DevelopTheme.panelBackground)
         }
         .cornerRadius(6)
