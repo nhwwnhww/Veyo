@@ -1,3 +1,4 @@
+import DevelopPanels
 import EditEngine
 import SwiftUI
 
@@ -82,7 +83,7 @@ struct LANSyncSheet: View {
         }
         .padding(20)
         .frame(width: 560)
-        .background(DevelopTheme.background)
+        .background(DevelopTheme.panelBackground)
         .onAppear {
             lanSync.refreshPeers()
         }
@@ -187,7 +188,7 @@ struct LANSyncSheet: View {
                             .disabled(lanSync.isSyncing)
                         }
                         .padding(10)
-                        .background(DevelopTheme.background.opacity(0.6))
+                        .background(DevelopTheme.canvasBackground.opacity(0.6))
                         .cornerRadius(8)
                     }
                 }

@@ -99,7 +99,9 @@ final class LANSyncManager: ObservableObject {
                 }
             }
             newListener.newConnectionHandler = { [weak self] connection in
-                self?.handleIncomingConnection(connection)
+                Task { @MainActor [weak self] in
+                    self?.handleIncomingConnection(connection)
+                }
             }
             newListener.start(queue: networkQueue)
             self.listener = newListener
@@ -149,7 +151,7 @@ final class LANSyncManager: ObservableObject {
                     let (header, _) = try await LANSyncFramer.receiveFrame(from: connection)
                     switch header.kind {
                     case .hello:
-                        let myProjects = await self.buildLocalProjectSummaries()
+                        let myProjects = self.buildLocalProjectSummaries()
                         let reply = LANSyncFrameHeader(
                             kind: .hello,
                             deviceID: self.deviceID,
@@ -160,7 +162,7 @@ final class LANSyncManager: ObservableObject {
                         try await LANSyncFramer.send(header: reply, over: connection)
 
                     case .requestProjectPack:
-                        if let pack = await self.buildCurrentDesktopPack() {
+                        if let pack = self.buildCurrentDesktopPack() {
                             let reply = LANSyncFrameHeader(
                                 kind: .projectPack,
                                 deviceID: self.deviceID,
@@ -428,24 +430,30 @@ final class LANSyncManager: ObservableObject {
         )
     }
 
-    private static func waitUntilReady(_ connection: NWConnection) async throws {
+    private final class ResumeGate: @unchecked Sendable {
+        private let lock = NSLock()
+        private var resumed = false
+
+        func tryClaim() -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            guard !resumed else { return false }
+            resumed = true
+            return true
+        }
+    }
+
+    nonisolated private static func waitUntilReady(_ connection: NWConnection) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let lock = NSLock()
-            var resumed = false
+            let gate = ResumeGate()
             connection.stateUpdateHandler = { state in
-                lock.lock()
-                defer { lock.unlock() }
-                guard !resumed else { return }
                 switch state {
                 case .ready:
-                    resumed = true
-                    continuation.resume(returning: ())
+                    if gate.tryClaim() { continuation.resume(returning: ()) }
                 case .failed(let error):
-                    resumed = true
-                    continuation.resume(throwing: error)
+                    if gate.tryClaim() { continuation.resume(throwing: error) }
                 case .cancelled:
-                    resumed = true
-                    continuation.resume(throwing: LANSyncFramingError.connectionClosed)
+                    if gate.tryClaim() { continuation.resume(throwing: LANSyncFramingError.connectionClosed) }
                 default:
                     break
                 }
