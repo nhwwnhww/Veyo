@@ -1665,7 +1665,7 @@ final class AppState: ObservableObject {
     private func syncCurrentWorkspaceToRecentProjects() {
         guard let dir = workspaceDirectory?.standardizedFileURL else { return }
         let ratedCount = photos.filter { $0.rating > 0 }.count + videoWorkspace.videos.filter { $0.rating > 0 }.count
-        let editedCount = photos.filter { !$0.params.isDefault }.count + videoWorkspace.videos.filter { !$0.grade.isDefault }.count
+        let editedCount = photos.filter { !$0.settings.isDefault }.count + videoWorkspace.videos.filter { !$0.grade.isDefault }.count
         let coverPhotoID = activePhotoID ?? photos.first?.id
 
         let summary = CatalogQuickSummary(
@@ -1915,7 +1915,7 @@ final class AppState: ObservableObject {
                 matchedVideoCount: report.matchedVideos.count,
                 updatedPhotoCount: updatedPhotoCount,
                 updatedVideoCount: updatedVideoCount,
-                unmatchedCount: report.unmatchedItems.count,
+                unmatchedCount: report.unmatchedFilenames.count + report.ambiguousFilenames.count,
                 policyRawValue: policy.rawValue
             )
             scheduleCatalogSave()
