@@ -9,6 +9,10 @@ struct ProjectsHomeView: View {
     @State private var searchText: String = ""
     @State private var selectedFilter: ProjectFilter = .all
     @State private var isNewProjectSheetPresented: Bool = false
+    @State private var selectedProjectPaths: Set<String> = []
+    @State private var selectionAnchorPath: String? = nil
+    @State private var isBatchRemoveConfirmationPresented: Bool = false
+    @FocusState private var isSearchFieldFocused: Bool
 
     enum ProjectFilter: String, CaseIterable, Identifiable {
         case all = "全部项目"
@@ -34,6 +38,10 @@ struct ProjectsHomeView: View {
         }
     }
 
+    private var selectedProjects: [RecentProjectRecord] {
+        filteredProjects.filter { selectedProjectPaths.contains($0.path) }
+    }
+
     private var handoffProjectCount: Int {
         appState.recentProjects.filter { $0.lastMobileHandoff != nil }.count
     }
@@ -51,6 +59,10 @@ struct ProjectsHomeView: View {
 
             toolbarRow
 
+            if !selectedProjects.isEmpty {
+                selectionActionBar
+            }
+
             if filteredProjects.isEmpty {
                 emptyStateView
             } else {
@@ -61,7 +73,15 @@ struct ProjectsHomeView: View {
                                 project: project,
                                 coverImage: appState.projectCoverThumbnails[project.path],
                                 isCurrentWorkspace: appState.workspaceDirectory?.standardizedFileURL.path == project.path,
+                                isSelected: selectedProjectPaths.contains(project.path),
+                                onSelect: {
+                                    isSearchFieldFocused = false
+                                    handleProjectClick(project)
+                                },
                                 onOpen: {
+                                    isSearchFieldFocused = false
+                                    selectedProjectPaths = [project.path]
+                                    selectionAnchorPath = project.path
                                     appState.openRecentProject(project)
                                 },
                                 onImportHandoff: {
@@ -71,6 +91,10 @@ struct ProjectsHomeView: View {
                                     appState.revealRecentProjectInFinder(project)
                                 },
                                 onRemove: {
+                                    selectedProjectPaths.remove(project.path)
+                                    if selectionAnchorPath == project.path {
+                                        selectionAnchorPath = nil
+                                    }
                                     appState.removeRecentProject(project)
                                 }
                             )
@@ -80,16 +104,152 @@ struct ProjectsHomeView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 32)
                 }
+                .background(
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            isSearchFieldFocused = false
+                            clearSelection()
+                        }
+                )
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DevelopTheme.canvasBackground)
+        .background(keyboardShortcutsLayer)
         .onAppear {
             appState.refreshRecentProjectsMetadata()
+        }
+        .onChange(of: filteredProjects.map(\.path)) { _, visiblePaths in
+            let visibleSet = Set(visiblePaths)
+            let pruned = selectedProjectPaths.intersection(visibleSet)
+            if pruned != selectedProjectPaths {
+                selectedProjectPaths = pruned
+            }
+            if let anchor = selectionAnchorPath, !visibleSet.contains(anchor) {
+                selectionAnchorPath = nil
+            }
         }
         .sheet(isPresented: $isNewProjectSheetPresented) {
             NewProjectSheet(appState: appState)
         }
+        .alert(
+            selectedProjects.count == 1
+                ? "从最近列表移除「\(selectedProjects[0].name)」？"
+                : "从最近列表移除 \(selectedProjects.count) 个项目？",
+            isPresented: $isBatchRemoveConfirmationPresented
+        ) {
+            Button("取消", role: .cancel) {}
+            Button("确认移除", role: .destructive) {
+                removeSelectedProjects()
+            }
+        } message: {
+            Text("仅会从 Veyo 的最近项目列表中移除，不会删除本地项目文件夹或原始素材文件。")
+        }
+    }
+
+    @ViewBuilder
+    private var keyboardShortcutsLayer: some View {
+        if !isSearchFieldFocused && !isNewProjectSheetPresented {
+            ZStack {
+                Button("") {
+                    selectAllVisibleProjects()
+                }
+                .keyboardShortcut("a", modifiers: .command)
+                .disabled(filteredProjects.isEmpty)
+
+                Button("") {
+                    clearSelection()
+                }
+                .keyboardShortcut(.escape, modifiers: [])
+                .disabled(selectedProjects.isEmpty)
+
+                Button("") {
+                    if selectedProjects.count == 1, !selectedProjects[0].isMissingDirectory {
+                        appState.openRecentProject(selectedProjects[0])
+                    }
+                }
+                .keyboardShortcut(.return, modifiers: [])
+                .disabled(selectedProjects.count != 1 || selectedProjects.first?.isMissingDirectory == true)
+
+                Button("") {
+                    if !selectedProjects.isEmpty {
+                        isBatchRemoveConfirmationPresented = true
+                    }
+                }
+                .keyboardShortcut(.delete, modifiers: [])
+                .disabled(selectedProjects.isEmpty)
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0)
+            .allowsHitTesting(false)
+        }
+    }
+
+    private func handleProjectClick(_ project: RecentProjectRecord) {
+        let modifiers = NSEvent.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if modifiers.contains(.shift) {
+            let visiblePaths = filteredProjects.map(\.path)
+            guard let clickedIndex = visiblePaths.firstIndex(of: project.path) else {
+                selectedProjectPaths = [project.path]
+                selectionAnchorPath = project.path
+                return
+            }
+            let anchorIndex: Int = {
+                if let anchor = selectionAnchorPath,
+                   let idx = visiblePaths.firstIndex(of: anchor) {
+                    return idx
+                }
+                if let firstSelected = visiblePaths.firstIndex(where: { selectedProjectPaths.contains($0) }) {
+                    return firstSelected
+                }
+                return clickedIndex
+            }()
+            let lower = min(anchorIndex, clickedIndex)
+            let upper = max(anchorIndex, clickedIndex)
+            let rangePaths = Set(visiblePaths[lower...upper])
+            if modifiers.contains(.command) {
+                selectedProjectPaths.formUnion(rangePaths)
+            } else {
+                selectedProjectPaths = rangePaths
+            }
+            if selectionAnchorPath == nil {
+                selectionAnchorPath = visiblePaths[anchorIndex]
+            }
+        } else if modifiers.contains(.command) {
+            if selectedProjectPaths.contains(project.path) {
+                selectedProjectPaths.remove(project.path)
+            } else {
+                selectedProjectPaths.insert(project.path)
+            }
+            selectionAnchorPath = project.path
+        } else {
+            selectedProjectPaths = [project.path]
+            selectionAnchorPath = project.path
+        }
+    }
+
+    private func selectAllVisibleProjects() {
+        let visiblePaths = filteredProjects.map(\.path)
+        selectedProjectPaths = Set(visiblePaths)
+        if selectionAnchorPath == nil {
+            selectionAnchorPath = visiblePaths.first
+        }
+    }
+
+    private func clearSelection() {
+        selectedProjectPaths.removeAll()
+        selectionAnchorPath = nil
+    }
+
+    private func removeSelectedProjects() {
+        let targets = selectedProjects
+        guard !targets.isEmpty else { return }
+        for project in targets {
+            appState.removeRecentProject(project)
+        }
+        clearSelection()
+        appState.showToast("已从最近列表移除 \(targets.count) 个项目")
     }
 
     private var headerBar: some View {
@@ -252,6 +412,14 @@ struct ProjectsHomeView: View {
                 }
             }
 
+            if selectedProjects.isEmpty && !filteredProjects.isEmpty {
+                Text("单击选择 · 双击打开 · ⇧ 连选 · ⌘ 多选")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelMuted)
+                    .lineLimit(1)
+                    .padding(.leading, 6)
+            }
+
             Spacer()
 
             HStack(spacing: 6) {
@@ -263,6 +431,7 @@ struct ProjectsHomeView: View {
                     .font(.system(size: 12))
                     .foregroundColor(DevelopTheme.labelPrimary)
                     .frame(width: 240)
+                    .focused($isSearchFieldFocused)
                 if !searchText.isEmpty {
                     Button {
                         searchText = ""
@@ -302,6 +471,88 @@ struct ProjectsHomeView: View {
         }
         .padding(.horizontal, 28)
         .padding(.vertical, 14)
+    }
+
+    private var selectionActionBar: some View {
+        HStack(spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 13))
+                    .foregroundColor(DevelopTheme.accent)
+                Text("已选择 \(selectedProjects.count) 个项目")
+                    .font(.system(size: 12.5, weight: .semibold))
+                    .foregroundColor(DevelopTheme.labelPrimary)
+                Text("双击打开 · ⇧ 连选 · ⌘ 多选")
+                    .font(.system(size: 11))
+                    .foregroundColor(DevelopTheme.labelMuted)
+            }
+
+            Spacer()
+
+            if selectedProjects.count == 1, let single = selectedProjects.first {
+                Button {
+                    appState.openRecentProject(single)
+                } label: {
+                    Label("打开项目", systemImage: "folder.fill")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background(DevelopTheme.surfaceSlate)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .disabled(single.isMissingDirectory)
+            }
+
+            if selectedProjects.count < filteredProjects.count {
+                Button("全选 (\(filteredProjects.count))") {
+                    selectAllVisibleProjects()
+                }
+                .font(.system(size: 12, weight: .medium))
+                .foregroundColor(DevelopTheme.labelSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .background(DevelopTheme.surfaceSlate.opacity(0.65))
+                .cornerRadius(6)
+                .buttonStyle(.plain)
+            }
+
+            Button {
+                isBatchRemoveConfirmationPresented = true
+            } label: {
+                Label("批量移除 (\(selectedProjects.count))", systemImage: "trash")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 5)
+                    .background(Color.red.opacity(0.82))
+                    .cornerRadius(6)
+            }
+            .buttonStyle(.plain)
+            .help("从最近项目列表中批量移除所选项目（不会删除本地文件）")
+
+            Button("取消选择") {
+                clearSelection()
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundColor(DevelopTheme.labelSecondary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(DevelopTheme.surfaceSlate.opacity(0.45))
+            .cornerRadius(6)
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 9)
+        .background(DevelopTheme.panelBackground)
+        .cornerRadius(8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 8)
+                .stroke(DevelopTheme.accent.opacity(0.45), lineWidth: 1)
+        )
+        .padding(.horizontal, 28)
+        .padding(.bottom, 6)
     }
 
     private var emptyStateView: some View {
@@ -368,12 +619,30 @@ private struct ProjectCardView: View {
     let project: RecentProjectRecord
     let coverImage: CGImage?
     let isCurrentWorkspace: Bool
+    let isSelected: Bool
+    let onSelect: () -> Void
     let onOpen: () -> Void
     let onImportHandoff: () -> Void
     let onRevealInFinder: () -> Void
     let onRemove: () -> Void
 
     @State private var isHovering: Bool = false
+
+    private var cardBorderColor: Color {
+        if isSelected {
+            return DevelopTheme.accent
+        }
+        if isCurrentWorkspace {
+            return DevelopTheme.accent.opacity(0.45)
+        }
+        return isHovering ? DevelopTheme.labelMuted.opacity(0.55) : DevelopTheme.surfaceSlate
+    }
+
+    private var cardBorderWidth: CGFloat {
+        if isSelected { return 2 }
+        if isCurrentWorkspace { return 1.25 }
+        return 1
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -435,22 +704,33 @@ private struct ProjectCardView: View {
             }
             .padding(14)
         }
-        .background(DevelopTheme.panelBackground)
+        .background(
+            ZStack {
+                DevelopTheme.panelBackground
+                if isSelected {
+                    DevelopTheme.accent.opacity(0.08)
+                }
+            }
+        )
         .cornerRadius(12)
         .overlay(
             RoundedRectangle(cornerRadius: 12)
-                .stroke(
-                    isCurrentWorkspace
-                        ? DevelopTheme.accent.opacity(0.85)
-                        : (isHovering ? DevelopTheme.labelMuted.opacity(0.55) : DevelopTheme.surfaceSlate),
-                    lineWidth: isCurrentWorkspace ? 1.5 : 1
-                )
+                .stroke(cardBorderColor, lineWidth: cardBorderWidth)
+        )
+        .shadow(
+            color: isSelected ? DevelopTheme.accent.opacity(0.22) : .clear,
+            radius: isSelected ? 8 : 0,
+            x: 0,
+            y: 2
         )
         .contentShape(Rectangle())
-        .onTapGesture {
+        .onTapGesture(count: 2) {
             if !project.isMissingDirectory {
                 onOpen()
             }
+        }
+        .onTapGesture(count: 1) {
+            onSelect()
         }
         .onHover { hovering in
             isHovering = hovering
@@ -492,6 +772,13 @@ private struct ProjectCardView: View {
             .clipped()
 
             HStack(spacing: 6) {
+                if isSelected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundColor(DevelopTheme.accent)
+                        .background(Circle().fill(Color.black.opacity(0.55)).padding(1))
+                }
+
                 if isCurrentWorkspace {
                     Text("当前打开")
                         .font(.system(size: 10.5, weight: .semibold))
