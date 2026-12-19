@@ -41,8 +41,8 @@ private struct VideoTimelineContent: View {
         static let trackSpacing: CGFloat = 4
         static let buttonCornerRadius: CGFloat = 4
         static let trimHandleWidth: CGFloat = 8
-        static let minZoomPPS: CGFloat = 20
-        static let maxZoomPPS: CGFloat = 180
+        static let minZoomPPS: CGFloat = 8
+        static let maxZoomPPS: CGFloat = 400
         static let defaultZoomPPS: CGFloat = 60
         static let minClipWidth: CGFloat = 26
         static let rulerCoordinateSpace = "prTimelineRulerSpace"
@@ -53,6 +53,9 @@ private struct VideoTimelineContent: View {
     @ObservedObject var player: VideoPlayerController
 
     @State private var pixelsPerSecond: CGFloat = Layout.defaultZoomPPS
+    @State private var lastViewportWidth: CGFloat = 600
+    @State private var scrollRequestID: Int = 0
+    @State private var requestedScrollX: CGFloat? = nil
     @State private var isScrubbing = false
     @State private var scrubSeconds: Double = 0
     @State private var isDropTargeted = false
@@ -274,7 +277,20 @@ private struct VideoTimelineContent: View {
             Slider(value: $pixelsPerSecond, in: Layout.minZoomPPS...Layout.maxZoomPPS)
                 .frame(width: 64)
                 .controlSize(.mini)
-                .help("Timeline Zoom")
+                .help("Timeline Zoom (支持触控板双指捏合 / Option+滚轮)")
+            Button {
+                fitTimelineToViewport()
+            } label: {
+                Text("适应")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 18)
+                    .background(DevelopTheme.sectionHeaderBackground)
+                    .cornerRadius(Layout.buttonCornerRadius)
+            }
+            .buttonStyle(.plain)
+            .help("缩放时间轴以完整显示全片")
 
             Divider().frame(height: 14).background(DevelopTheme.border).padding(.horizontal, 2)
 
@@ -590,13 +606,72 @@ private struct VideoTimelineContent: View {
                 }
                 .coordinateSpace(name: Layout.tracksCoordinateSpace)
                 .frame(width: contentWidth)
+                .background(
+                    TimelinePinchZoomBridge(
+                        onMagnify: { delta, anchorX, vpW, scrollView in
+                            handleTimelinePinchZoom(
+                                delta: delta,
+                                anchorXInViewport: anchorX,
+                                viewportWidth: vpW,
+                                scrollView: scrollView
+                            )
+                        },
+                        scrollRequestID: scrollRequestID,
+                        requestedScrollX: requestedScrollX
+                    )
+                )
             }
             .background(Color(white: 0.095))
+            .onAppear {
+                lastViewportWidth = viewportGeo.size.width
+            }
+            .onChange(of: viewportGeo.size.width) { _, newW in
+                lastViewportWidth = newW
+            }
             .onDrop(of: [.plainText, .fileURL], isTargeted: $isDropTargeted) { providers, location in
                 handleDrop(providers: providers, dropX: location.x, clips: clips)
             }
         }
         .frame(height: Layout.rulerHeight + v1Height + a1Height + Layout.footerRowHeight + Layout.trackSpacing * 3 + CGFloat(extraTracks.count) * (extraHeight + Layout.trackSpacing))
+    }
+
+    private func handleTimelinePinchZoom(
+        delta: Double,
+        anchorXInViewport: CGFloat,
+        viewportWidth: CGFloat,
+        scrollView: NSScrollView?
+    ) {
+        let oldPPS = max(Layout.minZoomPPS, pixelsPerSecond)
+        let factor = CGFloat(exp(delta * 1.15))
+        let newPPS = min(Layout.maxZoomPPS, max(Layout.minZoomPPS, oldPPS * factor))
+        guard abs(newPPS - oldPPS) > 0.01 else { return }
+
+        let currentScrollX = scrollView?.contentView.bounds.origin.x ?? 0
+        let anchorSeconds = Double(max(0, currentScrollX + anchorXInViewport) / oldPPS)
+
+        pixelsPerSecond = newPPS
+
+        if let scrollView {
+            let newContentW = max(viewportWidth, CGFloat(effectiveDuration) * newPPS + 160)
+            let maxScrollX = max(0, newContentW - viewportWidth)
+            let desiredScrollX = min(max(CGFloat(anchorSeconds) * newPPS - anchorXInViewport, 0), maxScrollX)
+            DispatchQueue.main.async {
+                let y = scrollView.contentView.bounds.origin.y
+                scrollView.contentView.scroll(to: NSPoint(x: desiredScrollX, y: y))
+                scrollView.reflectScrolledClipView(scrollView.contentView)
+            }
+        }
+    }
+
+    private func fitTimelineToViewport() {
+        let dur = max(0.5, effectiveDuration)
+        let usableWidth = max(120, lastViewportWidth - 40)
+        let targetPPS = min(Layout.maxZoomPPS, max(Layout.minZoomPPS, usableWidth / CGFloat(dur)))
+        withAnimation(.easeOut(duration: 0.16)) {
+            pixelsPerSecond = targetPPS
+        }
+        requestedScrollX = 0
+        scrollRequestID += 1
     }
 
     private var marqueeRect: CGRect? {
@@ -610,7 +685,14 @@ private struct VideoTimelineContent: View {
     }
 
     private func rulerStrip(contentWidth: CGFloat) -> some View {
-        let stepSeconds: Double = pixelsPerSecond >= 90 ? 1.0 : (pixelsPerSecond >= 45 ? 2.0 : 5.0)
+        let stepSeconds: Double = {
+            if pixelsPerSecond >= 260 { return 0.25 }
+            if pixelsPerSecond >= 140 { return 0.5 }
+            if pixelsPerSecond >= 70 { return 1.0 }
+            if pixelsPerSecond >= 32 { return 2.0 }
+            if pixelsPerSecond >= 14 { return 5.0 }
+            return 10.0
+        }()
         let tickCount = max(1, Int(ceil(Double(contentWidth) / (Double(pixelsPerSecond) * stepSeconds))))
 
         return ZStack(alignment: .leading) {
@@ -619,10 +701,18 @@ private struct VideoTimelineContent: View {
             ForEach(0..<tickCount, id: \.self) { idx in
                 let sec = Double(idx) * stepSeconds
                 let x = CGFloat(sec) * pixelsPerSecond
+                let isSubSecond = stepSeconds < 1.0 && abs(sec - sec.rounded()) > 0.01
+                let labelText: String = {
+                    if isSubSecond {
+                        let frac = sec - floor(sec)
+                        return String(format: ".%02d", Int((frac * 100).rounded()))
+                    }
+                    return VideoMetadataDisplay.shortDuration(sec)
+                }()
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(VideoMetadataDisplay.shortDuration(sec))
-                        .font(.system(size: 8.5, design: .monospaced))
-                        .foregroundStyle(DevelopTheme.labelMuted)
+                    Text(labelText)
+                        .font(.system(size: isSubSecond ? 7.5 : 8.5, design: .monospaced))
+                        .foregroundStyle(isSubSecond ? DevelopTheme.labelMuted.opacity(0.65) : DevelopTheme.labelMuted)
                         .offset(x: 3)
                     Spacer(minLength: 0)
                     Rectangle()
@@ -1536,5 +1626,195 @@ private struct TrianglePlayheadCap: Shape {
         path.addLine(to: CGPoint(x: rect.minX, y: rect.height * 0.55))
         path.closeSubpath()
         return path
+    }
+}
+
+// MARK: - Shared Native ScrollView Pinch-to-Zoom & Scroll-Sync Bridge (Edit & Color Timelines)
+
+/// Placed inside a SwiftUI `ScrollView(.horizontal)` content view so macOS `NSScrollView`
+/// natively handles two-finger horizontal trackpad scrolling with inertia & rubber-banding,
+/// while trackpad pinch (`.magnify`) and `Option + scrollWheel` perform cursor-anchored zooming.
+struct TimelinePinchZoomBridge: NSViewRepresentable {
+    let onMagnify: (_ delta: Double, _ anchorXInViewport: CGFloat, _ viewportWidth: CGFloat, _ scrollView: NSScrollView?) -> Void
+    var onScrollOffsetChanged: ((_ offsetX: CGFloat, _ viewportWidth: CGFloat) -> Void)? = nil
+    var scrollRequestID: Int = 0
+    var requestedScrollX: CGFloat? = nil
+
+    func makeNSView(context: Context) -> TimelinePinchZoomHostView {
+        let view = TimelinePinchZoomHostView()
+        view.onMagnify = onMagnify
+        view.onScrollOffsetChanged = onScrollOffsetChanged
+        return view
+    }
+
+    func updateNSView(_ nsView: TimelinePinchZoomHostView, context: Context) {
+        nsView.onMagnify = onMagnify
+        nsView.onScrollOffsetChanged = onScrollOffsetChanged
+        nsView.attachScrollObserverIfNeeded()
+        nsView.applyScrollRequestIfNeeded(requestID: scrollRequestID, targetX: requestedScrollX)
+    }
+}
+
+@MainActor
+final class TimelinePinchZoomHostView: NSView {
+    var onMagnify: ((_ delta: Double, _ anchorXInViewport: CGFloat, _ viewportWidth: CGFloat, _ scrollView: NSScrollView?) -> Void)?
+    var onScrollOffsetChanged: ((_ offsetX: CGFloat, _ viewportWidth: CGFloat) -> Void)?
+
+    private nonisolated(unsafe) var eventMonitor: Any?
+    private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
+    private weak var observedClipView: NSClipView?
+    private var lastHandledScrollRequestID: Int = 0
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        translatesAutoresizingMaskIntoConstraints = false
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // Never block SwiftUI clicks, drags, or native ScrollView panning.
+        nil
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            installEventMonitorIfNeeded()
+            attachScrollObserverIfNeeded()
+        } else {
+            teardownMonitors()
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            teardownMonitors()
+        }
+    }
+
+    deinit {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+        if let observer = boundsObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
+    }
+
+    private func resolvedScrollView() -> NSScrollView? {
+        enclosingScrollView
+    }
+
+    func attachScrollObserverIfNeeded() {
+        guard onScrollOffsetChanged != nil,
+              let scrollView = resolvedScrollView() else {
+            return
+        }
+        let clipView = scrollView.contentView
+        if observedClipView === clipView, boundsObserver != nil {
+            return
+        }
+        if let existing = boundsObserver {
+            NotificationCenter.default.removeObserver(existing)
+            boundsObserver = nil
+        }
+        clipView.postsBoundsChangedNotifications = true
+        observedClipView = clipView
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: clipView,
+            queue: .main
+        ) { [weak self, weak clipView] _ in
+            MainActor.assumeIsolated {
+                guard let self, let clipView else { return }
+                self.onScrollOffsetChanged?(clipView.bounds.origin.x, max(1, clipView.bounds.width))
+            }
+        }
+    }
+
+    func applyScrollRequestIfNeeded(requestID: Int, targetX: CGFloat?) {
+        guard requestID != lastHandledScrollRequestID, let targetX else { return }
+        lastHandledScrollRequestID = requestID
+        guard let scrollView = resolvedScrollView() else { return }
+        DispatchQueue.main.async { [weak scrollView] in
+            guard let scrollView else { return }
+            let docWidth = scrollView.documentView?.bounds.width ?? 0
+            let vpWidth = scrollView.contentView.bounds.width
+            let maxScrollX = max(0, docWidth - vpWidth)
+            let clampedX = min(max(targetX, 0), maxScrollX)
+            let y = scrollView.contentView.bounds.origin.y
+            scrollView.contentView.scroll(to: NSPoint(x: clampedX, y: y))
+            scrollView.reflectScrolledClipView(scrollView.contentView)
+        }
+    }
+
+    private func installEventMonitorIfNeeded() {
+        guard eventMonitor == nil else { return }
+        eventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.magnify, .scrollWheel]) { [weak self] event in
+            guard let self else { return event }
+            return MainActor.assumeIsolated {
+                self.handleLocalEvent(event)
+            }
+        }
+    }
+
+    private func handleLocalEvent(_ event: NSEvent) -> NSEvent? {
+        guard let window = self.window, event.window === window else {
+            return event
+        }
+        let scrollView = resolvedScrollView()
+        let hitView: NSView = scrollView ?? self
+        let pointInHitView = hitView.convert(event.locationInWindow, from: nil)
+        guard hitView.bounds.contains(pointInHitView) else {
+            return event
+        }
+
+        let viewportWidth = max(1, scrollView?.contentView.bounds.width ?? hitView.bounds.width)
+        let anchorX: CGFloat = {
+            if let clipView = scrollView?.contentView {
+                let ptInClip = clipView.convert(event.locationInWindow, from: nil)
+                return min(max(ptInClip.x - clipView.bounds.origin.x, 0), viewportWidth)
+            }
+            return min(max(pointInHitView.x, 0), viewportWidth)
+        }()
+
+        switch event.type {
+        case .magnify:
+            let delta = Double(event.magnification)
+            guard abs(delta) > 0.0001 else { return nil }
+            onMagnify?(delta, anchorX, viewportWidth, scrollView)
+            return nil
+
+        case .scrollWheel:
+            // Leave normal two-finger horizontal scroll completely untouched for native NSScrollView.
+            guard event.modifierFlags.contains(.option) else {
+                return event
+            }
+            let rawY = Double(event.scrollingDeltaY)
+            guard abs(rawY) > 0.001 else { return nil }
+            let delta = event.hasPreciseScrollingDeltas ? (rawY * 0.008) : (rawY * 0.06)
+            onMagnify?(delta, anchorX, viewportWidth, scrollView)
+            return nil
+
+        default:
+            return event
+        }
+    }
+
+    private func teardownMonitors() {
+        if let monitor = eventMonitor {
+            NSEvent.removeMonitor(monitor)
+            eventMonitor = nil
+        }
+        if let observer = boundsObserver {
+            NotificationCenter.default.removeObserver(observer)
+            boundsObserver = nil
+        }
+        observedClipView = nil
     }
 }
