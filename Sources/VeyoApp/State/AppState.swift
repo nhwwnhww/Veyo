@@ -1848,20 +1848,7 @@ final class AppState: ObservableObject {
         Task { @MainActor [weak self] in
             guard let self else { return }
             let matchedURLs: [URL] = await Task.detached(priority: .userInitiated) {
-                var found: [URL] = []
-                let keys: [URLResourceKey] = [.isRegularFileKey]
-                if let enumerator = FileManager.default.enumerator(
-                    at: folderURL,
-                    includingPropertiesForKeys: keys,
-                    options: [.skipsHiddenFiles]
-                ) {
-                    for case let fileURL as URL in enumerator {
-                        if targetNames.contains(fileURL.lastPathComponent.lowercased()) {
-                            found.append(fileURL)
-                        }
-                    }
-                }
-                return found
+                Self.scanMatchingMediaFiles(in: folderURL, targetNames: targetNames)
             }.value
 
             guard !matchedURLs.isEmpty else {
@@ -1873,6 +1860,23 @@ final class AppState: ObservableObject {
             self.rebuildPendingHandoffReport()
             self.showToast("已自动 Link \(matchedURLs.count) 个原片文件")
         }
+    }
+
+    nonisolated private static func scanMatchingMediaFiles(in folderURL: URL, targetNames: Set<String>) -> [URL] {
+        var found: [URL] = []
+        let keys: [URLResourceKey] = [.isRegularFileKey]
+        if let enumerator = FileManager.default.enumerator(
+            at: folderURL,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) {
+            for case let fileURL as URL in enumerator {
+                if targetNames.contains(fileURL.lastPathComponent.lowercased()) {
+                    found.append(fileURL)
+                }
+            }
+        }
+        return found
     }
 
     func pullUnmatchedOriginalsFromLANPeer(starredOnly: Bool) {
