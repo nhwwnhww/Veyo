@@ -1663,6 +1663,7 @@ final class TimelinePinchZoomHostView: NSView {
     private nonisolated(unsafe) var eventMonitor: Any?
     private nonisolated(unsafe) var boundsObserver: NSObjectProtocol?
     private weak var observedClipView: NSClipView?
+    private weak var registeredExclusionView: NSView?
     private var lastHandledScrollRequestID: Int = 0
 
     override init(frame frameRect: NSRect) {
@@ -1685,6 +1686,7 @@ final class TimelinePinchZoomHostView: NSView {
         if window != nil {
             installEventMonitorIfNeeded()
             attachScrollObserverIfNeeded()
+            registerScrollExclusionIfNeeded()
         } else {
             teardownMonitors()
         }
@@ -1710,7 +1712,18 @@ final class TimelinePinchZoomHostView: NSView {
         enclosingScrollView
     }
 
+    private func registerScrollExclusionIfNeeded() {
+        let target: NSView = resolvedScrollView() ?? self
+        if registeredExclusionView === target { return }
+        if let prev = registeredExclusionView {
+            TrackpadScrubRouter.shared.unregisterScrollExclusion(prev)
+        }
+        registeredExclusionView = target
+        TrackpadScrubRouter.shared.registerScrollExclusion(target)
+    }
+
     func attachScrollObserverIfNeeded() {
+        registerScrollExclusionIfNeeded()
         guard onScrollOffsetChanged != nil,
               let scrollView = resolvedScrollView() else {
             return
@@ -1791,14 +1804,37 @@ final class TimelinePinchZoomHostView: NSView {
             return nil
 
         case .scrollWheel:
-            // Leave normal two-finger horizontal scroll completely untouched for native NSScrollView.
-            guard event.modifierFlags.contains(.option) else {
+            if event.modifierFlags.contains(.option) {
+                let rawY = Double(event.scrollingDeltaY)
+                guard abs(rawY) > 0.001 else { return nil }
+                let delta = event.hasPreciseScrollingDeltas ? (rawY * 0.008) : (rawY * 0.06)
+                onMagnify?(delta, anchorX, viewportWidth, scrollView)
+                return nil
+            }
+
+            // Directly drive horizontal scrolling on the enclosing NSScrollView and consume
+            // horizontal swipes so no slider scrub monitor (e.g. Gamma/Lift/Gain) can steal them.
+            let rawX = event.scrollingDeltaX
+            let rawY = event.scrollingDeltaY
+            let isHorizontalIntent = abs(rawX) > 0.001 && abs(rawX) >= abs(rawY) * 0.85
+            guard isHorizontalIntent else {
                 return event
             }
-            let rawY = Double(event.scrollingDeltaY)
-            guard abs(rawY) > 0.001 else { return nil }
-            let delta = event.hasPreciseScrollingDeltas ? (rawY * 0.008) : (rawY * 0.06)
-            onMagnify?(delta, anchorX, viewportWidth, scrollView)
+
+            if let scrollView {
+                let docWidth = scrollView.documentView?.bounds.width ?? 0
+                let vpWidth = scrollView.contentView.bounds.width
+                let maxScrollX = max(0, docWidth - vpWidth)
+                if maxScrollX > 0.5 {
+                    let scale: CGFloat = event.hasPreciseScrollingDeltas ? 1.0 : 12.0
+                    let currentX = scrollView.contentView.bounds.origin.x
+                    let nextX = min(max(currentX - rawX * scale, 0), maxScrollX)
+                    let y = scrollView.contentView.bounds.origin.y
+                    scrollView.contentView.scroll(to: NSPoint(x: nextX, y: y))
+                    scrollView.reflectScrolledClipView(scrollView.contentView)
+                    onScrollOffsetChanged?(nextX, max(1, vpWidth))
+                }
+            }
             return nil
 
         default:
@@ -1814,6 +1850,10 @@ final class TimelinePinchZoomHostView: NSView {
         if let observer = boundsObserver {
             NotificationCenter.default.removeObserver(observer)
             boundsObserver = nil
+        }
+        if let prev = registeredExclusionView {
+            TrackpadScrubRouter.shared.unregisterScrollExclusion(prev)
+            registeredExclusionView = nil
         }
         observedClipView = nil
     }

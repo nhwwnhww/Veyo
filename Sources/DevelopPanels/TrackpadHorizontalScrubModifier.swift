@@ -8,6 +8,7 @@ public final class TrackpadScrubRouter {
     public static let shared = TrackpadScrubRouter()
 
     private let hosts = NSHashTable<TrackpadScrubHostView>.weakObjects()
+    private let scrollExclusionViews = NSHashTable<NSView>.weakObjects()
     private weak var activeScrubHost: TrackpadScrubHostView?
     private weak var activeCursorHost: TrackpadScrubHostView?
     nonisolated(unsafe) private var scrollMonitor: Any?
@@ -26,6 +27,30 @@ public final class TrackpadScrubRouter {
         guard let active = activeScrubHost else { return }
         activeScrubHost = nil
         active.endScrubSessionIfNeeded()
+    }
+
+    /// Registers a view region (such as a horizontally scrollable timeline) where
+    /// two-finger `.scrollWheel` events must never be hijacked by slider scrubbing.
+    public func registerScrollExclusion(_ view: NSView) {
+        if !scrollExclusionViews.contains(view) {
+            scrollExclusionViews.add(view)
+        }
+    }
+
+    public func unregisterScrollExclusion(_ view: NSView) {
+        scrollExclusionViews.remove(view)
+    }
+
+    private func isPointInScrollExclusion(in window: NSWindow, windowLocation: NSPoint) -> Bool {
+        for view in scrollExclusionViews.allObjects {
+            guard view.window === window, !view.isHiddenOrHasHiddenAncestor else { continue }
+            let localPt = view.convert(windowLocation, from: nil)
+            let activeRect = view.visibleRect
+            if !activeRect.isEmpty && view.bounds.contains(localPt) && activeRect.contains(localPt) {
+                return true
+            }
+        }
+        return false
     }
 
     func register(_ host: TrackpadScrubHostView) {
@@ -113,12 +138,24 @@ public final class TrackpadScrubRouter {
         }
         guard let eventWindow = event.window else { return event }
 
+        // Never hijack scrollWheel events when the cursor is over a registered timeline/scroll region.
+        if isPointInScrollExclusion(in: eventWindow, windowLocation: event.locationInWindow) {
+            endActiveScrubIfNeeded()
+            return event
+        }
+
         let sample = Self.makeSample(from: event)
 
         // Route directly to the active scrubbing host until gesture ends so slight finger drift
-        // doesn't hop to a neighbor slider mid-drag.
+        // doesn't hop to a neighbor slider mid-drag. If a new gesture begins outside the host,
+        // immediately release the previous host so it never steals unrelated swipes.
         if let active = activeScrubHost {
-            if active.window === eventWindow, active.isEffectiveActive, !active.isHiddenOrHasHiddenAncestor {
+            let isNewGestureStart = sample.phase.contains(.began) || sample.phase.contains(.mayBegin)
+            let stillValid = active.window === eventWindow &&
+                active.isEffectiveActive &&
+                !active.isHiddenOrHasHiddenAncestor &&
+                (!isNewGestureStart || active.containsWindowPointInVisibleRect(event.locationInWindow))
+            if stillValid {
                 let consumed = active.handleScrollSample(sample)
                 return consumed ? nil : event
             } else {
@@ -216,9 +253,10 @@ final class TrackpadScrubHostView: NSView {
     }
 
     func containsWindowPointInVisibleRect(_ windowPoint: NSPoint) -> Bool {
+        guard window != nil, !isHiddenOrHasHiddenAncestor else { return false }
         let localPt = convert(windowPoint, from: nil)
         let activeRect = visibleRect
-        return !activeRect.isEmpty && activeRect.contains(localPt)
+        return !activeRect.isEmpty && bounds.contains(localPt) && activeRect.contains(localPt)
     }
 
     func refreshCursorRects() {
