@@ -394,6 +394,109 @@ final class LANSyncManager: ObservableObject {
         }
     }
 
+    func bidirectionalSyncWithPeer(_ peer: LANSyncPeer, project: LANSyncProjectSummary) async {
+        guard let appState, appState.hasValidWorkspaceDirectory else {
+            lastErrorMessage = "请先在 Mac 打开要同步的项目"
+            return
+        }
+        isSyncing = true
+        lastErrorMessage = nil
+        lastStatusMessage = nil
+        syncProgressText = "1/3 正在从 \(peer.name) 拉取「\(project.name)」最新改动…"
+        defer {
+            isSyncing = false
+            syncProgressText = nil
+        }
+
+        do {
+            let mobilePack = try await fetchProjectPack(from: peer, project: project)
+            syncProgressText = "2/3 正在按修改时间合并到 Mac（并自动扫描 U 盘新原片）…"
+            let mergeResult = await appState.applyBidirectionalMergeFromMobilePack(mobilePack)
+
+            guard let desktopPack = buildCurrentDesktopPack(overrideProjectID: project.id) else {
+                lastErrorMessage = "无法构建 Mac 项目同步包"
+                return
+            }
+
+            syncProgressText = "3/3 正在将最新合并结果回推到 \(peer.name)…"
+            let mobileReplyMsg = try await sendProjectPack(desktopPack, to: peer)
+
+            let macUpdated = mergeResult.updatedPhotos + mergeResult.updatedVideos
+            var parts: [String] = []
+            if mergeResult.linkedFromUSB > 0 {
+                parts.append("U 盘自动直连 \(mergeResult.linkedFromUSB) 个新原片")
+            }
+            if macUpdated > 0 {
+                parts.append("Mac 更新 \(macUpdated) 项")
+            }
+            if let mobileReplyMsg, !mobileReplyMsg.isEmpty {
+                parts.append(mobileReplyMsg)
+            }
+            let summary = parts.isEmpty ? "双向同步完成：两端已是最新一致" : "双向同步完成：\(parts.joined(separator: "；"))"
+            lastStatusMessage = summary
+            appState.showToast(summary)
+        } catch {
+            lastErrorMessage = "双向同步失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func fetchProjectPack(from peer: LANSyncPeer, project: LANSyncProjectSummary) async throws -> VeyoHandoffPack {
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: peer.endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        try await Self.waitUntilReady(connection)
+        let req = LANSyncFrameHeader(
+            kind: .requestProjectPack,
+            deviceID: deviceID,
+            deviceName: deviceName,
+            platform: .macOS,
+            projectID: project.id,
+            projectName: project.name
+        )
+        try await LANSyncFramer.send(header: req, over: connection)
+        let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
+        if reply.kind == .projectPack, let pack = reply.handoffPack {
+            return pack
+        }
+        throw NSError(
+            domain: "VeyoLANSync",
+            code: -10,
+            userInfo: [NSLocalizedDescriptionKey: reply.message ?? "未能从手机获取项目数据"]
+        )
+    }
+
+    private func sendProjectPack(_ pack: VeyoHandoffPack, to peer: LANSyncPeer) async throws -> String? {
+        let params = NWParameters.tcp
+        params.includePeerToPeer = true
+        let connection = NWConnection(to: peer.endpoint, using: params)
+        connection.start(queue: networkQueue)
+        defer { connection.cancel() }
+
+        try await Self.waitUntilReady(connection)
+        let frame = LANSyncFrameHeader(
+            kind: .projectPack,
+            deviceID: deviceID,
+            deviceName: deviceName,
+            platform: .macOS,
+            projectID: pack.projectID,
+            projectName: pack.projectName,
+            handoffPack: pack
+        )
+        try await LANSyncFramer.send(header: frame, over: connection)
+        let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
+        if reply.kind == .ack {
+            return reply.message
+        }
+        throw NSError(
+            domain: "VeyoLANSync",
+            code: -11,
+            userInfo: [NSLocalizedDescriptionKey: reply.message ?? "推送未被手机确认"]
+        )
+    }
+
     func pushCurrentProjectToPeer(_ peer: LANSyncPeer) async {
         guard let pack = buildCurrentDesktopPack() else {
             lastErrorMessage = "请先在 Mac 打开一个项目再推送到手机"
@@ -608,7 +711,7 @@ final class LANSyncManager: ObservableObject {
             let edited = appState.photos.filter { !$0.settings.isDefault }.count
                 + appState.videoWorkspace.videos.filter { !$0.grade.isDefault }.count
             result.append(LANSyncProjectSummary(
-                id: UUID(),
+                id: appState.linkedMobileProjectID ?? UUID(),
                 name: dir.lastPathComponent,
                 photoCount: appState.photos.count,
                 videoCount: appState.videoWorkspace.videos.count,
@@ -620,14 +723,15 @@ final class LANSyncManager: ObservableObject {
         return result
     }
 
-    private func buildCurrentDesktopPack() -> VeyoHandoffPack? {
+    private func buildCurrentDesktopPack(overrideProjectID: UUID? = nil) -> VeyoHandoffPack? {
         guard let appState, let dir = appState.workspaceDirectory else { return nil }
         let photoInputs = appState.photos.map { photo in
             DesktopHandoffPhotoInput(
                 filename: photo.filename,
                 fileSizeBytes: photo.fileSizeBytes,
                 rating: photo.rating,
-                settings: photo.settings
+                settings: photo.settings,
+                editedAt: photo.editedAt
             )
         }
         let videoInputs = appState.videoWorkspace.videos.map { video in
@@ -635,10 +739,12 @@ final class LANSyncManager: ObservableObject {
                 filename: video.filename,
                 fileSizeBytes: video.fileSizeBytes ?? video.metadata?.fileSizeBytes,
                 rating: video.rating,
-                grade: video.grade
+                grade: video.grade,
+                editedAt: video.editedAt
             )
         }
         return VeyoHandoffPack.buildFromDesktop(
+            projectID: overrideProjectID ?? appState.linkedMobileProjectID ?? UUID(),
             projectName: dir.lastPathComponent,
             photos: photoInputs,
             videos: videoInputs

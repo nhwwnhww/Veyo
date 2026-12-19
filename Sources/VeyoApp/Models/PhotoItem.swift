@@ -44,9 +44,23 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
     @Published var loadError: String?
     @Published var isMissing: Bool = false
 
-    @Published var settings: EditSettings
-    @Published var rating: Int
+    @Published var settings: EditSettings {
+        didSet {
+            if !suppressEditedAtTracking && oldValue != settings {
+                editedAt = Date()
+            }
+        }
+    }
+    @Published var rating: Int {
+        didSet {
+            if !suppressEditedAtTracking && oldValue != rating {
+                editedAt = Date()
+            }
+        }
+    }
     @Published var flag: PickFlag
+    var editedAt: Date?
+    var suppressEditedAtTracking: Bool = false
 
     @Published var history: [EditHistoryEntry]
     @Published var historyIndex: Int
@@ -97,6 +111,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         self.settings = record.settings
         self.rating = max(0, min(5, record.rating))
         self.flag = record.flag
+        self.editedAt = record.editedAt
         self.history = [
             EditHistoryEntry(label: "Opened", settings: record.settings, timestamp: Date())
         ]
@@ -165,7 +180,8 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
             metadata: metadata.map { CatalogMetadata(from: $0) },
             rating: rating,
             flag: flag,
-            settings: settings
+            settings: settings,
+            editedAt: editedAt
         )
     }
 

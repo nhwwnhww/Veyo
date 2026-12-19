@@ -96,6 +96,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
     public var rating: Int
     public var flag: PickFlag
     public var settings: EditSettings
+    public var editedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -107,7 +108,8 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         metadata: CatalogMetadata? = nil,
         rating: Int = 0,
         flag: PickFlag = .none,
-        settings: EditSettings = .default
+        settings: EditSettings = .default,
+        editedAt: Date? = nil
     ) {
         self.id = id
         self.originalPath = originalPath
@@ -119,6 +121,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         self.rating = rating
         self.flag = flag
         self.settings = settings
+        self.editedAt = editedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -133,6 +136,7 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         self.rating = try container.decodeIfPresent(Int.self, forKey: .rating) ?? 0
         self.flag = try container.decodeIfPresent(PickFlag.self, forKey: .flag) ?? .none
         self.settings = try container.decodeIfPresent(EditSettings.self, forKey: .settings) ?? .default
+        self.editedAt = try container.decodeIfPresent(Date.self, forKey: .editedAt)
     }
 }
 
@@ -203,6 +207,10 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
     public var timeline: VideoTimelineSequence
     /// Metadata about the most recent `.veyopack` import from Veyo Mobile.
     public var lastMobileHandoff: MobileHandoffRecord?
+    /// Bound mobile project UUID for one-click bidirectional LAN sync.
+    public var linkedMobileProjectID: UUID?
+    /// Timestamp of the latest completed bidirectional LAN sync.
+    public var lastBidirectionalSyncAt: Date?
 
     public init(
         version: Int = 1,
@@ -214,7 +222,9 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         activeVideoID: UUID? = nil,
         mediaMode: MediaMode = .photo,
         timeline: VideoTimelineSequence = VideoTimelineSequence(),
-        lastMobileHandoff: MobileHandoffRecord? = nil
+        lastMobileHandoff: MobileHandoffRecord? = nil,
+        linkedMobileProjectID: UUID? = nil,
+        lastBidirectionalSyncAt: Date? = nil
     ) {
         self.version = version
         self.updatedAt = updatedAt
@@ -226,6 +236,8 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         self.mediaMode = mediaMode
         self.timeline = timeline
         self.lastMobileHandoff = lastMobileHandoff
+        self.linkedMobileProjectID = linkedMobileProjectID
+        self.lastBidirectionalSyncAt = lastBidirectionalSyncAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -240,6 +252,8 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         self.mediaMode = try container.decodeIfPresent(MediaMode.self, forKey: .mediaMode) ?? .photo
         self.timeline = try container.decodeIfPresent(VideoTimelineSequence.self, forKey: .timeline) ?? VideoTimelineSequence()
         self.lastMobileHandoff = try container.decodeIfPresent(MobileHandoffRecord.self, forKey: .lastMobileHandoff)
+        self.linkedMobileProjectID = try container.decodeIfPresent(UUID.self, forKey: .linkedMobileProjectID)
+        self.lastBidirectionalSyncAt = try container.decodeIfPresent(Date.self, forKey: .lastBidirectionalSyncAt)
     }
 }
 

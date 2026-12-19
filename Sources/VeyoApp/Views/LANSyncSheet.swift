@@ -192,25 +192,57 @@ struct LANSyncSheet: View {
             } else {
                 VStack(spacing: 6) {
                     ForEach(peer.projects) { project in
+                        let isLinked = isLinkedProject(project)
                         HStack(spacing: 10) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(project.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundColor(DevelopTheme.labelPrimary)
+                                HStack(spacing: 6) {
+                                    Text(project.name)
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(DevelopTheme.labelPrimary)
+                                    if isLinked {
+                                        Text("已绑定当前项目")
+                                            .font(.system(size: 10, weight: .semibold))
+                                            .foregroundColor(.green)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.green.opacity(0.16), in: Capsule())
+                                    }
+                                }
                                 Text("\(project.photoCount) 照片 · \(project.videoCount) 视频 · \(project.ratedCount) 已评星 · \(project.editedCount) 已调色")
                                     .font(.system(size: 11))
                                     .foregroundColor(DevelopTheme.labelSecondary)
                             }
                             Spacer()
-                            Button {
-                                Task { await lanSync.pullProjectFromPeer(peer, project: project) }
-                            } label: {
-                                Label("克隆 / 拉取到 Mac", systemImage: "arrow.down.circle.fill")
-                                    .font(.system(size: 12, weight: .medium))
+                            if isLinked {
+                                Button {
+                                    Task { await lanSync.bidirectionalSyncWithPeer(peer, project: project) }
+                                } label: {
+                                    Label("一键双向同步", systemImage: "arrow.triangle.2.circlepath")
+                                        .font(.system(size: 12, weight: .semibold))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(.green)
+                                .disabled(lanSync.isSyncing)
+
+                                Button {
+                                    Task { await lanSync.pullProjectFromPeer(peer, project: project) }
+                                } label: {
+                                    Text("导入选项")
+                                        .font(.system(size: 11))
+                                }
+                                .buttonStyle(.bordered)
+                                .disabled(lanSync.isSyncing)
+                            } else {
+                                Button {
+                                    Task { await lanSync.pullProjectFromPeer(peer, project: project) }
+                                } label: {
+                                    Label("克隆 / 拉取到 Mac", systemImage: "arrow.down.circle.fill")
+                                        .font(.system(size: 12, weight: .medium))
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .tint(DevelopTheme.accent)
+                                .disabled(lanSync.isSyncing)
                             }
-                            .buttonStyle(.borderedProminent)
-                            .tint(DevelopTheme.accent)
-                            .disabled(lanSync.isSyncing)
                         }
                         .padding(10)
                         .background(DevelopTheme.canvasBackground.opacity(0.6))
@@ -226,5 +258,17 @@ struct LANSyncSheet: View {
             RoundedRectangle(cornerRadius: 10)
                 .stroke(Color.white.opacity(0.08), lineWidth: 1)
         )
+    }
+
+    private func isLinkedProject(_ project: LANSyncProjectSummary) -> Bool {
+        guard appState.hasValidWorkspaceDirectory else { return false }
+        if appState.linkedMobileProjectID == project.id {
+            return true
+        }
+        if let dirName = appState.workspaceDirectory?.lastPathComponent,
+           dirName.caseInsensitiveCompare(project.name) == .orderedSame {
+            return true
+        }
+        return false
     }
 }

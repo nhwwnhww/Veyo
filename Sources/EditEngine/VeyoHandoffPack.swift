@@ -45,8 +45,31 @@ public struct VeyoHandoffItem: Codable, Equatable, Sendable {
     public var fileSizeBytes: Int64?
     public var rating: Int
     public var isEdited: Bool
+    public var editedAt: Date?
     public var photoGrade: HandoffPhotoGrade?
     public var videoGrade: HandoffVideoGrade?
+
+    public init(
+        assetType: String,
+        filename: String,
+        relativePath: String?,
+        fileSizeBytes: Int64?,
+        rating: Int,
+        isEdited: Bool,
+        editedAt: Date? = nil,
+        photoGrade: HandoffPhotoGrade?,
+        videoGrade: HandoffVideoGrade?
+    ) {
+        self.assetType = assetType
+        self.filename = filename
+        self.relativePath = relativePath
+        self.fileSizeBytes = fileSizeBytes
+        self.rating = rating
+        self.isEdited = isEdited
+        self.editedAt = editedAt
+        self.photoGrade = photoGrade
+        self.videoGrade = videoGrade
+    }
 }
 
 public struct HandoffCurvePoint: Codable, Equatable, Sendable {
@@ -148,6 +171,7 @@ public struct HandoffVideoGrade: Codable, Equatable, Sendable {
 // MARK: - Merge Policy & Matching Preview
 
 public enum HandoffMergePolicy: String, CaseIterable, Identifiable, Sendable {
+    case newestWins
     case fillUneditedOnly
     case ratingsOnly
     case overwriteAll
@@ -156,7 +180,8 @@ public enum HandoffMergePolicy: String, CaseIterable, Identifiable, Sendable {
 
     public var title: String {
         switch self {
-        case .fillUneditedOnly: "仅填充桌面端未编辑的素材（推荐）"
+        case .newestWins: "按最新修改智能合并（双向同步推荐）"
+        case .fillUneditedOnly: "仅填充桌面端未编辑的素材"
         case .ratingsOnly: "仅同步星标评分"
         case .overwriteAll: "覆盖全部匹配素材的调色与星标"
         }
@@ -164,6 +189,7 @@ public enum HandoffMergePolicy: String, CaseIterable, Identifiable, Sendable {
 
     public var subtitle: String {
         switch self {
+        case .newestWins: "逐张对比修改时间：哪端改得更新就保留哪端，未编辑端自动补齐"
         case .fillUneditedOnly: "保留你已在 Mac 上精修过的素材，仅补全未编辑的调色与评分"
         case .ratingsOnly: "不改动任何调色参数，只把手机挑片的星标同步进来"
         case .overwriteAll: "以手机接力包为准，覆盖所有已匹配照片/视频的参数与星标（支持 ⌘Z 撤销）"
@@ -181,12 +207,14 @@ public struct HandoffCatalogCandidate: Sendable {
     public let filename: String
     public let fileSizeBytes: Int64?
     public let isEdited: Bool
+    public let editedAt: Date?
 
-    public init(id: UUID, filename: String, fileSizeBytes: Int64?, isEdited: Bool) {
+    public init(id: UUID, filename: String, fileSizeBytes: Int64?, isEdited: Bool, editedAt: Date? = nil) {
         self.id = id
         self.filename = filename
         self.fileSizeBytes = fileSizeBytes
         self.isEdited = isEdited
+        self.editedAt = editedAt
     }
 }
 
@@ -196,6 +224,7 @@ public struct HandoffMatchedItem: Identifiable, Sendable {
     public let filename: String
     public let matchMethod: HandoffMatchMethod
     public let isTargetEdited: Bool
+    public let targetEditedAt: Date?
     public let item: VeyoHandoffItem
 }
 
@@ -270,6 +299,7 @@ public enum VeyoHandoffMatcher {
                 filename: match.candidate.filename,
                 matchMethod: match.method,
                 isTargetEdited: match.candidate.isEdited,
+                targetEditedAt: match.candidate.editedAt,
                 item: item
             )
 
@@ -617,12 +647,14 @@ public struct DesktopHandoffPhotoInput: Sendable {
     public let fileSizeBytes: Int64?
     public let rating: Int
     public let settings: EditSettings
+    public let editedAt: Date?
 
-    public init(filename: String, fileSizeBytes: Int64?, rating: Int, settings: EditSettings) {
+    public init(filename: String, fileSizeBytes: Int64?, rating: Int, settings: EditSettings, editedAt: Date? = nil) {
         self.filename = filename
         self.fileSizeBytes = fileSizeBytes
         self.rating = rating
         self.settings = settings
+        self.editedAt = editedAt
     }
 }
 
@@ -631,12 +663,14 @@ public struct DesktopHandoffVideoInput: Sendable {
     public let fileSizeBytes: Int64?
     public let rating: Int
     public let grade: VideoGradeSettings
+    public let editedAt: Date?
 
-    public init(filename: String, fileSizeBytes: Int64?, rating: Int, grade: VideoGradeSettings) {
+    public init(filename: String, fileSizeBytes: Int64?, rating: Int, grade: VideoGradeSettings, editedAt: Date? = nil) {
         self.filename = filename
         self.fileSizeBytes = fileSizeBytes
         self.rating = rating
         self.grade = grade
+        self.editedAt = editedAt
     }
 }
 
@@ -677,6 +711,7 @@ extension VeyoHandoffPack {
                 fileSizeBytes: photo.fileSizeBytes,
                 rating: photo.rating,
                 isEdited: !s.isDefault || photo.rating > 0,
+                editedAt: photo.editedAt,
                 photoGrade: photoGrade,
                 videoGrade: nil
             ))
@@ -712,6 +747,7 @@ extension VeyoHandoffPack {
                 fileSizeBytes: video.fileSizeBytes,
                 rating: video.rating,
                 isEdited: !g.isDefault || video.rating > 0,
+                editedAt: video.editedAt,
                 photoGrade: nil,
                 videoGrade: videoGrade
             ))

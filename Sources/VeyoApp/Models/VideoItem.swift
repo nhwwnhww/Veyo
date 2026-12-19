@@ -25,10 +25,30 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
     @Published var loadError: String?
     @Published var isMissing: Bool = false
 
-    @Published var grade: VideoGradeSettings
-    @Published var range: VideoClipRange
-    @Published var rating: Int
+    @Published var grade: VideoGradeSettings {
+        didSet {
+            if !suppressEditedAtTracking && oldValue != grade {
+                editedAt = Date()
+            }
+        }
+    }
+    @Published var range: VideoClipRange {
+        didSet {
+            if !suppressEditedAtTracking && oldValue != range {
+                editedAt = Date()
+            }
+        }
+    }
+    @Published var rating: Int {
+        didSet {
+            if !suppressEditedAtTracking && oldValue != rating {
+                editedAt = Date()
+            }
+        }
+    }
     @Published var flag: PickFlag
+    var editedAt: Date?
+    var suppressEditedAtTracking: Bool = false
 
     init(
         id: UUID = UUID(),
@@ -70,6 +90,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         self.range = record.range
         self.rating = max(0, min(5, record.rating))
         self.flag = record.flag
+        self.editedAt = record.editedAt
     }
 
     deinit {
@@ -161,7 +182,8 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
             rating: rating,
             flag: flag,
             grade: grade,
-            range: range
+            range: range,
+            editedAt: editedAt
         )
     }
 }

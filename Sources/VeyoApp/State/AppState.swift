@@ -477,6 +477,8 @@ final class AppState: ObservableObject {
     @Published var recentProjects: [RecentProjectRecord] = []
     @Published var projectCoverThumbnails: [String: CGImage] = [:]
     @Published var lastMobileHandoff: MobileHandoffRecord?
+    @Published var linkedMobileProjectID: UUID?
+    @Published var lastBidirectionalSyncAt: Date?
     private var recentProjectsRefreshTask: Task<Void, Never>?
     @Published var pendingDeletePhotos: [PhotoItem] = []
     @Published var pendingDeleteVideos: [VideoItem] = []
@@ -1327,6 +1329,8 @@ final class AppState: ObservableObject {
                 self.selectedPhotoIDs = []
                 self.thumbnailSize = 180
                 self.lastMobileHandoff = nil
+                self.linkedMobileProjectID = nil
+                self.lastBidirectionalSyncAt = nil
                 if let restartSession = self.pendingRestartSession {
                     self.pendingRestartSession = nil
                     self.mediaMode = restartSession.mediaMode
@@ -1347,12 +1351,16 @@ final class AppState: ObservableObject {
                 self.selectedPhotoIDs = []
                 self.mediaMode = .photo
                 self.lastMobileHandoff = nil
+                self.linkedMobileProjectID = nil
+                self.lastBidirectionalSyncAt = nil
                 self.showToast("Failed to load catalog: \(message)")
 
             case let .loaded(doc, resolvedPhotos, resolvedVideos):
                 let restartSession = self.pendingRestartSession
                 self.pendingRestartSession = nil
                 self.lastMobileHandoff = doc.lastMobileHandoff
+                self.linkedMobileProjectID = doc.linkedMobileProjectID
+                self.lastBidirectionalSyncAt = doc.lastBidirectionalSyncAt
 
                 self.thumbnailSize = max(120, min(340, doc.filterState.thumbnailSize))
 
@@ -1804,7 +1812,26 @@ final class AppState: ObservableObject {
         }
     }
 
-    func receiveHandoffPackFromLAN(_ pack: VeyoHandoffPack, peerName: String, peerID: String?) {
+    func receiveHandoffPackFromLAN(_ pack: VeyoHandoffPack, peerName: String, peerID: String?, allowAutoMergeIfLinked: Bool = true) {
+        if allowAutoMergeIfLinked,
+           hasValidWorkspaceDirectory,
+           linkedMobileProjectID == pack.projectID {
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let result = await self.applyBidirectionalMergeFromMobilePack(pack)
+                let updated = result.updatedPhotos + result.updatedVideos
+                if updated > 0 || result.linkedFromUSB > 0 {
+                    var parts: [String] = []
+                    if result.linkedFromUSB > 0 { parts.append("U 盘直连 \(result.linkedFromUSB) 个新原片") }
+                    if updated > 0 { parts.append("更新 \(updated) 项调色/星标") }
+                    self.showToast("已与 \(peerName) 自动双向同步「\(pack.projectName)」：\(parts.joined(separator: "、"))")
+                } else {
+                    self.showToast("已与 \(peerName) 完成同步：「\(pack.projectName)」已是最新一致")
+                }
+            }
+            return
+        }
+
         pendingHandoffPack = pack
         pendingHandoffSourcePeerID = peerID
         pendingHandoffSourcePeerName = peerName
@@ -1821,12 +1848,17 @@ final class AppState: ObservableObject {
             pendingHandoffReport = nil
             return
         }
+        pendingHandoffReport = buildHandoffReport(for: pack)
+    }
+
+    private func buildHandoffReport(for pack: VeyoHandoffPack) -> HandoffPreviewReport {
         let photoCandidates = photos.map { photo in
             HandoffCatalogCandidate(
                 id: photo.id,
                 filename: photo.filename,
                 fileSizeBytes: photo.fileSizeBytes,
-                isEdited: !photo.settings.isDefault || photo.rating > 0
+                isEdited: !photo.settings.isDefault || photo.rating > 0,
+                editedAt: photo.editedAt
             )
         }
         let videoCandidates = videoWorkspace.videos.map { video in
@@ -1834,10 +1866,11 @@ final class AppState: ObservableObject {
                 id: video.id,
                 filename: video.filename,
                 fileSizeBytes: video.fileSizeBytes ?? video.metadata?.fileSizeBytes,
-                isEdited: !video.grade.isDefault || video.rating > 0
+                isEdited: !video.grade.isDefault || video.rating > 0,
+                editedAt: video.editedAt
             )
         }
-        pendingHandoffReport = VeyoHandoffMatcher.preview(
+        return VeyoHandoffMatcher.preview(
             pack: pack,
             photos: photoCandidates,
             videos: videoCandidates
@@ -2274,17 +2307,45 @@ final class AppState: ObservableObject {
         handoffCloneProgressText = nil
     }
 
-    func applyPendingHandoffPack(policy: HandoffMergePolicy, customToastTitle: String? = nil) {
-        guard let report = pendingHandoffReport else {
-            dismissHandoffImportSheet()
-            return
+    private static func shouldIncomingWin(
+        incomingItem: VeyoHandoffItem,
+        incomingExportedAt: Date,
+        localIsEdited: Bool,
+        localEditedAt: Date?
+    ) -> Bool {
+        let incomingHasEdits = incomingItem.isEdited || incomingItem.rating > 0
+        if !incomingHasEdits && localIsEdited {
+            if let inDate = incomingItem.editedAt, let locDate = localEditedAt {
+                return inDate.timeIntervalSince(locDate) > 0.5
+            }
+            return false
         }
+        if !localIsEdited && incomingHasEdits {
+            return true
+        }
+        if let inDate = incomingItem.editedAt, let locDate = localEditedAt {
+            return inDate.timeIntervalSince(locDate) > 0.5
+        }
+        if incomingItem.editedAt != nil && localEditedAt == nil {
+            return true
+        }
+        if incomingItem.editedAt == nil && localEditedAt != nil {
+            return false
+        }
+        return incomingHasEdits && incomingExportedAt > (localEditedAt ?? .distantPast)
+    }
 
+    @discardableResult
+    private func applyHandoffReport(
+        _ report: HandoffPreviewReport,
+        pack: VeyoHandoffPack?,
+        policy: HandoffMergePolicy
+    ) -> (updatedPhotos: Int, updatedVideos: Int) {
         var updatedPhotoCount = 0
         var updatedVideoCount = 0
         var activePhotoAffected = false
         var activeVideoAffected = false
-        let historyLabel = "Mobile Handoff: \(report.projectName)"
+        let historyLabel = "Mobile Sync: \(report.projectName)"
 
         let photosByID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
         for match in report.matchedPhotos {
@@ -2292,8 +2353,22 @@ final class AppState: ObservableObject {
             if policy == .fillUneditedOnly && match.isTargetEdited {
                 continue
             }
+            if policy == .newestWins,
+               !Self.shouldIncomingWin(
+                   incomingItem: match.item,
+                   incomingExportedAt: report.exportedAt,
+                   localIsEdited: match.isTargetEdited,
+                   localEditedAt: photo.editedAt
+               ) {
+                continue
+            }
+
+            let syncedTimestamp = match.item.editedAt ?? report.exportedAt
             var changed = false
-            if match.item.rating > 0 || policy == .overwriteAll {
+            photo.suppressEditedAtTracking = true
+            defer { photo.suppressEditedAtTracking = false }
+
+            if match.item.rating > 0 || policy == .overwriteAll || policy == .newestWins {
                 if photo.rating != match.item.rating {
                     photo.rating = match.item.rating
                     changed = true
@@ -2308,6 +2383,7 @@ final class AppState: ObservableObject {
                 }
             }
             if changed {
+                photo.editedAt = syncedTimestamp
                 updatedPhotoCount += 1
                 scheduleSidecarSave(for: photo)
                 if photo.id == activePhotoID {
@@ -2325,8 +2401,22 @@ final class AppState: ObservableObject {
             if policy == .fillUneditedOnly && match.isTargetEdited {
                 continue
             }
+            if policy == .newestWins,
+               !Self.shouldIncomingWin(
+                   incomingItem: match.item,
+                   incomingExportedAt: report.exportedAt,
+                   localIsEdited: match.isTargetEdited,
+                   localEditedAt: video.editedAt
+               ) {
+                continue
+            }
+
+            let syncedTimestamp = match.item.editedAt ?? report.exportedAt
             var changed = false
-            if match.item.rating > 0 || policy == .overwriteAll {
+            video.suppressEditedAtTracking = true
+            defer { video.suppressEditedAtTracking = false }
+
+            if match.item.rating > 0 || policy == .overwriteAll || policy == .newestWins {
                 if video.rating != match.item.rating {
                     video.rating = match.item.rating
                     changed = true
@@ -2352,6 +2442,7 @@ final class AppState: ObservableObject {
                 }
             }
             if changed {
+                video.editedAt = syncedTimestamp
                 updatedVideoCount += 1
                 if video.id == videoWorkspace.activeVideoID {
                     activeVideoAffected = true
@@ -2361,6 +2452,10 @@ final class AppState: ObservableObject {
 
         if timelineChanged {
             videoWorkspace.timeline.v1Clips = updatedTimelineClips
+        }
+
+        if let pack {
+            self.linkedMobileProjectID = pack.projectID
         }
 
         if updatedPhotoCount > 0 || updatedVideoCount > 0 {
@@ -2390,6 +2485,46 @@ final class AppState: ObservableObject {
             scheduleCatalogSave()
             syncCurrentWorkspaceToRecentProjects()
         }
+
+        return (updatedPhotoCount, updatedVideoCount)
+    }
+
+    func applyBidirectionalMergeFromMobilePack(_ pack: VeyoHandoffPack) async -> (linkedFromUSB: Int, updatedPhotos: Int, updatedVideos: Int) {
+        guard hasValidWorkspaceDirectory else { return (0, 0, 0) }
+        await catalogLoadTask?.value
+
+        var report = buildHandoffReport(for: pack)
+        var linkedFromUSB = 0
+
+        if !report.unmatchedFilenames.isEmpty {
+            let unmatchedSet = Set(report.unmatchedFilenames.map { $0.lowercased() })
+            let scanResult = await Task.detached(priority: .userInitiated) {
+                Self.scanExternalVolumes(for: pack, additionalDirectories: [])
+            }.value
+            let urlsToLink = scanResult.matchedFileURLs.filter { unmatchedSet.contains($0.lastPathComponent.lowercased()) }
+            if !urlsToLink.isEmpty {
+                let added = await importURLsAsync(urlsToLink, suppressToast: true)
+                linkedFromUSB = added.addedPhotos + added.addedVideos
+                report = buildHandoffReport(for: pack)
+            }
+        }
+
+        let applied = applyHandoffReport(report, pack: pack, policy: .newestWins)
+        self.linkedMobileProjectID = pack.projectID
+        self.lastBidirectionalSyncAt = Date()
+        scheduleCatalogSave()
+        return (linkedFromUSB, applied.updatedPhotos, applied.updatedVideos)
+    }
+
+    func applyPendingHandoffPack(policy: HandoffMergePolicy, customToastTitle: String? = nil) {
+        guard let report = pendingHandoffReport else {
+            dismissHandoffImportSheet()
+            return
+        }
+        let pack = pendingHandoffPack
+        let applied = applyHandoffReport(report, pack: pack, policy: policy)
+        let updatedPhotoCount = applied.updatedPhotos
+        let updatedVideoCount = applied.updatedVideos
 
         dismissHandoffImportSheet()
 
@@ -4870,7 +5005,9 @@ final class AppState: ObservableObject {
             activeVideoID: videoWorkspace.activeVideoID,
             mediaMode: mediaMode,
             timeline: videoWorkspace.timeline,
-            lastMobileHandoff: lastMobileHandoff
+            lastMobileHandoff: lastMobileHandoff,
+            linkedMobileProjectID: linkedMobileProjectID,
+            lastBidirectionalSyncAt: lastBidirectionalSyncAt
         )
     }
 

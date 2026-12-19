@@ -131,6 +131,7 @@ public struct CatalogVideoRecord: Codable, Identifiable, Equatable, Sendable {
     public var flag: PickFlag
     public var grade: VideoGradeSettings
     public var range: VideoClipRange
+    public var editedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -142,7 +143,8 @@ public struct CatalogVideoRecord: Codable, Identifiable, Equatable, Sendable {
         rating: Int = 0,
         flag: PickFlag = .none,
         grade: VideoGradeSettings = .default,
-        range: VideoClipRange = .full
+        range: VideoClipRange = .full,
+        editedAt: Date? = nil
     ) {
         self.id = id
         self.originalPath = originalPath
@@ -154,6 +156,7 @@ public struct CatalogVideoRecord: Codable, Identifiable, Equatable, Sendable {
         self.flag = flag
         self.grade = grade
         self.range = range
+        self.editedAt = editedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -168,6 +171,7 @@ public struct CatalogVideoRecord: Codable, Identifiable, Equatable, Sendable {
         self.flag = try container.decodeIfPresent(PickFlag.self, forKey: .flag) ?? .none
         self.grade = try container.decodeIfPresent(VideoGradeSettings.self, forKey: .grade) ?? .default
         self.range = try container.decodeIfPresent(VideoClipRange.self, forKey: .range) ?? .full
+        self.editedAt = try container.decodeIfPresent(Date.self, forKey: .editedAt)
     }
 }
 
