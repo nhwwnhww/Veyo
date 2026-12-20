@@ -13,6 +13,7 @@ public final class VideoShaderLibrary: @unchecked Sendable {
     public let waveformDisplayPipeline: MTLRenderPipelineState
     public let vectorscopeAccumulatePipeline: MTLComputePipelineState
     public let vectorscopeDisplayPipeline: MTLRenderPipelineState
+    public let transitionPipeline: MTLComputePipelineState
 
     private static let cacheLock = OSAllocatedUnfairLock<[UInt64: VideoShaderLibrary]>(initialState: [:])
 
@@ -53,6 +54,13 @@ public final class VideoShaderLibrary: @unchecked Sendable {
             throw VideoEngineError.shaderCompilationFailed(error.localizedDescription)
         }
 
+        let transitionLib: MTLLibrary
+        do {
+            transitionLib = try device.makeLibrary(source: VideoTransitionShaderSource.source, options: options)
+        } catch {
+            throw VideoEngineError.shaderCompilationFailed(error.localizedDescription)
+        }
+
         guard let gradeFn = gradingLib.makeFunction(name: VideoGradingShaderSource.gradeKernelName),
               let displayVert = gradingLib.makeFunction(name: VideoGradingShaderSource.displayVertexName),
               let displayFrag = gradingLib.makeFunction(name: VideoGradingShaderSource.displayFragmentName),
@@ -61,7 +69,8 @@ public final class VideoShaderLibrary: @unchecked Sendable {
               let vectorAccumFn = waveformLib.makeFunction(name: VideoWaveformShaderSource.vectorscopeAccumulateKernelName),
               let waveVert = waveformLib.makeFunction(name: VideoWaveformShaderSource.displayVertexName),
               let waveFrag = waveformLib.makeFunction(name: VideoWaveformShaderSource.displayFragmentName),
-              let vectorFrag = waveformLib.makeFunction(name: VideoWaveformShaderSource.vectorscopeDisplayFragmentName) else {
+              let vectorFrag = waveformLib.makeFunction(name: VideoWaveformShaderSource.vectorscopeDisplayFragmentName),
+              let transitionFn = transitionLib.makeFunction(name: VideoTransitionShaderSource.kernelName) else {
             throw VideoEngineError.pipelineCreationFailed("Missing shader entry point function.")
         }
 
@@ -70,6 +79,7 @@ public final class VideoShaderLibrary: @unchecked Sendable {
             self.waveformAccumulatePipeline = try device.makeComputePipelineState(function: waveAccumFn)
             self.waveformAccumulateFallbackPipeline = try device.makeComputePipelineState(function: waveFallbackFn)
             self.vectorscopeAccumulatePipeline = try device.makeComputePipelineState(function: vectorAccumFn)
+            self.transitionPipeline = try device.makeComputePipelineState(function: transitionFn)
 
             let displayDesc = MTLRenderPipelineDescriptor()
             displayDesc.vertexFunction = displayVert

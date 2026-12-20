@@ -796,6 +796,10 @@ final class AppState: ObservableObject {
         videoWorkspace.onRequestBatchRelink = { [weak self] in
             self?.presentBatchRelinkPanel(forMode: .video)
         }
+        videoWorkspace.cloudEffects = cloudEffects
+        videoWorkspace.onOpenCloudEffectsVault = { [weak self] in
+            self?.isCloudEffectsSheetPresented = true
+        }
     }
 
     private func startVolumeMonitoring() {

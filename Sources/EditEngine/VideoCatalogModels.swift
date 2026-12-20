@@ -205,6 +205,91 @@ public enum TimelineTrackKind: String, Codable, Sendable {
     case audio
 }
 
+public enum TimelineTransitionEasing: String, Codable, CaseIterable, Identifiable, Sendable {
+    case easeInOut
+    case linear
+    case easeIn
+    case easeOut
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .easeInOut: "缓入缓出"
+        case .linear: "线性"
+        case .easeIn: "缓入"
+        case .easeOut: "缓出"
+        }
+    }
+
+    public func evaluate(_ t: Double) -> Double {
+        let x = min(max(t.isFinite ? t : 0, 0), 1)
+        switch self {
+        case .linear:
+            return x
+        case .easeIn:
+            return x * x * x
+        case .easeOut:
+            return 1.0 - pow(1.0 - x, 3.0)
+        case .easeInOut:
+            return x < 0.5
+                ? 4.0 * x * x * x
+                : 1.0 - pow(-2.0 * x + 2.0, 3.0) / 2.0
+        }
+    }
+}
+
+public enum TimelineTransitionSource: String, Codable, Equatable, Sendable {
+    case builtIn
+    case cloud
+}
+
+public struct TimelineTransition: Codable, Equatable, Sendable {
+    public static let minDurationSeconds: Double = 0.10
+    public static let maxDurationSeconds: Double = 2.00
+    public static let defaultDurationSeconds: Double = 0.50
+
+    public var effectID: String
+    public var name: String
+    public var durationSeconds: Double
+    public var easing: TimelineTransitionEasing
+    public var parameters: [String: Double]
+    public var source: TimelineTransitionSource
+    public var cloudVersion: String?
+
+    public init(
+        effectID: String,
+        name: String,
+        durationSeconds: Double = TimelineTransition.defaultDurationSeconds,
+        easing: TimelineTransitionEasing = .easeInOut,
+        parameters: [String: Double] = [:],
+        source: TimelineTransitionSource = .builtIn,
+        cloudVersion: String? = nil
+    ) {
+        self.effectID = effectID
+        self.name = name
+        let safeDuration = durationSeconds.isFinite ? durationSeconds : Self.defaultDurationSeconds
+        self.durationSeconds = min(max(Self.minDurationSeconds, safeDuration), Self.maxDurationSeconds)
+        self.easing = easing
+        self.parameters = parameters
+        self.source = source
+        self.cloudVersion = cloudVersion
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.effectID = try container.decode(String.self, forKey: .effectID)
+        self.name = try container.decodeIfPresent(String.self, forKey: .name) ?? self.effectID
+        let rawDuration = try container.decodeIfPresent(Double.self, forKey: .durationSeconds) ?? Self.defaultDurationSeconds
+        let safeDuration = rawDuration.isFinite ? rawDuration : Self.defaultDurationSeconds
+        self.durationSeconds = min(max(Self.minDurationSeconds, safeDuration), Self.maxDurationSeconds)
+        self.easing = try container.decodeIfPresent(TimelineTransitionEasing.self, forKey: .easing) ?? .easeInOut
+        self.parameters = try container.decodeIfPresent([String: Double].self, forKey: .parameters) ?? [:]
+        self.source = try container.decodeIfPresent(TimelineTransitionSource.self, forKey: .source) ?? .builtIn
+        self.cloudVersion = try container.decodeIfPresent(String.self, forKey: .cloudVersion)
+    }
+}
+
 /// A placed segment on the PR-style timeline referencing a cataloged `CatalogVideoRecord`,
 /// with its own source trim bounds and independent `VideoGradeSettings`.
 public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
@@ -219,6 +304,7 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
     public var crop: VideoCropSettings
     public var hasAudio: Bool
     public var isAudioMuted: Bool
+    public var outgoingTransition: TimelineTransition?
 
     public var durationSeconds: Double {
         max(Self.minimumDurationSeconds, trimEndSeconds - trimStartSeconds)
@@ -237,7 +323,8 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
         grade: VideoGradeSettings = .default,
         crop: VideoCropSettings = .full,
         hasAudio: Bool = true,
-        isAudioMuted: Bool = false
+        isAudioMuted: Bool = false,
+        outgoingTransition: TimelineTransition? = nil
     ) {
         let safeStart = (trimStartSeconds.isFinite && trimStartSeconds >= 0) ? trimStartSeconds : 0
         let safeEnd = trimEndSeconds.isFinite
@@ -252,6 +339,7 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
         self.crop = crop
         self.hasAudio = hasAudio
         self.isAudioMuted = isAudioMuted
+        self.outgoingTransition = outgoingTransition
     }
 
     public init(from decoder: Decoder) throws {
@@ -268,6 +356,7 @@ public struct TimelineClip: Codable, Identifiable, Equatable, Sendable {
         self.crop = try container.decodeIfPresent(VideoCropSettings.self, forKey: .crop) ?? .full
         self.hasAudio = try container.decodeIfPresent(Bool.self, forKey: .hasAudio) ?? true
         self.isAudioMuted = try container.decodeIfPresent(Bool.self, forKey: .isAudioMuted) ?? false
+        self.outgoingTransition = try container.decodeIfPresent(TimelineTransition.self, forKey: .outgoingTransition)
     }
 }
 
@@ -489,11 +578,68 @@ public struct VideoTimelineSequence: Codable, Equatable, Sendable {
 
     public mutating func recomputeOffsets() {
         guard let idx = tracks.firstIndex(where: { $0.kind == .video }) else { return }
-        var cursor: Double = 0
-        for i in tracks[idx].clips.indices {
-            tracks[idx].clips[i].timelineStartSeconds = cursor
-            cursor += tracks[idx].clips[i].durationSeconds
+        let count = tracks[idx].clips.count
+        guard count > 0 else { return }
+        tracks[idx].clips[count - 1].outgoingTransition = nil
+        tracks[idx].clips[0].timelineStartSeconds = 0
+        for i in 1..<count {
+            let prevEnd = tracks[idx].clips[i - 1].timelineEndSeconds
+            if let transition = tracks[idx].clips[i - 1].outgoingTransition {
+                let maxOverlap = min(
+                    tracks[idx].clips[i - 1].durationSeconds,
+                    tracks[idx].clips[i].durationSeconds
+                ) * 0.45
+                let effDur = max(0, min(max(TimelineTransition.minDurationSeconds, transition.durationSeconds), maxOverlap))
+                tracks[idx].clips[i].timelineStartSeconds = max(0, prevEnd - effDur)
+            } else {
+                tracks[idx].clips[i].timelineStartSeconds = prevEnd
+            }
         }
+    }
+
+    public func maxOverlapSeconds(afterClipAt index: Int) -> Double {
+        let clips = v1Clips
+        guard index >= 0 && index + 1 < clips.count else { return 0 }
+        return min(clips[index].durationSeconds, clips[index + 1].durationSeconds) * 0.45
+    }
+
+    public func effectiveTransitionDuration(afterClipAt index: Int) -> Double {
+        let clips = v1Clips
+        guard index >= 0 && index + 1 < clips.count,
+              let transition = clips[index].outgoingTransition else {
+            return 0
+        }
+        let maxOverlap = maxOverlapSeconds(afterClipAt: index)
+        guard maxOverlap > 0 else { return 0 }
+        return max(0, min(max(TimelineTransition.minDurationSeconds, transition.durationSeconds), maxOverlap))
+    }
+
+    public func transitionWindow(afterClipAt index: Int) -> (start: Double, end: Double, transition: TimelineTransition)? {
+        let clips = v1Clips
+        guard index >= 0 && index + 1 < clips.count,
+              let transition = clips[index].outgoingTransition else {
+            return nil
+        }
+        let eff = effectiveTransitionDuration(afterClipAt: index)
+        guard eff > 0 else { return nil }
+        let end = clips[index].timelineEndSeconds
+        let start = max(clips[index].timelineStartSeconds, end - eff)
+        return (start: start, end: end, transition: transition)
+    }
+
+    public func activeTransition(at seconds: Double) -> (fromClip: TimelineClip, toClip: TimelineClip, transition: TimelineTransition, rawProgress: Double)? {
+        guard seconds.isFinite else { return nil }
+        let clips = v1Clips
+        guard clips.count >= 2 else { return nil }
+        for i in 0..<(clips.count - 1) {
+            if let win = transitionWindow(afterClipAt: i),
+               seconds >= win.start && seconds < win.end {
+                let span = max(0.0001, win.end - win.start)
+                let raw = min(max((seconds - win.start) / span, 0.0), 1.0)
+                return (clips[i], clips[i + 1], win.transition, raw)
+            }
+        }
+        return nil
     }
 
     public func clip(at seconds: Double) -> TimelineClip? {

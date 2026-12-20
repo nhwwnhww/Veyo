@@ -14,6 +14,7 @@ public struct CompositionSegment: Equatable, Sendable {
     public let metadata: VideoAssetMetadata?
     public let hasAudio: Bool
     public let isAudioMuted: Bool
+    public let outgoingTransition: TimelineTransition?
 
     public var durationSeconds: Double {
         max(TimelineClip.minimumDurationSeconds, trimEndSeconds - trimStartSeconds)
@@ -27,7 +28,8 @@ public struct CompositionSegment: Equatable, Sendable {
         timelineStartSeconds: Double,
         metadata: VideoAssetMetadata?,
         hasAudio: Bool,
-        isAudioMuted: Bool
+        isAudioMuted: Bool,
+        outgoingTransition: TimelineTransition? = nil
     ) {
         self.clipID = clipID
         self.url = url
@@ -37,6 +39,7 @@ public struct CompositionSegment: Equatable, Sendable {
         self.metadata = metadata
         self.hasAudio = hasAudio
         self.isAudioMuted = isAudioMuted
+        self.outgoingTransition = outgoingTransition
     }
 }
 
@@ -72,6 +75,7 @@ public final class VideoPlayerController: ObservableObject {
     public var onActiveSegmentChanged: ((UUID) -> Void)?
 
     private let renderer: any VideoFrameRendering
+    private let transitionRenderSession: VideoTransitionRenderSession?
     private var transport = TransportStateMachine()
 
     private var player: AVPlayer?
@@ -100,6 +104,45 @@ public final class VideoPlayerController: ObservableObject {
 
     public init(renderer: any VideoFrameRendering) {
         self.renderer = renderer
+        if let metalRenderer = renderer as? VideoMetalRenderer {
+            self.transitionRenderSession = VideoTransitionRenderSession(renderer: metalRenderer)
+        } else {
+            self.transitionRenderSession = nil
+        }
+    }
+
+    public func syncTransitionLiveState(
+        transitions: [UUID: TimelineTransition],
+        clipConfigs: [UUID: VideoTransitionClipRenderConfig],
+        bypassGrading: Bool
+    ) {
+        transitionRenderSession?.syncAll(
+            transitions: transitions,
+            clipConfigs: clipConfigs,
+            bypassGrading: bypassGrading
+        )
+    }
+
+    public func refreshPausedFrame() {
+        guard !isPlaying, let item = playerItem else { return }
+        if let vc = item.videoComposition, let copied = vc.copy() as? AVVideoComposition {
+            item.videoComposition = copied
+        }
+        videoOutput?.requestNotificationOfMediaDataChange(
+            withAdvanceInterval: Self.seekAdvanceNotificationInterval
+        )
+        let target = CMTime(
+            seconds: clampedPlaybackSeconds(currentTimeSeconds),
+            preferredTimescale: TransportStateMachine.defaultTimescale
+        )
+        enqueueSeek(to: target, exact: true, postRate: nil)
+    }
+
+    public func playFrom(seconds: Double) {
+        let clamped = clampedPlaybackSeconds(seconds)
+        currentTimeSeconds = clamped
+        transport.setExternalRate(1.0)
+        applyTransportAction(.seekAndSetRate(seconds: clamped, rate: 1.0))
     }
 
     deinit {
@@ -304,7 +347,7 @@ public final class VideoPlayerController: ObservableObject {
         segmentOrientations = [:]
         lastPresentedSegmentID = nil
 
-        let totalVideoDuration = segments.reduce(0.0) { $0 + $1.durationSeconds }
+        let totalVideoDuration = segments.last.map { $0.timelineStartSeconds + $0.durationSeconds } ?? 0
         let maxExtraAudioEnd = extraAudioTracks
             .filter { !$0.isMuted }
             .flatMap { $0.clips }
@@ -328,32 +371,42 @@ public final class VideoPlayerController: ObservableObject {
         self.transport.reset(durationSeconds: totalDuration, range: .full, capabilities: .allSupported)
 
         let preferredFormats = Self.preferredPixelFormats(for: segments.first?.metadata)
+        let session = self.transitionRenderSession
 
         compositionBuildTask = Task { [weak self] in
-            let buildResult: (
-                composition: AVMutableComposition,
-                audioMix: AVAudioMix?,
-                orientations: [UUID: VideoDisplayOrientation],
-                fps: Double,
-                actualDuration: Double
-            )? = await Self.buildComposition(
-                from: segments,
+            let buildInputs = segments.map { seg in
+                TimelineCompositionSegmentInput(
+                    clipID: seg.clipID,
+                    url: seg.url,
+                    trimStartSeconds: seg.trimStartSeconds,
+                    trimEndSeconds: seg.trimEndSeconds,
+                    outgoingTransition: seg.outgoingTransition,
+                    crop: .full,
+                    hasAudio: seg.hasAudio,
+                    isAudioMuted: seg.isAudioMuted
+                )
+            }
+            guard let built = try? await VideoTimelineCompositionBuilder.build(
+                segments: buildInputs,
                 extraAudioTracks: extraAudioTracks,
-                fallbackFPS: safeFPS
-            )
-
-            guard !Task.isCancelled, let buildResult else { return }
+                fallbackFPS: safeFPS,
+                transitionSession: session,
+                bakeSingleClipGrading: false
+            ), !Task.isCancelled else {
+                return
+            }
 
             await MainActor.run { [weak self] in
                 guard let self, self.loadGeneration == gen else { return }
 
-                self.segmentOrientations = buildResult.orientations
-                self.durationSeconds = buildResult.actualDuration
-                self.nominalFrameRate = buildResult.fps
-                self.transport.updateDuration(buildResult.actualDuration)
+                self.segmentOrientations = built.orientations
+                self.durationSeconds = built.totalDuration
+                self.nominalFrameRate = built.fps
+                self.transport.updateDuration(built.totalDuration)
 
-                let item = AVPlayerItem(asset: buildResult.composition)
-                item.audioMix = buildResult.audioMix
+                let item = AVPlayerItem(asset: built.composition)
+                item.audioMix = built.audioMix
+                item.videoComposition = built.videoComposition
                 let outputAttributes: [String: Any] = [
                     kCVPixelBufferPixelFormatTypeKey as String: preferredFormats,
                     kCVPixelBufferMetalCompatibilityKey as String: true,
@@ -395,7 +448,7 @@ public final class VideoPlayerController: ObservableObject {
 
                 self.installObservers(for: item, player: activePlayer, generation: gen)
 
-                let seekSec = min(max(0, clampedPreserve), max(0, buildResult.actualDuration))
+                let seekSec = min(max(0, clampedPreserve), max(0, built.totalDuration))
                 self.syncSegmentForTime(seekSec)
                 if seekSec > 0.001 {
                     let target = CMTime(seconds: seekSec, preferredTimescale: TransportStateMachine.defaultTimescale)
@@ -405,93 +458,29 @@ public final class VideoPlayerController: ObservableObject {
         }
     }
 
-    private nonisolated static func buildComposition(
-        from segments: [CompositionSegment],
-        extraAudioTracks: [TimelineAudioTrackInput],
-        fallbackFPS: Double
-    ) async -> (
-        composition: AVMutableComposition,
-        audioMix: AVAudioMix?,
-        orientations: [UUID: VideoDisplayOrientation],
-        fps: Double,
-        actualDuration: Double
-    )? {
-        let composition = AVMutableComposition()
-        guard let v1Track = composition.addMutableTrack(
-            withMediaType: .video,
-            preferredTrackID: kCMPersistentTrackID_Invalid
-        ) else {
-            return nil
-        }
-
-        let needsA1 = segments.contains { $0.hasAudio && !$0.isAudioMuted }
-        let a1Track = needsA1
-            ? composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-            : nil
-
-        var orientations: [UUID: VideoDisplayOrientation] = [:]
-        var cursor = CMTime.zero
-        var firstFPS = fallbackFPS
-
-        for (index, segment) in segments.enumerated() {
-            if Task.isCancelled { return nil }
-            let asset = AVURLAsset(url: segment.url)
-            guard let videoTracks = try? await asset.loadTracks(withMediaType: .video),
-                  let srcVideo = videoTracks.first else {
-                continue
-            }
-
-            let assetDuration = (try? await asset.load(.duration)) ?? .zero
-            let assetSeconds = (assetDuration.isValid && !assetDuration.isIndefinite && assetDuration.seconds.isFinite)
-                ? max(0, assetDuration.seconds)
-                : segment.trimEndSeconds
-            let preferredTransform = (try? await srcVideo.load(.preferredTransform)) ?? .identity
-            let nominalFPS = (try? await srcVideo.load(.nominalFrameRate)) ?? 0
-            if index == 0 && nominalFPS > 0 && nominalFPS.isFinite {
-                firstFPS = Double(nominalFPS)
-            }
-
-            orientations[segment.clipID] = VideoDisplayOrientation(preferredTransform: preferredTransform)
-
-            let clampedStart = min(max(0, segment.trimStartSeconds), max(0, assetSeconds - TimelineClip.minimumDurationSeconds))
-            let clampedEnd = min(max(clampedStart + TimelineClip.minimumDurationSeconds, segment.trimEndSeconds), max(clampedStart + TimelineClip.minimumDurationSeconds, assetSeconds))
-            let timescale: CMTimeScale = 600
-            let startTime = CMTime(seconds: clampedStart, preferredTimescale: timescale)
-            let rangeDuration = CMTime(seconds: clampedEnd - clampedStart, preferredTimescale: timescale)
-            let timeRange = CMTimeRange(start: startTime, duration: rangeDuration)
-
-            do {
-                try v1Track.insertTimeRange(timeRange, of: srcVideo, at: cursor)
-            } catch {
-                continue
-            }
-
-            if let a1Track, segment.hasAudio && !segment.isAudioMuted,
-               let audioTracks = try? await asset.loadTracks(withMediaType: .audio),
-               let srcAudio = audioTracks.first {
-                let audioRange = CMTimeRange(start: startTime, duration: rangeDuration)
-                try? a1Track.insertTimeRange(audioRange, of: srcAudio, at: cursor)
-            }
-
-            cursor = CMTimeAdd(cursor, rangeDuration)
-        }
-
-        let builtAudio = await TimelineAudioCompositionBuilder.appendExtraAudioTracks(
-            a1Track: a1Track,
-            extraTracks: extraAudioTracks,
-            into: composition
-        )
-        let videoSeconds = cursor.seconds.isFinite ? max(0, cursor.seconds) : 0
-        let totalSeconds = max(videoSeconds, builtAudio.maxAudioEndSeconds)
-        return (composition, builtAudio.audioMix, orientations, firstFPS, totalSeconds)
-    }
-
     private func syncSegmentForTime(_ seconds: Double) {
         guard !compositionSegments.isEmpty else { return }
         let safeSeconds = (seconds.isFinite && seconds >= 0) ? seconds : 0
-        let matched = compositionSegments.first(where: {
-            safeSeconds >= $0.timelineStartSeconds && safeSeconds < ($0.timelineStartSeconds + $0.durationSeconds)
-        }) ?? compositionSegments.last
+
+        var matched: CompositionSegment?
+        if compositionSegments.count >= 2 {
+            for i in 0..<(compositionSegments.count - 1) {
+                let a = compositionSegments[i]
+                let b = compositionSegments[i + 1]
+                let aEnd = a.timelineStartSeconds + a.durationSeconds
+                if safeSeconds >= b.timelineStartSeconds && safeSeconds < aEnd {
+                    let span = max(0.0001, aEnd - b.timelineStartSeconds)
+                    let progress = (safeSeconds - b.timelineStartSeconds) / span
+                    matched = progress < 0.5 ? a : b
+                    break
+                }
+            }
+        }
+        if matched == nil {
+            matched = compositionSegments.first(where: {
+                safeSeconds >= $0.timelineStartSeconds && safeSeconds < ($0.timelineStartSeconds + $0.durationSeconds)
+            }) ?? compositionSegments.last
+        }
 
         guard let matched else { return }
         if matched.clipID != lastPresentedSegmentID {

@@ -5,6 +5,20 @@ import Foundation
 import UniformTypeIdentifiers
 import VideoEngine
 
+enum VideoDevelopEditBinTab: String, CaseIterable, Identifiable {
+    case media
+    case transitions
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .media: "素材"
+        case .transitions: "转场"
+        }
+    }
+}
+
 enum VideoColorTab: String, CaseIterable, Identifiable {
     case primary
     case curves
@@ -141,6 +155,9 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var isEditingCrop: Bool = false
     @Published var isBeforeAfterBypass: Bool = false
     @Published var isRelinkingMissingMedia: Bool = false
+    @Published var editBinTab: VideoDevelopEditBinTab = .media
+    @Published var selectedTransitionClipID: UUID?
+    @Published var draggingTransitionEntry: CloudEffectCatalogEntry?
     @Published var activeColorTab: VideoColorTab = .primary
     @Published var copiedGrade: CopiedGrade?
     @Published var timeline: VideoTimelineSequence = VideoTimelineSequence() {
@@ -181,6 +198,7 @@ final class VideoWorkspaceState: ObservableObject {
         let selectedIDs: Set<UUID>
         let selectedAudioIDs: Set<UUID>
         let activeID: UUID?
+        let selectedTransitionClipID: UUID?
     }
 
     private static let maxTimelineUndoDepth = 30
@@ -188,16 +206,19 @@ final class VideoWorkspaceState: ObservableObject {
     private var timelineRedoStack: [TimelineSnapshot] = []
     private var pendingTrimSnapshot: TimelineSnapshot?
     private var pendingCropSnapshot: TimelineSnapshot?
+    private var pendingTransitionSnapshot: TimelineSnapshot?
 
     var canUndoTimeline: Bool { !timelineUndoStack.isEmpty }
     var canRedoTimeline: Bool { !timelineRedoStack.isEmpty }
 
+    weak var cloudEffects: CloudEffectsCacheManager?
     var onCatalogDirty: (() -> Void)?
     var onOpenDevelop: (() -> Void)?
     var onRequestImport: (() -> Void)?
     var onRequestDeleteConfirmation: (([VideoItem], String) -> Void)?
     var onStatusToast: ((String) -> Void)?
     var onRequestBatchRelink: (() -> Void)?
+    var onOpenCloudEffectsVault: (() -> Void)?
     var workspaceDirectoryProvider: (() -> URL?)?
 
     init() {
@@ -426,12 +447,15 @@ final class VideoWorkspaceState: ObservableObject {
         timeline = VideoTimelineSequence()
         selectedTimelineClipIDs = []
         selectedAudioClipIDs = []
+        selectedTransitionClipID = nil
+        draggingTransitionEntry = nil
         activeTimelineClipID = nil
         playingTimelineClipID = nil
         timelineUndoStack = []
         timelineRedoStack = []
         pendingTrimSnapshot = nil
         pendingCropSnapshot = nil
+        pendingTransitionSnapshot = nil
         isEditingCrop = false
         searchText = ""
         filterOnlyCLog3 = false
@@ -850,7 +874,8 @@ final class VideoWorkspaceState: ObservableObject {
             timeline: timeline,
             selectedIDs: selectedTimelineClipIDs,
             selectedAudioIDs: selectedAudioClipIDs,
-            activeID: activeTimelineClipID
+            activeID: activeTimelineClipID,
+            selectedTransitionClipID: selectedTransitionClipID
         )
     }
 
@@ -892,13 +917,21 @@ final class VideoWorkspaceState: ObservableObject {
         } else {
             activeTimelineClipID = restored.v1Clips.first?.id
         }
-        if selectedTimelineClipIDs.isEmpty && selectedAudioClipIDs.isEmpty, let activeTimelineClipID {
+        if let transID = snapshot.selectedTransitionClipID,
+           let idx = restored.v1Clips.firstIndex(where: { $0.id == transID }),
+           restored.v1Clips[idx].outgoingTransition != nil {
+            selectedTransitionClipID = transID
+        } else {
+            selectedTransitionClipID = nil
+        }
+        if selectedTransitionClipID == nil && selectedTimelineClipIDs.isEmpty && selectedAudioClipIDs.isEmpty, let activeTimelineClipID {
             selectedTimelineClipIDs = [activeTimelineClipID]
         }
         if let activeTimelineClip = activeTimelineClip {
             activeOutputColorSpace = activeTimelineClip.grade.outputSpace
         }
         syncCropToRenderer()
+        syncTransitionLiveStateToPlayer()
         prewarmWaveforms(for: restored.allExtraAudioClips)
         objectWillChange.send()
         if isDevelopActive {
@@ -943,6 +976,7 @@ final class VideoWorkspaceState: ObservableObject {
         let moving = clips.remove(at: fromIndex)
         clips.insert(moving, at: clampedDest)
         timeline.v1Clips = clips
+        validateSelectedTransition()
         if isDevelopActive {
             rebuildTimelineComposition(preservePlayhead: true)
         }
@@ -960,6 +994,7 @@ final class VideoWorkspaceState: ObservableObject {
         clips[idx].trimStartSeconds = clampedStart
         clips[idx].trimEndSeconds = clampedEnd
         timeline.v1Clips = clips
+        validateSelectedTransition()
         if commitComposition {
             if let snapshot = pendingTrimSnapshot {
                 pendingTrimSnapshot = nil
@@ -974,6 +1009,12 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func removeSelectedTimelineClips() {
+        if let transID = selectedTransitionClipID,
+           transition(forClipID: transID) != nil {
+            removeTransition(fromClipID: transID)
+            return
+        }
+
         let extraAudioIDs = Set(timeline.allExtraAudioClips.map(\.id))
         let selectedExtraAudio = selectedAudioClipIDs.intersection(extraAudioIDs)
         let selectedV1 = selectedTimelineClipIDs
@@ -1037,6 +1078,7 @@ final class VideoWorkspaceState: ObservableObject {
         if let playingID = playingTimelineClipID, ids.contains(playingID) {
             playingTimelineClipID = clips.first?.id
         }
+        validateSelectedTransition()
         if isDevelopActive {
             rebuildTimelineComposition(preservePlayhead: true)
         }
@@ -1145,7 +1187,8 @@ final class VideoWorkspaceState: ObservableObject {
                 grade: clip.grade,
                 crop: clip.crop,
                 hasAudio: clip.hasAudio,
-                isAudioMuted: clip.isAudioMuted
+                isAudioMuted: clip.isAudioMuted,
+                outgoingTransition: nil
             )
             let rightClip = TimelineClip(
                 sourceVideoID: clip.sourceVideoID,
@@ -1154,7 +1197,8 @@ final class VideoWorkspaceState: ObservableObject {
                 grade: clip.grade,
                 crop: clip.crop,
                 hasAudio: clip.hasAudio,
-                isAudioMuted: clip.isAudioMuted
+                isAudioMuted: clip.isAudioMuted,
+                outgoingTransition: clip.outgoingTransition
             )
 
             var clips = timeline.v1Clips
@@ -1163,6 +1207,7 @@ final class VideoWorkspaceState: ObservableObject {
             activeTimelineClipID = rightClip.id
             selectedTimelineClipIDs = [rightClip.id]
             selectedAudioClipIDs = []
+            selectedTransitionClipID = nil
             playingTimelineClipID = rightClip.id
 
             if isDevelopActive {
@@ -1330,6 +1375,7 @@ final class VideoWorkspaceState: ObservableObject {
     func selectA1AudioOnly(_ clipID: UUID, shiftDown: Bool = false, commandDown: Bool = false) {
         let clips = timeline.v1Clips
         guard clips.contains(where: { $0.id == clipID }) else { return }
+        selectedTransitionClipID = nil
 
         if shiftDown || commandDown {
             if selectedAudioClipIDs.contains(clipID) {
@@ -1351,6 +1397,7 @@ final class VideoWorkspaceState: ObservableObject {
     ) {
         let trackClips = timeline.audioTrack(id: trackID)?.audioClips ?? []
         guard trackClips.contains(where: { $0.id == clipID }) else { return }
+        selectedTransitionClipID = nil
 
         if shiftDown,
            let anchorIdx = trackClips.firstIndex(where: { selectedAudioClipIDs.contains($0.id) }),
@@ -1535,6 +1582,7 @@ final class VideoWorkspaceState: ObservableObject {
     ) {
         let clips = timeline.v1Clips
         guard let target = clips.first(where: { $0.id == clipID }) else { return }
+        selectedTransitionClipID = nil
 
         if shiftDown,
            let anchorID = activeTimelineClipID,
@@ -1577,6 +1625,9 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func selectByMarquee(videoClipIDs: Set<UUID>, audioClipIDs: Set<UUID>) {
+        if !videoClipIDs.isEmpty || !audioClipIDs.isEmpty {
+            selectedTransitionClipID = nil
+        }
         if !videoClipIDs.isEmpty {
             selectedTimelineClipIDs = videoClipIDs
             selectedAudioClipIDs = audioClipIDs
@@ -1592,6 +1643,307 @@ final class VideoWorkspaceState: ObservableObject {
         } else if !audioClipIDs.isEmpty {
             selectedTimelineClipIDs = []
             selectedAudioClipIDs = audioClipIDs
+        }
+    }
+
+    func clearTimelineSelection() {
+        selectedTransitionClipID = nil
+    }
+
+    // MARK: - Timeline Transitions (Built-in & Cloud)
+
+    private func validateSelectedTransition() {
+        guard let transID = selectedTransitionClipID else { return }
+        let clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == transID }),
+              idx + 1 < clips.count,
+              clips[idx].outgoingTransition != nil else {
+            selectedTransitionClipID = nil
+            return
+        }
+    }
+
+    func resolveTransitionEntry(
+        effectID: String,
+        preferredSource: TimelineTransitionSource? = nil
+    ) -> (entry: CloudEffectCatalogEntry, source: TimelineTransitionSource)? {
+        if preferredSource == .cloud,
+           let cloudEntry = cloudEffects?.catalog.items.first(where: { $0.kind == .transition && $0.id == effectID }) {
+            return (cloudEntry, .cloud)
+        }
+        if preferredSource == .builtIn,
+           let builtIn = BuiltInTransitionsLibrary.entry(for: effectID) {
+            return (builtIn, .builtIn)
+        }
+        if let builtIn = BuiltInTransitionsLibrary.entry(for: effectID) {
+            return (builtIn, .builtIn)
+        }
+        if let cloudEntry = cloudEffects?.catalog.items.first(where: { $0.kind == .transition && $0.id == effectID }) {
+            return (cloudEntry, .cloud)
+        }
+        return nil
+    }
+
+    func transition(forClipID clipID: UUID) -> TimelineTransition? {
+        let clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count else {
+            return nil
+        }
+        return clips[idx].outgoingTransition
+    }
+
+    func maxTransitionOverlap(forClipID clipID: UUID) -> Double {
+        let clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count else {
+            return TimelineTransition.defaultDurationSeconds
+        }
+        return max(TimelineTransition.minDurationSeconds, timeline.maxOverlapSeconds(afterClipAt: idx))
+    }
+
+    func selectTransition(forClipID clipID: UUID) {
+        let clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count,
+              clips[idx].outgoingTransition != nil else {
+            return
+        }
+        selectedTransitionClipID = clipID
+        selectedTimelineClipIDs = []
+        selectedAudioClipIDs = []
+        if let player = playerController,
+           let win = timeline.transitionWindow(afterClipAt: idx) {
+            let now = player.currentTimeSeconds
+            if now < win.start || now >= win.end {
+                let mid = (win.start + win.end) * 0.5
+                player.seek(toSeconds: mid, exact: true)
+            }
+        }
+    }
+
+    func applyTransition(
+        effectID: String,
+        toClipID clipID: UUID,
+        preferredSource: TimelineTransitionSource? = nil
+    ) {
+        let clipsSnapshot = timeline.v1Clips
+        guard let idx = clipsSnapshot.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clipsSnapshot.count else {
+            onStatusToast?("请选择两个相邻视频片段之间的接缝")
+            return
+        }
+        guard let resolved = resolveTransitionEntry(effectID: effectID, preferredSource: preferredSource) else {
+            onStatusToast?("未找到转场效果：\(effectID)")
+            return
+        }
+
+        if resolved.source == .cloud, let manager = cloudEffects {
+            switch manager.installState(for: resolved.entry) {
+            case .notDownloaded:
+                onStatusToast?("正在下载云端转场「\(resolved.entry.name)」…")
+                Task { @MainActor [weak self] in
+                    await manager.downloadOrUpdate(resolved.entry)
+                    guard let self else { return }
+                    if case .installed = manager.installState(for: resolved.entry) {
+                        self.applyTransition(effectID: resolved.entry.id, toClipID: clipID, preferredSource: .cloud)
+                    } else {
+                        self.onStatusToast?("下载云端转场失败：\(resolved.entry.name)")
+                    }
+                }
+                return
+            case .downloading:
+                onStatusToast?("正在下载「\(resolved.entry.name)」，完成后即可使用")
+                return
+            case .incompatibleEngine(let required):
+                onStatusToast?("转场「\(resolved.entry.name)」需要引擎 v\(required)")
+                return
+            case .installed, .updateAvailable:
+                manager.markEffectUsed(id: resolved.entry.id)
+            }
+        }
+
+        pushTimelineUndoSnapshot()
+        var clips = timeline.v1Clips
+        guard let targetIdx = clips.firstIndex(where: { $0.id == clipID }),
+              targetIdx + 1 < clips.count else { return }
+
+        let newTransition = BuiltInTransitionsLibrary.makeTransition(from: resolved.entry, source: resolved.source)
+        clips[targetIdx].outgoingTransition = newTransition
+        timeline.v1Clips = clips
+
+        selectedTransitionClipID = clipID
+        selectedTimelineClipIDs = []
+        selectedAudioClipIDs = []
+        syncTransitionLiveStateToPlayer()
+
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            if let player = playerController,
+               let win = timeline.transitionWindow(afterClipAt: targetIdx) {
+                let now = player.currentTimeSeconds
+                if now < win.start || now >= win.end {
+                    player.seek(toSeconds: (win.start + win.end) * 0.5, exact: true)
+                }
+            }
+        }
+        onStatusToast?("已添加转场：\(newTransition.name)")
+    }
+
+    func updateTransitionDuration(
+        forClipID clipID: UUID,
+        durationSeconds: Double,
+        commitComposition: Bool
+    ) {
+        if pendingTransitionSnapshot == nil {
+            pendingTransitionSnapshot = makeTimelineSnapshot()
+        }
+        var clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count,
+              var trans = clips[idx].outgoingTransition else {
+            return
+        }
+        let maxDur = max(
+            TimelineTransition.minDurationSeconds,
+            min(TimelineTransition.maxDurationSeconds, timeline.maxOverlapSeconds(afterClipAt: idx))
+        )
+        let clamped = min(max(TimelineTransition.minDurationSeconds, durationSeconds), maxDur)
+        trans.durationSeconds = clamped
+        clips[idx].outgoingTransition = trans
+        timeline.v1Clips = clips
+        syncTransitionLiveStateToPlayer()
+
+        if commitComposition {
+            if let snapshot = pendingTransitionSnapshot {
+                pendingTransitionSnapshot = nil
+                if snapshot.timeline != timeline {
+                    pushTimelineUndoSnapshot(snapshot)
+                }
+            }
+            if isDevelopActive {
+                rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+        }
+    }
+
+    func updateTransitionEasing(forClipID clipID: UUID, easing: TimelineTransitionEasing) {
+        var clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count,
+              var trans = clips[idx].outgoingTransition,
+              trans.easing != easing else {
+            return
+        }
+        pushTimelineUndoSnapshot()
+        trans.easing = easing
+        clips[idx].outgoingTransition = trans
+        timeline.v1Clips = clips
+        syncTransitionLiveStateToPlayer()
+        playerController?.refreshPausedFrame()
+    }
+
+    func updateTransitionParameter(
+        forClipID clipID: UUID,
+        key: String,
+        value: Double,
+        commitUndo: Bool
+    ) {
+        if pendingTransitionSnapshot == nil {
+            pendingTransitionSnapshot = makeTimelineSnapshot()
+        }
+        var clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count,
+              var trans = clips[idx].outgoingTransition else {
+            return
+        }
+        trans.parameters[key] = value
+        clips[idx].outgoingTransition = trans
+        timeline.v1Clips = clips
+        syncTransitionLiveStateToPlayer()
+        playerController?.refreshPausedFrame()
+
+        if commitUndo, let snapshot = pendingTransitionSnapshot {
+            pendingTransitionSnapshot = nil
+            if snapshot.timeline != timeline {
+                pushTimelineUndoSnapshot(snapshot)
+            }
+        }
+    }
+
+    func resetTransitionParameters(forClipID clipID: UUID) {
+        var clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              idx + 1 < clips.count,
+              let current = clips[idx].outgoingTransition else {
+            return
+        }
+        guard let resolved = resolveTransitionEntry(effectID: current.effectID, preferredSource: current.source) else {
+            return
+        }
+        pushTimelineUndoSnapshot()
+        clips[idx].outgoingTransition = BuiltInTransitionsLibrary.makeTransition(from: resolved.entry, source: current.source)
+        timeline.v1Clips = clips
+        syncTransitionLiveStateToPlayer()
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+        onStatusToast?("已重置转场参数")
+    }
+
+    func removeTransition(fromClipID clipID: UUID) {
+        var clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              clips[idx].outgoingTransition != nil else {
+            return
+        }
+        pushTimelineUndoSnapshot()
+        clips[idx].outgoingTransition = nil
+        timeline.v1Clips = clips
+        if selectedTransitionClipID == clipID {
+            selectedTransitionClipID = nil
+        }
+        syncTransitionLiveStateToPlayer()
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+        onStatusToast?("已删除转场")
+    }
+
+    func previewTransition(forClipID clipID: UUID) {
+        let clips = timeline.v1Clips
+        guard let idx = clips.firstIndex(where: { $0.id == clipID }),
+              let win = timeline.transitionWindow(afterClipAt: idx) else {
+            return
+        }
+        let startSec = max(0, win.start - 1.0)
+        playerController?.playFrom(seconds: startSec)
+    }
+
+    private func syncTransitionLiveStateToPlayer(refreshIfInTransition: Bool = false) {
+        guard let player = playerController else { return }
+        let clips = timeline.v1Clips
+        var transitions: [UUID: TimelineTransition] = [:]
+        var configs: [UUID: VideoTransitionClipRenderConfig] = [:]
+        for (idx, clip) in clips.enumerated() {
+            configs[clip.id] = VideoTransitionClipRenderConfig(
+                grade: clip.grade,
+                crop: clip.crop,
+                lutURL: resolveLUTURL(for: clip.grade)
+            )
+            if idx + 1 < clips.count, let trans = clip.outgoingTransition {
+                transitions[clip.id] = trans
+            }
+        }
+        player.syncTransitionLiveState(
+            transitions: transitions,
+            clipConfigs: configs,
+            bypassGrading: isBeforeAfterBypass
+        )
+        if refreshIfInTransition && !player.isPlaying,
+           timeline.activeTransition(at: player.currentTimeSeconds) != nil {
+            player.refreshPausedFrame()
         }
     }
 
@@ -1654,6 +2006,7 @@ final class VideoWorkspaceState: ObservableObject {
             }
             prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
         }
+        syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
     }
 
     func updateActiveGrade(_ newGrade: VideoGradeSettings) {
@@ -1754,6 +2107,7 @@ final class VideoWorkspaceState: ObservableObject {
             }
             prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
         }
+        syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
         onStatusToast?("Applied Preset: \(preset.name)")
     }
 
@@ -1865,6 +2219,7 @@ final class VideoWorkspaceState: ObservableObject {
         clips[idx].crop = newCrop
         timeline.v1Clips = clips
         syncCropToRenderer()
+        syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
         if commitUndo {
             if let snapshot = pendingCropSnapshot {
                 pendingCropSnapshot = nil
@@ -1982,6 +2337,7 @@ final class VideoWorkspaceState: ObservableObject {
         } else {
             renderer?.renderCurrentFrame()
         }
+        syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
 
         let count = matchedIndices.count
         onStatusToast?(count == 1 ? "Pasted Grade to 1 clip" : "Pasted Grade to \(count) clips")
@@ -1991,6 +2347,7 @@ final class VideoWorkspaceState: ObservableObject {
         guard isBeforeAfterBypass != bypass else { return }
         isBeforeAfterBypass = bypass
         renderer?.updateBypassGrading(bypass)
+        syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
     }
 
     func toggleBeforeAfter() {
@@ -2139,7 +2496,8 @@ final class VideoWorkspaceState: ObservableObject {
                 lutURL: resolveLUTURL(for: clip.grade),
                 metadata: source.metadata,
                 hasAudio: clip.hasAudio,
-                isAudioMuted: isTrackMuted || clip.isAudioMuted
+                isAudioMuted: isTrackMuted || clip.isAudioMuted,
+                outgoingTransition: clip.outgoingTransition
             )
         }
     }
@@ -2278,7 +2636,8 @@ final class VideoWorkspaceState: ObservableObject {
                 timelineStartSeconds: clip.timelineStartSeconds,
                 metadata: source.metadata,
                 hasAudio: clip.hasAudio,
-                isAudioMuted: isTrackMuted || clip.isAudioMuted
+                isAudioMuted: isTrackMuted || clip.isAudioMuted,
+                outgoingTransition: clip.outgoingTransition
             )
         }
         let extraAudio = makeExtraAudioTrackInputs()
@@ -2296,6 +2655,7 @@ final class VideoWorkspaceState: ObservableObject {
             return
         }
 
+        syncTransitionLiveStateToPlayer()
         if forceReload || loadedCompositionSegments != segments || loadedExtraAudioTracks != extraAudio {
             loadedCompositionSegments = segments
             loadedExtraAudioTracks = extraAudio

@@ -319,7 +319,8 @@ private struct VideoTimelineContent: View {
             .opacity(player.isMuted ? 0.45 : 1.0)
 
             let extraAudioIDs = Set(workspace.timeline.allExtraAudioClips.map(\.id))
-            let hasDeletableSelection = !workspace.selectedTimelineClipIDs.isEmpty ||
+            let hasDeletableSelection = workspace.selectedTransitionClipID != nil ||
+                !workspace.selectedTimelineClipIDs.isEmpty ||
                 !workspace.selectedAudioClipIDs.intersection(extraAudioIDs).isEmpty
 
             Button {
@@ -754,6 +755,9 @@ private struct VideoTimelineContent: View {
         ZStack(alignment: .leading) {
             Color(white: 0.115)
                 .contentShape(Rectangle())
+                .onTapGesture {
+                    workspace.clearTimelineSelection()
+                }
                 .gesture(
                     marqueeDragGesture(
                         clips: clips,
@@ -818,6 +822,53 @@ private struct VideoTimelineContent: View {
                     clipContextMenu(for: clip)
                 }
                 .offset(x: x)
+            }
+
+            if clips.count >= 2 {
+                ForEach(0..<(clips.count - 1), id: \.self) { index in
+                    let fromClip = clips[index]
+                    let toClip = clips[index + 1]
+                    let window = workspace.timeline.transitionWindow(afterClipAt: index)
+                    let centerX: CGFloat = {
+                        if let window {
+                            return CGFloat((window.start + window.end) * 0.5) * pixelsPerSecond
+                        }
+                        return CGFloat(fromClip.timelineEndSeconds) * pixelsPerSecond
+                    }()
+                    let seamWidth: CGFloat = {
+                        if let window {
+                            return max(34, CGFloat(window.end - window.start) * pixelsPerSecond)
+                        }
+                        return 26
+                    }()
+
+                    TimelineSeamTransitionSlot(
+                        fromClip: fromClip,
+                        window: window,
+                        width: seamWidth,
+                        height: trackHeight - 4,
+                        isSelected: workspace.selectedTransitionClipID == fromClip.id,
+                        draggingEntry: workspace.draggingTransitionEntry,
+                        onSelectTransition: {
+                            workspace.selectTransition(forClipID: fromClip.id)
+                        },
+                        onDropTransition: { payload in
+                            applyDroppedTransition(payload: payload, toClipID: fromClip.id)
+                        },
+                        onQuickApply: { effectID in
+                            workspace.applyTransition(effectID: effectID, toClipID: fromClip.id, preferredSource: .builtIn)
+                        },
+                        onPreviewTransition: {
+                            workspace.previewTransition(forClipID: fromClip.id)
+                        },
+                        onRemoveTransition: {
+                            workspace.removeTransition(fromClipID: fromClip.id)
+                        }
+                    )
+                    .id("seam-\(fromClip.id)-\(toClip.id)")
+                    .offset(x: max(0, centerX - seamWidth * 0.5))
+                    .zIndex(workspace.selectedTransitionClipID == fromClip.id ? 25 : 20)
+                }
             }
 
             if let targetIdx = reorderTargetIndex ?? dropInsertIndex {
@@ -1090,10 +1141,26 @@ private struct VideoTimelineContent: View {
         }
         let targetIndex = insertionIndex(forX: dropX, clips: clips)
         provider.loadObject(ofClass: NSString.self) { item, _ in
-            guard let idString = item as? String,
-                  let uuid = UUID(uuidString: idString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+            guard let idString = item as? String else { return }
+            let trimmed = idString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("veyo-transition:") {
+                Task { @MainActor in
+                    guard clips.count >= 2 else { return }
+                    var nearestIdx = 0
+                    var bestDist = CGFloat.greatestFiniteMagnitude
+                    for idx in 0..<(clips.count - 1) {
+                        let seamX = CGFloat(clips[idx].timelineEndSeconds) * pixelsPerSecond
+                        let dist = abs(dropX - seamX)
+                        if dist < bestDist {
+                            bestDist = dist
+                            nearestIdx = idx
+                        }
+                    }
+                    applyDroppedTransition(payload: trimmed, toClipID: clips[nearestIdx].id)
+                }
                 return
             }
+            guard let uuid = UUID(uuidString: trimmed) else { return }
             Task { @MainActor in
                 if let video = workspace.videos.first(where: { $0.id == uuid }) {
                     workspace.appendVideoToTimeline(video, at: targetIndex)
@@ -1101,6 +1168,19 @@ private struct VideoTimelineContent: View {
             }
         }
         return true
+    }
+
+    private func applyDroppedTransition(payload: String, toClipID clipID: UUID) {
+        workspace.draggingTransitionEntry = nil
+        let prefix = "veyo-transition:"
+        guard payload.hasPrefix(prefix) else { return }
+        let remainder = String(payload.dropFirst(prefix.count))
+        if remainder.hasPrefix("cloud:") {
+            let effectID = String(remainder.dropFirst("cloud:".count))
+            workspace.applyTransition(effectID: effectID, toClipID: clipID, preferredSource: .cloud)
+        } else {
+            workspace.applyTransition(effectID: remainder, toClipID: clipID)
+        }
     }
 
     private func handleExtraAudioTrackDrop(
@@ -1243,6 +1323,156 @@ private struct VideoTimelineContent: View {
             return "\(intRate)x"
         }
         return String(format: "%.1fx", rate)
+    }
+}
+
+// MARK: - V1 Seam Transition Hot Zone & Overlap Badge
+
+private struct TimelineSeamTransitionSlot: View {
+    let fromClip: TimelineClip
+    let window: (start: Double, end: Double, transition: TimelineTransition)?
+    let width: CGFloat
+    let height: CGFloat
+    let isSelected: Bool
+    let draggingEntry: CloudEffectCatalogEntry?
+    let onSelectTransition: () -> Void
+    let onDropTransition: (String) -> Void
+    let onQuickApply: (String) -> Void
+    let onPreviewTransition: () -> Void
+    let onRemoveTransition: () -> Void
+
+    @State private var isDropHovered = false
+    @State private var isPointerHovered = false
+
+    private var tooltipText: String {
+        let name = draggingEntry?.name ?? "转场"
+        let dur = draggingEntry.map { String(format: "%.2fs", $0.defaultDurationSec) } ?? "0.50s"
+        if window != nil {
+            return "释放替换为「\(name)」"
+        }
+        return "释放添加「\(name)」· \(dur)"
+    }
+
+    var body: some View {
+        ZStack {
+            if isDropHovered {
+                RoundedRectangle(cornerRadius: 4)
+                    .fill(DevelopTheme.accent.opacity(0.45))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(DevelopTheme.accent, lineWidth: 2)
+                    )
+                    .shadow(color: DevelopTheme.accent.opacity(0.8), radius: 6)
+                    .frame(width: max(width, 40), height: height)
+            } else if let window {
+                let trans = window.transition
+                HStack(spacing: 3) {
+                    Image(systemName: BuiltInTransitionsLibrary.symbolName(for: trans.effectID))
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundStyle(.white)
+                    if width >= 58 {
+                        Text(trans.name)
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .lineLimit(1)
+                    }
+                }
+                .padding(.horizontal, 4)
+                .frame(width: width, height: max(18, height - 4))
+                .background(DevelopTheme.accent.opacity(isSelected ? 0.62 : (isPointerHovered ? 0.46 : 0.34)))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .strokeBorder(isSelected ? Color.white : DevelopTheme.accent, lineWidth: isSelected ? 1.8 : 1.0)
+                )
+                .cornerRadius(4)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    onSelectTransition()
+                }
+                .contextMenu {
+                    Menu("更换转场") {
+                        ForEach(BuiltInTransitionsLibrary.entries) { entry in
+                            Button {
+                                onQuickApply(entry.id)
+                            } label: {
+                                Label(entry.name, systemImage: BuiltInTransitionsLibrary.symbolName(for: entry.id))
+                            }
+                        }
+                    }
+                    Button("从转场前 1 秒播放") {
+                        onPreviewTransition()
+                    }
+                    Divider()
+                    Button("删除转场", role: .destructive) {
+                        onRemoveTransition()
+                    }
+                }
+                .help("\(trans.name) · \(String(format: "%.2fs", window.end - window.start))（单击调整参数，Delete 删除）")
+            } else {
+                Rectangle()
+                    .fill(Color.clear)
+                    .frame(width: width, height: height)
+                    .contentShape(Rectangle())
+
+                if isPointerHovered {
+                    Menu {
+                        Button {
+                            onQuickApply("cross_dissolve")
+                        } label: {
+                            Label("快速添加：胶片柔和叠化", systemImage: "circle.lefthalf.filled")
+                        }
+                        Divider()
+                        ForEach(BuiltInTransitionsLibrary.entries) { entry in
+                            Button {
+                                onQuickApply(entry.id)
+                            } label: {
+                                Label(entry.name, systemImage: BuiltInTransitionsLibrary.symbolName(for: entry.id))
+                            }
+                        }
+                    } label: {
+                        Image(systemName: "plus")
+                            .font(.system(size: 9, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 18, height: 18)
+                            .background(DevelopTheme.accent.opacity(0.9))
+                            .clipShape(Circle())
+                            .shadow(color: .black.opacity(0.45), radius: 2)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .fixedSize()
+                    .help("点击添加转场")
+                }
+            }
+        }
+        .frame(width: width, height: height)
+        .overlay(alignment: .top) {
+            if isDropHovered {
+                Text(tooltipText)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.black.opacity(0.90))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 4)
+                            .stroke(DevelopTheme.accent, lineWidth: 1)
+                    )
+                    .cornerRadius(4)
+                    .fixedSize()
+                    .offset(y: -26)
+                    .allowsHitTesting(false)
+            }
+        }
+        .onHover { isPointerHovered = $0 }
+        .dropDestination(for: String.self) { items, _ in
+            guard let payload = items.first(where: { $0.hasPrefix("veyo-transition:") }) else {
+                return false
+            }
+            onDropTransition(payload)
+            return true
+        } isTargeted: { targeted in
+            isDropHovered = targeted
+        }
     }
 }
 

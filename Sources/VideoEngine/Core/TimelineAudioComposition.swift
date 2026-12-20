@@ -80,21 +80,23 @@ public enum TimelineAudioCompositionBuilder {
         a1Track: AVMutableCompositionTrack?,
         extraTracks: [TimelineAudioTrackInput],
         into composition: AVMutableComposition,
-        maxDurationSeconds: Double? = nil
+        maxDurationSeconds: Double? = nil,
+        additionalA1Tracks: [AVMutableCompositionTrack] = [],
+        initialMixParameters: [AVMutableAudioMixInputParameters] = []
     ) async -> BuiltMultiTrackAudio {
         var activeTracks: [AVMutableCompositionTrack] = []
-        var mixParameters: [AVMutableAudioMixInputParameters] = []
+        var mixParameters: [AVMutableAudioMixInputParameters] = initialMixParameters
         var maxAudioEnd: Double = 0
 
-        if let a1Track {
-            if !a1Track.segments.isEmpty {
-                activeTracks.append(a1Track)
-                let a1End = a1Track.timeRange.end.seconds
-                if a1End.isFinite {
-                    maxAudioEnd = max(maxAudioEnd, a1End)
+        for candidate in ([a1Track].compactMap { $0 } + additionalA1Tracks) {
+            if !candidate.segments.isEmpty {
+                activeTracks.append(candidate)
+                let endSec = candidate.timeRange.end.seconds
+                if endSec.isFinite {
+                    maxAudioEnd = max(maxAudioEnd, endSec)
                 }
             } else {
-                composition.removeTrack(a1Track)
+                composition.removeTrack(candidate)
             }
         }
 

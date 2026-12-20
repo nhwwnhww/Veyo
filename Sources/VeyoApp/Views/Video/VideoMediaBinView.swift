@@ -15,69 +15,124 @@ struct VideoMediaBinView: View {
     }
 
     @ObservedObject var workspace: VideoWorkspaceState
+    @ObservedObject var cloudEffects: CloudEffectsCacheManager
+    let onOpenCloudVault: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
+            binTabBar
             Divider().background(DevelopTheme.divider)
 
-            if !workspace.videos.isEmpty {
-                compactFilterBar
-                Divider().background(DevelopTheme.divider)
-            }
-
-            if workspace.videos.isEmpty {
-                VStack(spacing: 8) {
-                    Spacer()
-                    Image(systemName: "film.stack")
-                        .font(.system(size: 24))
-                        .foregroundStyle(DevelopTheme.labelMuted)
-                    Text("No Media Imported")
-                        .font(DevelopTheme.labelFont)
-                        .foregroundStyle(DevelopTheme.labelSecondary)
-                    Button("Import…") {
-                        workspace.requestImport()
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-                    Spacer()
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if workspace.displayedVideos.isEmpty {
-                MediaEmptyStateView(
-                    systemImage: "line.3.horizontal.decrease.circle",
-                    title: "No matching items",
-                    subtitle: "",
-                    actionTitle: "Reset Filters",
-                    actionSystemImage: nil,
-                    isProminent: false,
-                    action: {
-                        workspace.resetVideoFilters()
-                    }
+            switch workspace.editBinTab {
+            case .media:
+                mediaBinBody
+            case .transitions:
+                VideoTransitionsBinView(
+                    workspace: workspace,
+                    cloudEffects: cloudEffects,
+                    onOpenCloudVault: onOpenCloudVault
                 )
-            } else {
-                ScrollView(.vertical) {
-                    LazyVStack(spacing: Layout.cardSpacing) {
-                        ForEach(workspace.displayedVideos) { clip in
-                            MediaBinClipCard(
-                                clip: clip,
-                                hoverScrubService: workspace.hoverScrubService,
-                                isActive: workspace.activeVideoID == clip.id,
-                                isOnTimeline: workspace.timeline.v1Clips.contains(where: { $0.sourceVideoID == clip.id }),
-                                onSelect: {
-                                    workspace.selectVideo(clip)
-                                },
-                                onAppendToTimeline: {
-                                    workspace.appendVideoToTimeline(clip)
-                                }
-                            )
-                        }
-                    }
-                    .padding(Layout.padding)
-                }
             }
         }
         .background(DevelopTheme.panelBackground)
+    }
+
+    private var binTabBar: some View {
+        HStack(spacing: 2) {
+            ForEach(VideoDevelopEditBinTab.allCases) { tab in
+                let isSelected = workspace.editBinTab == tab
+                Button {
+                    withAnimation(.easeInOut(duration: 0.12)) {
+                        workspace.editBinTab = tab
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: tab == .media ? "film.stack" : "sparkles")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(tab.displayName)
+                            .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    }
+                    .foregroundStyle(isSelected ? .white : DevelopTheme.labelSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(isSelected ? DevelopTheme.accent : Color.clear)
+                    .cornerRadius(4)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(3)
+        .background(Color(white: 0.13))
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(DevelopTheme.border, lineWidth: 1)
+        )
+        .cornerRadius(6)
+        .padding(.horizontal, Layout.padding)
+        .padding(.vertical, 6)
+        .background(Color(white: 0.115))
+    }
+
+    @ViewBuilder
+    private var mediaBinBody: some View {
+        headerBar
+        Divider().background(DevelopTheme.divider)
+
+        if !workspace.videos.isEmpty {
+            compactFilterBar
+            Divider().background(DevelopTheme.divider)
+        }
+
+        if workspace.videos.isEmpty {
+            VStack(spacing: 8) {
+                Spacer()
+                Image(systemName: "film.stack")
+                    .font(.system(size: 24))
+                    .foregroundStyle(DevelopTheme.labelMuted)
+                Text("No Media Imported")
+                    .font(DevelopTheme.labelFont)
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+                Button("Import…") {
+                    workspace.requestImport()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if workspace.displayedVideos.isEmpty {
+            MediaEmptyStateView(
+                systemImage: "line.3.horizontal.decrease.circle",
+                title: "No matching items",
+                subtitle: "",
+                actionTitle: "Reset Filters",
+                actionSystemImage: nil,
+                isProminent: false,
+                action: {
+                    workspace.resetVideoFilters()
+                }
+            )
+        } else {
+            ScrollView(.vertical) {
+                LazyVStack(spacing: Layout.cardSpacing) {
+                    ForEach(workspace.displayedVideos) { clip in
+                        MediaBinClipCard(
+                            clip: clip,
+                            hoverScrubService: workspace.hoverScrubService,
+                            isActive: workspace.activeVideoID == clip.id,
+                            isOnTimeline: workspace.timeline.v1Clips.contains(where: { $0.sourceVideoID == clip.id }),
+                            onSelect: {
+                                workspace.selectVideo(clip)
+                            },
+                            onAppendToTimeline: {
+                                workspace.appendVideoToTimeline(clip)
+                            }
+                        )
+                    }
+                }
+                .padding(Layout.padding)
+            }
+        }
     }
 
     private var headerBar: some View {

@@ -20,8 +20,10 @@ struct VideoDevelopView: View {
     }
 
     @ObservedObject var workspace: VideoWorkspaceState
+    @ObservedObject var cloudEffects: CloudEffectsCacheManager
     let areSidebarsHidden: Bool
     let isFullscreenPreview: Bool
+    let onOpenCloudEffectsVault: () -> Void
 
     @AppStorage("Moving.VideoDevelop.mediaBinWidth") private var mediaBinWidth: Double = Layout.defaultMediaBinWidth
     @AppStorage("Moving.VideoDevelop.inspectorWidth") private var inspectorWidth: Double = Layout.defaultInspectorWidth
@@ -73,7 +75,11 @@ struct VideoDevelopView: View {
                 } else {
                     HStack(spacing: 0) {
                         if workspace.developTab == .edit && !areSidebarsHidden && !isFullscreenPreview {
-                            VideoMediaBinView(workspace: workspace)
+                            VideoMediaBinView(
+                                workspace: workspace,
+                                cloudEffects: cloudEffects,
+                                onOpenCloudVault: onOpenCloudEffectsVault
+                            )
                                 .frame(width: clampedMediaBinWidth)
                             ResizableDivider(
                                 axis: .horizontal,
@@ -178,7 +184,16 @@ struct VideoDevelopView: View {
     private var rightInspector: some View {
         switch workspace.developTab {
         case .edit:
-            VideoColorPanelView(workspace: workspace, mode: .edit)
+            if let transClipID = workspace.selectedTransitionClipID,
+               workspace.transition(forClipID: transClipID) != nil {
+                VideoTransitionInspectorView(
+                    workspace: workspace,
+                    cloudEffects: cloudEffects,
+                    clipID: transClipID
+                )
+            } else {
+                VideoColorPanelView(workspace: workspace, mode: .edit)
+            }
         case .color:
             VStack(spacing: 0) {
                 VideoWaveformView(workspace: workspace)

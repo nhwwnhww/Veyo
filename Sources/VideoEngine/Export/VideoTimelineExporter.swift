@@ -130,6 +130,7 @@ public struct VideoExportSegment: Sendable {
     public let metadata: VideoAssetMetadata?
     public let hasAudio: Bool
     public let isAudioMuted: Bool
+    public let outgoingTransition: TimelineTransition?
 
     public var durationSeconds: Double {
         max(TimelineClip.minimumDurationSeconds, trimEndSeconds - trimStartSeconds)
@@ -146,7 +147,8 @@ public struct VideoExportSegment: Sendable {
         lutURL: URL?,
         metadata: VideoAssetMetadata?,
         hasAudio: Bool,
-        isAudioMuted: Bool
+        isAudioMuted: Bool,
+        outgoingTransition: TimelineTransition? = nil
     ) {
         self.clipID = clipID
         self.url = url
@@ -159,6 +161,7 @@ public struct VideoExportSegment: Sendable {
         self.metadata = metadata
         self.hasAudio = hasAudio
         self.isAudioMuted = isAudioMuted
+        self.outgoingTransition = outgoingTransition
     }
 }
 
@@ -265,7 +268,9 @@ public final class VideoTimelineExporter: @unchecked Sendable {
 
     private struct BuiltComposition {
         let composition: AVMutableComposition
-        let videoTrack: AVAssetTrack
+        let videoTrack: AVAssetTrack?
+        let videoComposition: AVMutableVideoComposition?
+        let videoTracks: [AVAssetTrack]
         let audioTracks: [AVAssetTrack]
         let audioMix: AVAudioMix?
         let orientations: [UUID: VideoDisplayOrientation]
@@ -274,6 +279,7 @@ public final class VideoTimelineExporter: @unchecked Sendable {
         let height: Int
         let nominalFPS: Double
         let totalDurationSeconds: Double
+        let isPreComposited: Bool
     }
 
     private let renderer: VideoMetalRenderer
@@ -290,8 +296,74 @@ public final class VideoTimelineExporter: @unchecked Sendable {
             throw VideoExportError.emptyTimeline
         }
 
-        let built = try await buildComposition(from: request.segments, extraAudioTracks: request.extraAudioTracks)
-        let targetDims = request.resolution.resolvedDimensions(sourceWidth: built.width, sourceHeight: built.height)
+        let hasTransitions = request.segments.dropLast().contains { $0.outgoingTransition != nil }
+        let built: BuiltComposition
+        let targetDims: (width: Int, height: Int)
+        if hasTransitions {
+            let exportSession = VideoTransitionRenderSession(renderer: renderer)
+            var transitionsMap: [UUID: TimelineTransition] = [:]
+            var configsMap: [UUID: VideoTransitionClipRenderConfig] = [:]
+            for (idx, seg) in request.segments.enumerated() {
+                configsMap[seg.clipID] = VideoTransitionClipRenderConfig(
+                    grade: seg.grade,
+                    crop: seg.crop,
+                    lutURL: seg.lutURL
+                )
+                if idx + 1 < request.segments.count, let trans = seg.outgoingTransition {
+                    transitionsMap[seg.clipID] = trans
+                }
+            }
+            exportSession.syncAll(transitions: transitionsMap, clipConfigs: configsMap, bypassGrading: false)
+
+            let inputs = request.segments.map { seg in
+                TimelineCompositionSegmentInput(
+                    clipID: seg.clipID,
+                    url: seg.url,
+                    trimStartSeconds: seg.trimStartSeconds,
+                    trimEndSeconds: seg.trimEndSeconds,
+                    outgoingTransition: seg.outgoingTransition,
+                    crop: seg.crop,
+                    hasAudio: seg.hasAudio,
+                    isAudioMuted: seg.isAudioMuted
+                )
+            }
+            guard let transBuilt = try await VideoTimelineCompositionBuilder.build(
+                segments: inputs,
+                extraAudioTracks: request.extraAudioTracks,
+                transitionSession: exportSession,
+                bakeSingleClipGrading: true
+            ) else {
+                throw VideoExportError.emptyTimeline
+            }
+            targetDims = request.resolution.resolvedDimensions(sourceWidth: transBuilt.width, sourceHeight: transBuilt.height)
+            if let vc = transBuilt.videoComposition {
+                vc.renderSize = CGSize(width: targetDims.width, height: targetDims.height)
+            }
+            let byID = Dictionary(uniqueKeysWithValues: request.segments.map { ($0.clipID, $0) })
+            let spans = transBuilt.spans.compactMap { span -> (segment: VideoExportSegment, start: Double, end: Double)? in
+                guard let seg = byID[span.clipID] else { return nil }
+                return (seg, span.start, span.end)
+            }
+            built = BuiltComposition(
+                composition: transBuilt.composition,
+                videoTrack: transBuilt.videoTracks.first,
+                videoComposition: transBuilt.videoComposition,
+                videoTracks: transBuilt.videoTracks,
+                audioTracks: transBuilt.audioTracks,
+                audioMix: transBuilt.audioMix,
+                orientations: transBuilt.orientations,
+                segmentSpans: spans,
+                width: transBuilt.width,
+                height: transBuilt.height,
+                nominalFPS: transBuilt.fps,
+                totalDurationSeconds: transBuilt.totalVideoDuration,
+                isPreComposited: true
+            )
+        } else {
+            built = try await buildComposition(from: request.segments, extraAudioTracks: request.extraAudioTracks)
+            targetDims = request.resolution.resolvedDimensions(sourceWidth: built.width, sourceHeight: built.height)
+        }
+
         let targetFPS = request.frameRate.resolvedFPS(sourceFPS: built.nominalFPS)
         let minFrameIntervalSec: Double? = targetFPS < (built.nominalFPS - 0.5) ? (0.85 / targetFPS) : nil
         let (rangeStartSec, rangeDurationSec) = try resolvedTimeRange(
@@ -315,16 +387,39 @@ public final class VideoTimelineExporter: @unchecked Sendable {
         }
         reader.timeRange = CMTimeRange(start: rangeStartCM, duration: rangeDurationCM)
 
-        let videoReaderSettings: [String: Any] = [
-            kCVPixelBufferPixelFormatTypeKey as String: VideoPlayerController.preferredPixelFormats(for: request.segments.first?.metadata),
-            kCVPixelBufferMetalCompatibilityKey as String: true,
-        ]
-        let videoOutput = AVAssetReaderTrackOutput(track: built.videoTrack, outputSettings: videoReaderSettings)
-        videoOutput.alwaysCopiesSampleData = false
-        guard reader.canAdd(videoOutput) else {
-            throw VideoExportError.readerFailed("Cannot attach video track output.")
+        let videoOutput: AVAssetReaderOutput
+        if built.isPreComposited, let videoComp = built.videoComposition {
+            let compSettings: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            let compOutput = AVAssetReaderVideoCompositionOutput(
+                videoTracks: built.videoTracks,
+                videoSettings: compSettings
+            )
+            compOutput.videoComposition = videoComp
+            compOutput.alwaysCopiesSampleData = false
+            guard reader.canAdd(compOutput) else {
+                throw VideoExportError.readerFailed("Cannot attach video composition output.")
+            }
+            reader.add(compOutput)
+            videoOutput = compOutput
+        } else {
+            guard let singleTrack = built.videoTrack else {
+                throw VideoExportError.emptyTimeline
+            }
+            let videoReaderSettings: [String: Any] = [
+                kCVPixelBufferPixelFormatTypeKey as String: VideoPlayerController.preferredPixelFormats(for: request.segments.first?.metadata),
+                kCVPixelBufferMetalCompatibilityKey as String: true,
+            ]
+            let trackOutput = AVAssetReaderTrackOutput(track: singleTrack, outputSettings: videoReaderSettings)
+            trackOutput.alwaysCopiesSampleData = false
+            guard reader.canAdd(trackOutput) else {
+                throw VideoExportError.readerFailed("Cannot attach video track output.")
+            }
+            reader.add(trackOutput)
+            videoOutput = trackOutput
         }
-        reader.add(videoOutput)
 
         var audioOutput: AVAssetReaderOutput?
         if !built.audioTracks.isEmpty {
@@ -434,6 +529,7 @@ public final class VideoTimelineExporter: @unchecked Sendable {
                         cache: unsafeCache,
                         spans: built.segmentSpans,
                         orientations: built.orientations,
+                        isPreComposited: built.isPreComposited,
                         rangeStartCM: rangeStartCM,
                         rangeDurationSec: rangeDurationSec,
                         minFrameIntervalSec: minFrameIntervalSec,
@@ -597,6 +693,8 @@ public final class VideoTimelineExporter: @unchecked Sendable {
         return BuiltComposition(
             composition: composition,
             videoTrack: v1,
+            videoComposition: nil,
+            videoTracks: [v1],
             audioTracks: builtAudio.tracks,
             audioMix: builtAudio.audioMix,
             orientations: orientations,
@@ -604,7 +702,8 @@ public final class VideoTimelineExporter: @unchecked Sendable {
             width: outWidth,
             height: outHeight,
             nominalFPS: nominalFPS,
-            totalDurationSeconds: totalDuration
+            totalDurationSeconds: totalDuration,
+            isPreComposited: false
         )
     }
 
@@ -630,12 +729,13 @@ public final class VideoTimelineExporter: @unchecked Sendable {
 
     private func pumpVideoFrames(
         reader: AVAssetReader,
-        videoOutput: AVAssetReaderTrackOutput,
+        videoOutput: AVAssetReaderOutput,
         videoInput: AVAssetWriterInput,
         adaptor: AVAssetWriterInputPixelBufferAdaptor,
         cache: CVMetalTextureCache,
         spans: [(segment: VideoExportSegment, start: Double, end: Double)],
         orientations: [UUID: VideoDisplayOrientation],
+        isPreComposited: Bool,
         rangeStartCM: CMTime,
         rangeDurationSec: Double,
         minFrameIntervalSec: Double?,
@@ -689,47 +789,57 @@ public final class VideoTimelineExporter: @unchecked Sendable {
                     let activeSpan = spans.first(where: { ptsSec >= $0.start && ptsSec < $0.end }) ?? spans.last
                     guard let activeSpan else { continue }
 
-                    guard let pool = unsafeAdaptor.pixelBufferPool else {
-                        isCompleted = true
-                        unsafeInput.markAsFinished()
-                        continuation.resume(throwing: VideoExportError.pixelBufferPoolUnavailable)
-                        return
-                    }
-
-                    var outputPB: CVPixelBuffer?
-                    let poolStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outputPB)
-                    guard poolStatus == kCVReturnSuccess, let outputPB else {
-                        isCompleted = true
-                        unsafeInput.markAsFinished()
-                        continuation.resume(throwing: VideoExportError.pixelBufferPoolUnavailable)
-                        return
-                    }
-
-                    let orient = orientations[activeSpan.segment.clipID] ?? .upright
-                    do {
-                        try self.renderer.renderPixelBuffer(
-                            inputPB,
-                            into: outputPB,
-                            grade: activeSpan.segment.grade,
-                            crop: activeSpan.segment.crop,
-                            orientation: orient,
-                            lutURL: activeSpan.segment.lutURL,
-                            textureCache: unsafeCache
-                        )
-                    } catch {
-                        isCompleted = true
-                        unsafeInput.markAsFinished()
-                        continuation.resume(throwing: error)
-                        return
-                    }
-
                     let adjustedPTS = CMTimeSubtract(rawPTS, rangeStartCM)
                     let presentationPTS = adjustedPTS >= .zero ? adjustedPTS : .zero
-                    if !unsafeAdaptor.append(outputPB, withPresentationTime: presentationPTS) {
-                        isCompleted = true
-                        unsafeInput.markAsFinished()
-                        continuation.resume(throwing: VideoExportError.writerFailed("Failed to append encoded video frame."))
-                        return
+
+                    if isPreComposited {
+                        if !unsafeAdaptor.append(inputPB, withPresentationTime: presentationPTS) {
+                            isCompleted = true
+                            unsafeInput.markAsFinished()
+                            continuation.resume(throwing: VideoExportError.writerFailed("Failed to append composited video frame."))
+                            return
+                        }
+                    } else {
+                        guard let pool = unsafeAdaptor.pixelBufferPool else {
+                            isCompleted = true
+                            unsafeInput.markAsFinished()
+                            continuation.resume(throwing: VideoExportError.pixelBufferPoolUnavailable)
+                            return
+                        }
+
+                        var outputPB: CVPixelBuffer?
+                        let poolStatus = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &outputPB)
+                        guard poolStatus == kCVReturnSuccess, let outputPB else {
+                            isCompleted = true
+                            unsafeInput.markAsFinished()
+                            continuation.resume(throwing: VideoExportError.pixelBufferPoolUnavailable)
+                            return
+                        }
+
+                        let orient = orientations[activeSpan.segment.clipID] ?? .upright
+                        do {
+                            try self.renderer.renderPixelBuffer(
+                                inputPB,
+                                into: outputPB,
+                                grade: activeSpan.segment.grade,
+                                crop: activeSpan.segment.crop,
+                                orientation: orient,
+                                lutURL: activeSpan.segment.lutURL,
+                                textureCache: unsafeCache
+                            )
+                        } catch {
+                            isCompleted = true
+                            unsafeInput.markAsFinished()
+                            continuation.resume(throwing: error)
+                            return
+                        }
+
+                        if !unsafeAdaptor.append(outputPB, withPresentationTime: presentationPTS) {
+                            isCompleted = true
+                            unsafeInput.markAsFinished()
+                            continuation.resume(throwing: VideoExportError.writerFailed("Failed to append encoded video frame."))
+                            return
+                        }
                     }
 
                     frameCount += 1

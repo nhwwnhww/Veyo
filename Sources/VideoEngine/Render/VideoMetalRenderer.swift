@@ -13,6 +13,7 @@ import simd
 public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable {
     public static let maxInFlightFrames = 3
     public static let defaultBackgroundGray: Float = 0.0
+    public static let preGradedAttachmentKey: CFString = "com.veyo.video.preGradedTransitionFrame" as CFString
     private static let computeThreadgroupWidth = 16
     private static let computeThreadgroupHeight = 16
 
@@ -585,6 +586,137 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         }
     }
 
+    /// Thread-safe zero-copy dual-input GPU transition pass for `VideoTransitionCompositor`.
+    /// Runs strictly on the caller's `CVMetalTextureCache` and scratch textures so live viewport
+    /// rendering on `renderQueue` never contends with compositor requests.
+    public func renderTransition(
+        pixelBufferA: CVPixelBuffer,
+        gradeA: VideoGradeSettings,
+        cropA: VideoCropSettings,
+        orientationA: VideoDisplayOrientation,
+        lutURLA: URL?,
+        pixelBufferB: CVPixelBuffer,
+        gradeB: VideoGradeSettings,
+        cropB: VideoCropSettings,
+        orientationB: VideoDisplayOrientation,
+        lutURLB: URL?,
+        transition: TimelineTransition,
+        easedProgress: Float,
+        bypassGrading: Bool,
+        into outputPixelBuffer: CVPixelBuffer,
+        scratchTextureA: inout MTLTexture?,
+        scratchTextureB: inout MTLTexture?,
+        textureCache cache: CVMetalTextureCache
+    ) throws {
+        let formatA = CVPixelBufferGetPixelFormatType(pixelBufferA)
+        let formatB = CVPixelBufferGetPixelFormatType(pixelBufferB)
+        guard let descriptorA = VideoPixelFormatDescriptor.descriptor(for: formatA) else {
+            throw VideoEngineError.unsupportedPixelFormat(formatA)
+        }
+        guard let descriptorB = VideoPixelFormatDescriptor.descriptor(for: formatB) else {
+            throw VideoEngineError.unsupportedPixelFormat(formatB)
+        }
+
+        let boundA = try bindInputTextures(pixelBuffer: pixelBufferA, descriptor: descriptorA, cache: cache)
+        let boundB = try bindInputTextures(pixelBuffer: pixelBufferB, descriptor: descriptorB, cache: cache)
+
+        let outWidth = max(1, CVPixelBufferGetWidth(outputPixelBuffer))
+        let outHeight = max(1, CVPixelBufferGetHeight(outputPixelBuffer))
+
+        var outCVTex: CVMetalTexture?
+        let outStatus = CVMetalTextureCacheCreateTextureFromImage(
+            kCFAllocatorDefault,
+            cache,
+            outputPixelBuffer,
+            nil,
+            .rgba16Float,
+            outWidth,
+            outHeight,
+            0,
+            &outCVTex
+        )
+        guard outStatus == kCVReturnSuccess,
+              let outCVTex,
+              let outMTL = CVMetalTextureGetTexture(outCVTex) else {
+            throw VideoEngineError.textureCacheCreationFailed(outStatus)
+        }
+
+        let texA = try ensureScratchTexture(&scratchTextureA, width: outWidth, height: outHeight, label: "Veyo.TransitionScratchA")
+        let texB = try ensureScratchTexture(&scratchTextureB, width: outWidth, height: outHeight, label: "Veyo.TransitionScratchB")
+
+        let cachedLUTA = lutURLA.flatMap { try? lutCache.texture(for: $0) }
+        let cachedLUTB = lutURLB.flatMap { try? lutCache.texture(for: $0) }
+
+        let curvesTexA = makeTransientCurvesTexture(for: gradeA.curves)
+        let curvesTexB = makeTransientCurvesTexture(for: gradeB.curves)
+
+        var uniformsA = makeGradingUniforms(
+            pixelBuffer: pixelBufferA,
+            descriptor: descriptorA,
+            grade: gradeA,
+            crop: cropA,
+            orientation: orientationA,
+            cachedLUT: cachedLUTA,
+            bypassGrading: bypassGrading
+        )
+        var uniformsB = makeGradingUniforms(
+            pixelBuffer: pixelBufferB,
+            descriptor: descriptorB,
+            grade: gradeB,
+            crop: cropB,
+            orientation: orientationB,
+            cachedLUT: cachedLUTB,
+            bypassGrading: bypassGrading
+        )
+        var transitionUniforms = VideoTransitionShaderSource.makeUniforms(
+            for: transition,
+            easedProgress: easedProgress,
+            width: outWidth,
+            height: outHeight
+        )
+
+        guard let commandBuffer = commandQueue.makeCommandBuffer() else {
+            throw VideoEngineError.metalUnavailable
+        }
+        commandBuffer.label = "Veyo.TransitionCompose"
+
+        encodeGradingPass(
+            commandBuffer: commandBuffer,
+            lumaTexture: boundA.lumaTexture,
+            chromaTexture: boundA.chromaTexture,
+            outputTexture: texA,
+            lutTexture: cachedLUTA?.texture ?? dummyLUTTexture,
+            curvesTexture: curvesTexA,
+            uniforms: &uniformsA
+        )
+        encodeGradingPass(
+            commandBuffer: commandBuffer,
+            lumaTexture: boundB.lumaTexture,
+            chromaTexture: boundB.chromaTexture,
+            outputTexture: texB,
+            lutTexture: cachedLUTB?.texture ?? dummyLUTTexture,
+            curvesTexture: curvesTexB,
+            uniforms: &uniformsB
+        )
+        encodeTransitionPass(
+            commandBuffer: commandBuffer,
+            textureA: texA,
+            textureB: texB,
+            outputTexture: outMTL,
+            uniforms: &transitionUniforms
+        )
+
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+
+        if let error = commandBuffer.error {
+            throw error
+        }
+        _ = boundA.retained
+        _ = boundB.retained
+        _ = outCVTex
+    }
+
     // MARK: - Live Render Execution
 
     private func triggerRenderIfAvailable() {
@@ -679,58 +811,15 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                cache: cache
            ) {
             retainedObjects = bound.retained
-            let baseDims = snapshot.orientation.displayDimensions(
-                forWidth: bound.srcWidth,
-                height: bound.srcHeight
-            )
-            let effectiveCrop = snapshot.isEditingCrop ? .full : snapshot.crop
-            let outDims = effectiveCrop.croppedDimensions(
-                sourceWidth: baseDims.width,
-                sourceHeight: baseDims.height
-            )
-            let effectiveAspect = VideoViewportGeometry.effectiveAspectRatio(
-                sourceWidth: baseDims.width,
-                sourceHeight: baseDims.height,
-                crop: snapshot.crop,
-                isEditingCrop: snapshot.isEditingCrop
-            )
-            if let graded = ensureGradedTexture(width: outDims.width, height: outDims.height) {
-                let cachedLUT = snapshot.lutURL.flatMap { lutCache.cachedTexture(for: $0) }
-                var uniforms = makeGradingUniforms(
-                    pixelBuffer: pixelBuffer,
-                    descriptor: descriptor,
-                    grade: snapshot.grade,
-                    crop: effectiveCrop,
-                    orientation: snapshot.orientation,
-                    cachedLUT: cachedLUT,
-                    bypassGrading: snapshot.isBypassingGrading
-                )
-
-                let curvesTex = ensureCurvesTexture(for: snapshot.grade.curves)
-                encodeGradingPass(
-                    commandBuffer: commandBuffer,
-                    lumaTexture: bound.lumaTexture,
-                    chromaTexture: bound.chromaTexture,
-                    outputTexture: graded,
-                    lutTexture: cachedLUT?.texture ?? dummyLUTTexture,
-                    curvesTexture: curvesTex,
-                    uniforms: &uniforms
-                )
-
-                diagReadback = prepareDiagReadbackIfChanged(
-                    commandBuffer: commandBuffer,
-                    snapshot: snapshot,
-                    pixelBuffer: pixelBuffer,
-                    descriptor: descriptor,
-                    uniforms: uniforms,
-                    gradedTexture: graded,
-                    hasWaveform: waveformDrawable != nil
-                )
+            let isPreGraded = CVBufferCopyAttachment(pixelBuffer, Self.preGradedAttachmentKey, nil) != nil
+            if isPreGraded && descriptor.isRGBA {
+                let preGradedTexture = bound.lumaTexture
+                let effectiveAspect = CGFloat(max(1, bound.srcWidth)) / CGFloat(max(1, bound.srcHeight))
 
                 if let waveformDrawable {
                     let samplesPerColumn = waveformEngine.encodeAccumulate(
                         commandBuffer: commandBuffer,
-                        gradedTexture: graded,
+                        gradedTexture: preGradedTexture,
                         outputColorSpace: snapshot.grade.outputSpace,
                         mode: snapshot.waveformMode
                     )
@@ -756,7 +845,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                     }
                     encodeDisplayPass(
                         commandBuffer: commandBuffer,
-                        gradedTexture: graded,
+                        gradedTexture: preGradedTexture,
                         targetTexture: mainDrawable.texture,
                         outputColorSpace: snapshot.grade.outputSpace,
                         effectiveAspect: effectiveAspect,
@@ -764,13 +853,99 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                     )
                 }
             } else {
-                encodeClearPasses(
-                    commandBuffer: commandBuffer,
-                    mainDrawable: mainDrawable,
-                    waveformDrawable: waveformDrawable,
-                    waveformMode: snapshot.waveformMode,
-                    backgroundGray: snapshot.backgroundGray
+                let baseDims = snapshot.orientation.displayDimensions(
+                    forWidth: bound.srcWidth,
+                    height: bound.srcHeight
                 )
+                let effectiveCrop = snapshot.isEditingCrop ? .full : snapshot.crop
+                let outDims = effectiveCrop.croppedDimensions(
+                    sourceWidth: baseDims.width,
+                    sourceHeight: baseDims.height
+                )
+                let effectiveAspect = VideoViewportGeometry.effectiveAspectRatio(
+                    sourceWidth: baseDims.width,
+                    sourceHeight: baseDims.height,
+                    crop: snapshot.crop,
+                    isEditingCrop: snapshot.isEditingCrop
+                )
+                if let graded = ensureGradedTexture(width: outDims.width, height: outDims.height) {
+                    let cachedLUT = snapshot.lutURL.flatMap { lutCache.cachedTexture(for: $0) }
+                    var uniforms = makeGradingUniforms(
+                        pixelBuffer: pixelBuffer,
+                        descriptor: descriptor,
+                        grade: snapshot.grade,
+                        crop: effectiveCrop,
+                        orientation: snapshot.orientation,
+                        cachedLUT: cachedLUT,
+                        bypassGrading: snapshot.isBypassingGrading
+                    )
+
+                    let curvesTex = ensureCurvesTexture(for: snapshot.grade.curves)
+                    encodeGradingPass(
+                        commandBuffer: commandBuffer,
+                        lumaTexture: bound.lumaTexture,
+                        chromaTexture: bound.chromaTexture,
+                        outputTexture: graded,
+                        lutTexture: cachedLUT?.texture ?? dummyLUTTexture,
+                        curvesTexture: curvesTex,
+                        uniforms: &uniforms
+                    )
+
+                    diagReadback = prepareDiagReadbackIfChanged(
+                        commandBuffer: commandBuffer,
+                        snapshot: snapshot,
+                        pixelBuffer: pixelBuffer,
+                        descriptor: descriptor,
+                        uniforms: uniforms,
+                        gradedTexture: graded,
+                        hasWaveform: waveformDrawable != nil
+                    )
+
+                    if let waveformDrawable {
+                        let samplesPerColumn = waveformEngine.encodeAccumulate(
+                            commandBuffer: commandBuffer,
+                            gradedTexture: graded,
+                            outputColorSpace: snapshot.grade.outputSpace,
+                            mode: snapshot.waveformMode
+                        )
+                        waveformEngine.encodeDisplay(
+                            commandBuffer: commandBuffer,
+                            drawable: waveformDrawable,
+                            mode: snapshot.waveformMode,
+                            samplesPerColumn: samplesPerColumn
+                        )
+                    }
+
+                    if let mainDrawable {
+                        if let layerSize = snapshot.mainLayer?.drawableSize,
+                           layerSize.width >= 1,
+                           layerSize.height >= 1 {
+                            let expectedW = Int(layerSize.width.rounded())
+                            let expectedH = Int(layerSize.height.rounded())
+                            if expectedW != mainDrawable.texture.width || expectedH != mainDrawable.texture.height {
+                                stateLock.withLockUnchecked { state in
+                                    state.isDirty = true
+                                }
+                            }
+                        }
+                        encodeDisplayPass(
+                            commandBuffer: commandBuffer,
+                            gradedTexture: graded,
+                            targetTexture: mainDrawable.texture,
+                            outputColorSpace: snapshot.grade.outputSpace,
+                            effectiveAspect: effectiveAspect,
+                            backgroundGray: snapshot.backgroundGray
+                        )
+                    }
+                } else {
+                    encodeClearPasses(
+                        commandBuffer: commandBuffer,
+                        mainDrawable: mainDrawable,
+                        waveformDrawable: waveformDrawable,
+                        waveformMode: snapshot.waveformMode,
+                        backgroundGray: snapshot.backgroundGray
+                    )
+                }
             }
         } else {
             encodeClearPasses(
@@ -1282,6 +1457,69 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         encoder.setTexture(lutTexture, index: 3)
         encoder.setTexture(curvesTexture, index: 4)
         encoder.setBytes(&uniforms, length: MemoryLayout<GradingUniforms>.stride, index: 0)
+
+        let threadsPerGroup = MTLSize(
+            width: Self.computeThreadgroupWidth,
+            height: Self.computeThreadgroupHeight,
+            depth: 1
+        )
+        let threadsPerGrid = MTLSize(
+            width: outputTexture.width,
+            height: outputTexture.height,
+            depth: 1
+        )
+        encoder.dispatchThreads(threadsPerGrid, threadsPerThreadgroup: threadsPerGroup)
+        encoder.endEncoding()
+    }
+
+    private func ensureScratchTexture(
+        _ slot: inout MTLTexture?,
+        width: Int,
+        height: Int,
+        label: String
+    ) throws -> MTLTexture {
+        let safeW = max(1, width)
+        let safeH = max(1, height)
+        if let existing = slot, existing.width == safeW, existing.height == safeH {
+            return existing
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: safeW,
+            height: safeH,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite]
+        desc.storageMode = .private
+        guard let created = device.makeTexture(descriptor: desc) else {
+            throw VideoEngineError.pipelineCreationFailed("Failed to allocate \(label) .rgba16Float texture.")
+        }
+        created.label = label
+        slot = created
+        return created
+    }
+
+    private func makeTransientCurvesTexture(for curves: VideoCurvesSettings) -> MTLTexture {
+        guard !curves.isIdentity else {
+            return dummyCurvesTexture
+        }
+        return (try? Self.makeCurvesLUTTexture(device: device, lutData: curves.bake256LUT())) ?? dummyCurvesTexture
+    }
+
+    private func encodeTransitionPass(
+        commandBuffer: MTLCommandBuffer,
+        textureA: MTLTexture,
+        textureB: MTLTexture,
+        outputTexture: MTLTexture,
+        uniforms: inout VideoTransitionShaderSource.TransitionUniforms
+    ) {
+        guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
+        encoder.label = "Veyo.VideoTransition"
+        encoder.setComputePipelineState(shaderLibrary.transitionPipeline)
+        encoder.setTexture(textureA, index: 0)
+        encoder.setTexture(textureB, index: 1)
+        encoder.setTexture(outputTexture, index: 2)
+        encoder.setBytes(&uniforms, length: MemoryLayout<VideoTransitionShaderSource.TransitionUniforms>.stride, index: 0)
 
         let threadsPerGroup = MTLSize(
             width: Self.computeThreadgroupWidth,

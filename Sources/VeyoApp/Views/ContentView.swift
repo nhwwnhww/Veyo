@@ -33,8 +33,12 @@ struct ContentView: View {
                             case .develop:
                                 VideoDevelopView(
                                     workspace: appState.videoWorkspace,
+                                    cloudEffects: appState.cloudEffects,
                                     areSidebarsHidden: appState.areSidebarsHidden,
-                                    isFullscreenPreview: appState.isFullscreenPreview
+                                    isFullscreenPreview: appState.isFullscreenPreview,
+                                    onOpenCloudEffectsVault: {
+                                        appState.isCloudEffectsSheetPresented = true
+                                    }
                                 )
                             }
                         }
