@@ -35,10 +35,15 @@ struct VideoTransitionsBinView: View {
     @State private var selectedCategory: String = "全部"
     @State private var searchText: String = ""
 
-    private let columns = [
-        GridItem(.flexible(), spacing: Layout.cardSpacing),
-        GridItem(.flexible(), spacing: Layout.cardSpacing),
-    ]
+    private func adaptiveColumnCount(for width: CGFloat) -> Int {
+        if width >= 500 {
+            return 4
+        } else if width >= 360 {
+            return 3
+        } else {
+            return 2
+        }
+    }
 
     private var allItems: [TransitionBinItem] {
         let builtInItems = BuiltInTransitionsLibrary.entries.map {
@@ -90,27 +95,34 @@ struct VideoTransitionsBinView: View {
             if filteredItems.isEmpty {
                 emptyState
             } else {
-                ScrollView(.vertical) {
-                    LazyVGrid(columns: columns, spacing: Layout.cardSpacing) {
-                        ForEach(filteredItems) { item in
-                            TransitionBinCard(
-                                item: item,
-                                installState: item.source == .cloud
-                                    ? cloudEffects.installState(for: item.entry)
-                                    : .installed(version: item.entry.version),
-                                onDownloadOrUpdate: {
-                                    Task { await cloudEffects.downloadOrUpdate(item.entry) }
-                                },
-                                onDragStarted: {
-                                    workspace.draggingTransitionEntry = item.entry
-                                },
-                                onApplyToActiveSeam: {
-                                    applyToActiveSeam(item)
-                                }
-                            )
+                GeometryReader { proxy in
+                    let columnCount = adaptiveColumnCount(for: proxy.size.width)
+                    let columns = Array(
+                        repeating: GridItem(.flexible(), spacing: Layout.cardSpacing),
+                        count: columnCount
+                    )
+                    ScrollView(.vertical) {
+                        LazyVGrid(columns: columns, spacing: Layout.cardSpacing) {
+                            ForEach(filteredItems) { item in
+                                TransitionBinCard(
+                                    item: item,
+                                    installState: item.source == .cloud
+                                        ? cloudEffects.installState(for: item.entry)
+                                        : .installed(version: item.entry.version),
+                                    onDownloadOrUpdate: {
+                                        Task { await cloudEffects.downloadOrUpdate(item.entry) }
+                                    },
+                                    onDragStarted: {
+                                        workspace.draggingTransitionEntry = item.entry
+                                    },
+                                    onApplyToActiveSeam: {
+                                        applyToActiveSeam(item)
+                                    }
+                                )
+                            }
                         }
+                        .padding(Layout.padding)
                     }
-                    .padding(Layout.padding)
                 }
             }
 

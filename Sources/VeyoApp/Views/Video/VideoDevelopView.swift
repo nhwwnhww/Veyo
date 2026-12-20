@@ -8,7 +8,7 @@ import VideoEngine
 /// `Color` (Full-width Viewport + Waveform/Primary Wheels/Basic + V1/A1 Timeline).
 struct VideoDevelopView: View {
     private enum Layout {
-        static let mediaBinRange: ClosedRange<Double> = 180...420
+        static let mediaBinRange: ClosedRange<Double> = 180...640
         static let inspectorRange: ClosedRange<Double> = 260...480
         static let timelineRange: ClosedRange<Double> = 140...420
         static let defaultMediaBinWidth: Double = 248

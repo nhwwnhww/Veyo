@@ -10,13 +10,20 @@ struct VideoMediaBinView: View {
     private enum Layout {
         static let headerHeight: CGFloat = 34
         static let filterBarHeight: CGFloat = 30
+        static let batchBarHeight: CGFloat = 30
+        static let footerHeight: CGFloat = 28
         static let cardSpacing: CGFloat = 8
         static let padding: CGFloat = 10
+        static let minCardWidth: Double = 100
+        static let maxCardWidth: Double = 320
+        static let zoomStep: Double = 30
     }
 
     @ObservedObject var workspace: VideoWorkspaceState
     @ObservedObject var cloudEffects: CloudEffectsCacheManager
     let onOpenCloudVault: () -> Void
+
+    @AppStorage("veyo.edit.mediaBinCardMinWidth") private var cardMinWidth: Double = 180
 
     var body: some View {
         VStack(spacing: 0) {
@@ -39,6 +46,9 @@ struct VideoMediaBinView: View {
             }
         }
         .background(DevelopTheme.panelBackground)
+        .onChange(of: workspace.displayedVideos.map(\.id)) { _, _ in
+            workspace.pruneMediaBinSelectionToDisplayed()
+        }
     }
 
     private var binTabBar: some View {
@@ -81,7 +91,7 @@ struct VideoMediaBinView: View {
         switch tab {
         case .media: "film.stack"
         case .transitions: "sparkles"
-        case .text: "textformat"
+        case .text: "character.textbox"
         }
     }
 
@@ -112,39 +122,160 @@ struct VideoMediaBinView: View {
                 Spacer()
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if workspace.displayedVideos.isEmpty {
-            MediaEmptyStateView(
-                systemImage: "line.3.horizontal.decrease.circle",
-                title: "No matching items",
-                subtitle: "",
-                actionTitle: "Reset Filters",
-                actionSystemImage: nil,
-                isProminent: false,
-                action: {
-                    workspace.resetVideoFilters()
-                }
-            )
         } else {
-            ScrollView(.vertical) {
-                LazyVStack(spacing: Layout.cardSpacing) {
-                    ForEach(workspace.displayedVideos) { clip in
-                        MediaBinClipCard(
-                            clip: clip,
-                            hoverScrubService: workspace.hoverScrubService,
-                            isActive: workspace.activeVideoID == clip.id,
-                            isOnTimeline: workspace.timeline.v1Clips.contains(where: { $0.sourceVideoID == clip.id }),
-                            onSelect: {
-                                workspace.selectVideo(clip)
-                            },
-                            onAppendToTimeline: {
-                                workspace.appendVideoToTimeline(clip)
+            GeometryReader { proxy in
+                let spacing = Layout.cardSpacing
+                let availableWidth = max(1, proxy.size.width - Layout.padding * 2)
+                let clampedMinWidth = CGFloat(min(max(cardMinWidth, Layout.minCardWidth), Layout.maxCardWidth))
+                let rawColumns = Int(floor((availableWidth + spacing) / (clampedMinWidth + spacing)))
+                let columnCount = max(1, min(rawColumns, 4))
+                let actualCardWidth = (availableWidth - spacing * CGFloat(columnCount - 1)) / CGFloat(columnCount)
+                let gridColumns = Array(repeating: GridItem(.flexible(), spacing: spacing), count: columnCount)
+                let selectedIDs = workspace.mediaBinSelectedVideoIDs
+                let isMultiSelectActive = selectedIDs.count > 1
+                let multiSelectPayload = "veyo-clips:" + selectedIDs.map(\.uuidString).joined(separator: ",")
+
+                VStack(spacing: 0) {
+                    if workspace.displayedVideos.isEmpty {
+                        MediaEmptyStateView(
+                            systemImage: "line.3.horizontal.decrease.circle",
+                            title: "No matching items",
+                            subtitle: "",
+                            actionTitle: "Reset Filters",
+                            actionSystemImage: nil,
+                            isProminent: false,
+                            action: {
+                                workspace.resetVideoFilters()
                             }
                         )
+                    } else {
+                        ScrollView(.vertical) {
+                            LazyVGrid(columns: gridColumns, spacing: spacing) {
+                                ForEach(workspace.displayedVideos) { clip in
+                                    let orderIndex = isMultiSelectActive
+                                        ? selectedIDs.firstIndex(of: clip.id).map { $0 + 1 }
+                                        : nil
+                                    let isSelected = selectedIDs.contains(clip.id)
+                                        || (selectedIDs.isEmpty && workspace.activeVideoID == clip.id)
+                                    let dragPayload = (isMultiSelectActive && selectedIDs.contains(clip.id))
+                                        ? multiSelectPayload
+                                        : clip.id.uuidString
+
+                                    MediaBinClipCard(
+                                        clip: clip,
+                                        hoverScrubService: workspace.hoverScrubService,
+                                        cardWidth: actualCardWidth,
+                                        isSelected: isSelected,
+                                        selectionOrderNumber: orderIndex,
+                                        isOnTimeline: workspace.timeline.v1Clips.contains(where: { $0.sourceVideoID == clip.id }),
+                                        dragPayload: dragPayload,
+                                        onSelect: { cmd, shift in
+                                            workspace.selectMediaBinVideo(clip, commandDown: cmd, shiftDown: shift)
+                                        },
+                                        onAppendToTimeline: {
+                                            workspace.appendVideoToTimeline(clip)
+                                        }
+                                    )
+                                }
+                            }
+                            .padding(Layout.padding)
+                        }
                     }
+
+                    if isMultiSelectActive {
+                        Divider().background(DevelopTheme.divider)
+                        multiSelectBatchBar(count: selectedIDs.count)
+                    }
+
+                    Divider().background(DevelopTheme.divider)
+                    mediaBinFooterBar(columnCount: columnCount)
                 }
-                .padding(Layout.padding)
             }
         }
+    }
+
+    private func multiSelectBatchBar(count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text("已选 \(count) 项")
+                .font(.system(size: 10.5, weight: .semibold))
+                .foregroundStyle(DevelopTheme.labelPrimary)
+                .lineLimit(1)
+                .fixedSize()
+
+            Spacer(minLength: 4)
+
+            Button {
+                workspace.appendSelectedMediaBinVideosToTimeline()
+            } label: {
+                Text("全部加入 V1")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(DevelopTheme.accent)
+                    .cornerRadius(4)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("按勾选顺序将已选素材全部追加到 V1 时间轴")
+
+            Button {
+                workspace.clearMediaBinMultiSelection()
+            } label: {
+                Text("取消选择")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+            }
+            .buttonStyle(.plain)
+            .fixedSize()
+            .help("取消多选 (Esc)")
+        }
+        .padding(.horizontal, Layout.padding)
+        .frame(height: Layout.batchBarHeight)
+        .background(DevelopTheme.accent.opacity(0.12))
+    }
+
+    private func mediaBinFooterBar(columnCount: Int) -> some View {
+        HStack(spacing: 6) {
+            Text("\(columnCount)列")
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .foregroundStyle(DevelopTheme.labelSecondary)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 1.5)
+                .background(DevelopTheme.fieldBackground)
+                .cornerRadius(3)
+                .fixedSize()
+
+            Spacer(minLength: 6)
+
+            Button {
+                cardMinWidth = max(Layout.minCardWidth, cardMinWidth - Layout.zoomStep)
+            } label: {
+                Image(systemName: "square.grid.3x3")
+                    .font(.system(size: 10))
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("缩小缩略图")
+
+            Slider(value: $cardMinWidth, in: Layout.minCardWidth...Layout.maxCardWidth)
+                .controlSize(.mini)
+                .frame(minWidth: 64, maxWidth: 112)
+                .help("缩放缩略图网格")
+
+            Button {
+                cardMinWidth = min(Layout.maxCardWidth, cardMinWidth + Layout.zoomStep)
+            } label: {
+                Image(systemName: "square.fill")
+                    .font(.system(size: 9))
+                    .foregroundStyle(DevelopTheme.labelSecondary)
+            }
+            .buttonStyle(.plain)
+            .help("放大缩略图")
+        }
+        .padding(.horizontal, Layout.padding)
+        .frame(height: Layout.footerHeight)
+        .background(Color(white: 0.12))
     }
 
     private var headerBar: some View {
@@ -303,6 +434,12 @@ private struct MediaBinClipCard: View {
         static let cornerRadius: CGFloat = 5
     }
 
+    private enum CardDensity {
+        case large
+        case medium
+        case compact
+    }
+
     private static let timeFormatter: DateFormatter = {
         let fmt = DateFormatter()
         fmt.dateStyle = .none
@@ -312,20 +449,52 @@ private struct MediaBinClipCard: View {
 
     @ObservedObject var clip: VideoItem
     let hoverScrubService: VideoHoverScrubService
-    let isActive: Bool
+    let cardWidth: CGFloat
+    let isSelected: Bool
+    let selectionOrderNumber: Int?
     let isOnTimeline: Bool
-    let onSelect: () -> Void
+    let dragPayload: String
+    let onSelect: (_ commandDown: Bool, _ shiftDown: Bool) -> Void
     let onAppendToTimeline: () -> Void
 
     @State private var isHovering = false
+    @State private var isCardHovering = false
     @State private var hoverFraction: Double = 0
     @State private var scrubImage: CGImage?
     @State private var scrubTask: Task<Void, Never>?
     @State private var lastRequestedBucket: Int = -1
 
+    private var density: CardDensity {
+        if cardWidth >= 210 {
+            return .large
+        } else if cardWidth >= 135 {
+            return .medium
+        } else {
+            return .compact
+        }
+    }
+
+    private var cardPadding: CGFloat {
+        switch density {
+        case .large: 6
+        case .medium: 5
+        case .compact: 4
+        }
+    }
+
+    private var cardTooltipText: String {
+        var parts: [String] = [clip.filename]
+        if let meta = clip.metadata {
+            parts.append(VideoMetadataDisplay.shortDuration(meta.durationSeconds))
+            parts.append(VideoMetadataDisplay.fpsLabel(meta.nominalFrameRate))
+        }
+        parts.append(Self.timeFormatter.string(from: clip.metadata?.captureDate ?? clip.importedAt))
+        return parts.joined(separator: " · ")
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            ZStack(alignment: .bottomLeading) {
+        VStack(alignment: .leading, spacing: density == .compact ? 3 : 5) {
+            ZStack {
                 GeometryReader { geo in
                     let width = max(geo.size.width, 1)
                     let displayImage = (isHovering ? scrubImage : nil) ?? clip.thumbnail
@@ -339,7 +508,7 @@ private struct MediaBinClipCard: View {
                                 .clipped()
                         } else {
                             Image(systemName: "film")
-                                .font(.system(size: 18))
+                                .font(.system(size: density == .compact ? 14 : 18))
                                 .foregroundStyle(DevelopTheme.labelMuted)
                         }
 
@@ -358,41 +527,118 @@ private struct MediaBinClipCard: View {
                 .aspectRatio(Layout.aspectRatio, contentMode: .fit)
                 .clipped()
 
-                HStack(spacing: 4) {
-                    if let meta = clip.metadata {
-                        Text(VideoMetadataDisplay.shortDuration(meta.durationSeconds))
-                            .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1.5)
-                            .background(Color.black.opacity(0.75))
-                            .cornerRadius(3)
+                // Top overlays: selection order badge (left) and floating + button (right, medium/compact hover)
+                VStack {
+                    HStack(alignment: .top, spacing: 4) {
+                        if let orderNumber = selectionOrderNumber {
+                            Text("\(orderNumber)")
+                                .font(.system(size: density == .compact ? 9 : 10, weight: .bold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, orderNumber >= 10 ? 4 : 0)
+                                .frame(minWidth: density == .compact ? 15 : 17, minHeight: density == .compact ? 15 : 17)
+                                .background(DevelopTheme.accent)
+                                .clipShape(Capsule())
+                                .shadow(color: Color.black.opacity(0.45), radius: 2, y: 1)
+                                .allowsHitTesting(false)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        if density != .large && isCardHovering {
+                            Button {
+                                onAppendToTimeline()
+                            } label: {
+                                Image(systemName: "plus")
+                                    .font(.system(size: density == .compact ? 9 : 10, weight: .bold))
+                                    .foregroundStyle(.white)
+                                    .frame(width: density == .compact ? 18 : 20, height: density == .compact ? 18 : 20)
+                                    .background(Color.black.opacity(0.75))
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 4)
+                                            .stroke(Color.white.opacity(0.22), lineWidth: 0.75)
+                                    )
+                                    .cornerRadius(4)
+                            }
+                            .buttonStyle(.plain)
+                            .help("Append to V1 Timeline")
+                        }
                     }
+                    Spacer(minLength: 0)
+                }
+                .padding(density == .compact ? 3 : 4)
 
-                    if let logBadge = clip.grade.inputSpace.logBadgeText ?? clip.metadata?.logProfileHint.badgeText {
-                        Text(logBadge)
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 4)
-                            .padding(.vertical, 1.5)
-                            .background(Color.orange)
-                            .cornerRadius(3)
-                    }
+                // Bottom overlays: duration, Log badge, on-timeline checkmark
+                VStack {
+                    Spacer(minLength: 0)
+                    HStack(spacing: density == .compact ? 2 : 4) {
+                        if let meta = clip.metadata {
+                            Text(VideoMetadataDisplay.shortDuration(meta.durationSeconds))
+                                .font(.system(size: density == .compact ? 8.5 : 9.5, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, density == .compact ? 3 : 4)
+                                .padding(.vertical, density == .compact ? 1 : 1.5)
+                                .background(Color.black.opacity(0.75))
+                                .cornerRadius(3)
+                        }
 
-                    Spacer()
+                        if let logBadge = clip.grade.inputSpace.logBadgeText ?? clip.metadata?.logProfileHint.badgeText {
+                            Text(logBadge)
+                                .font(.system(size: density == .compact ? 7.5 : 8.5, weight: .bold))
+                                .foregroundStyle(.black)
+                                .padding(.horizontal, density == .compact ? 3 : 4)
+                                .padding(.vertical, density == .compact ? 1 : 1.5)
+                                .background(Color.orange)
+                                .cornerRadius(3)
+                        }
 
-                    if isOnTimeline {
-                        Image(systemName: "checkmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(DevelopTheme.accent)
-                            .background(Circle().fill(Color.black.opacity(0.6)))
+                        Spacer(minLength: 0)
+
+                        if isOnTimeline {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: density == .compact ? 10 : 11))
+                                .foregroundStyle(DevelopTheme.accent)
+                                .background(Circle().fill(Color.black.opacity(0.6)))
+                        }
                     }
                 }
-                .padding(4)
+                .padding(density == .compact ? 3 : 4)
                 .allowsHitTesting(false)
             }
             .cornerRadius(4)
 
+            cardMetadataRow
+        }
+        .padding(cardPadding)
+        .background(Color(white: 0.16))
+        .overlay(
+            RoundedRectangle(cornerRadius: Layout.cornerRadius)
+                .stroke(isSelected ? DevelopTheme.accent : DevelopTheme.border, lineWidth: isSelected ? 1.5 : 1)
+        )
+        .cornerRadius(Layout.cornerRadius)
+        .contentShape(Rectangle())
+        .help(cardTooltipText)
+        .onHover { hovering in
+            isCardHovering = hovering
+        }
+        .onTapGesture(count: 2) {
+            onAppendToTimeline()
+        }
+        .onTapGesture {
+            let flags = NSEvent.modifierFlags
+            onSelect(flags.contains(.command), flags.contains(.shift))
+        }
+        .onDrag {
+            NSItemProvider(object: dragPayload as NSString)
+        }
+        .onDisappear {
+            stopHoverScrub()
+        }
+    }
+
+    @ViewBuilder
+    private var cardMetadataRow: some View {
+        switch density {
+        case .large:
             HStack(spacing: 6) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(clip.filename)
@@ -427,26 +673,29 @@ private struct MediaBinClipCard: View {
                 .buttonStyle(.plain)
                 .help("Append to V1 Timeline")
             }
-        }
-        .padding(6)
-        .background(Color(white: 0.16))
-        .overlay(
-            RoundedRectangle(cornerRadius: Layout.cornerRadius)
-                .stroke(isActive ? DevelopTheme.accent : DevelopTheme.border, lineWidth: isActive ? 1.5 : 1)
-        )
-        .cornerRadius(Layout.cornerRadius)
-        .contentShape(Rectangle())
-        .onTapGesture(count: 2) {
-            onAppendToTimeline()
-        }
-        .onTapGesture {
-            onSelect()
-        }
-        .onDrag {
-            NSItemProvider(object: clip.id.uuidString as NSString)
-        }
-        .onDisappear {
-            stopHoverScrub()
+
+        case .medium:
+            VStack(alignment: .leading, spacing: 2) {
+                Text(clip.filename)
+                    .font(.system(size: 10.5, weight: .medium))
+                    .foregroundStyle(DevelopTheme.labelPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                if let meta = clip.metadata {
+                    Text(VideoMetadataDisplay.fpsLabel(meta.nominalFrameRate))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                        .lineLimit(1)
+                }
+            }
+
+        case .compact:
+            Text(clip.filename)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(DevelopTheme.labelPrimary)
+                .lineLimit(1)
+                .truncationMode(.middle)
         }
     }
 

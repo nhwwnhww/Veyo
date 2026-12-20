@@ -72,6 +72,8 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
     @Published var selectedVideoIDs: Set<UUID> = []
+    @Published var mediaBinSelectedVideoIDs: [UUID] = []
+    private var mediaBinSelectionAnchorID: UUID?
 
     @Published var flagFilter: FlagFilter = .all
     @Published var videoSortOption: PhotoSortOption = .date {
@@ -797,6 +799,82 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
+    func selectMediaBinVideo(_ item: VideoItem, commandDown: Bool, shiftDown: Bool) {
+        let pool = displayedVideos
+        if !commandDown && !shiftDown {
+            mediaBinSelectedVideoIDs = [item.id]
+            mediaBinSelectionAnchorID = item.id
+            selectVideo(item)
+            return
+        }
+
+        if shiftDown {
+            let anchorID = mediaBinSelectionAnchorID ?? mediaBinSelectedVideoIDs.last ?? activeVideoID
+            if let anchorID,
+               let anchorIdx = pool.firstIndex(where: { $0.id == anchorID }),
+               let targetIdx = pool.firstIndex(where: { $0.id == item.id }) {
+                let low = min(anchorIdx, targetIdx)
+                let high = max(anchorIdx, targetIdx)
+                let rangeIDs = pool[low...high].map(\.id)
+                if commandDown {
+                    let existing = Set(mediaBinSelectedVideoIDs)
+                    for id in rangeIDs where !existing.contains(id) {
+                        mediaBinSelectedVideoIDs.append(id)
+                    }
+                } else {
+                    mediaBinSelectedVideoIDs = rangeIDs
+                }
+                mediaBinSelectionAnchorID = anchorID
+                selectedVideoIDs = Set(mediaBinSelectedVideoIDs)
+            } else {
+                mediaBinSelectedVideoIDs = [item.id]
+                mediaBinSelectionAnchorID = item.id
+                selectVideo(item)
+            }
+            return
+        }
+
+        // Command-click toggle without resetting timeline playhead
+        if mediaBinSelectedVideoIDs.isEmpty,
+           let currentActive = activeVideoID,
+           pool.contains(where: { $0.id == currentActive }) {
+            mediaBinSelectedVideoIDs = [currentActive]
+        }
+
+        if let existingIdx = mediaBinSelectedVideoIDs.firstIndex(of: item.id) {
+            mediaBinSelectedVideoIDs.remove(at: existingIdx)
+            mediaBinSelectionAnchorID = mediaBinSelectedVideoIDs.last
+        } else {
+            mediaBinSelectedVideoIDs.append(item.id)
+            mediaBinSelectionAnchorID = item.id
+        }
+        selectedVideoIDs = Set(mediaBinSelectedVideoIDs)
+    }
+
+    func clearMediaBinMultiSelection() {
+        if let active = activeVideoID,
+           displayedVideos.contains(where: { $0.id == active }) {
+            mediaBinSelectedVideoIDs = [active]
+            mediaBinSelectionAnchorID = active
+            selectedVideoIDs = [active]
+        } else {
+            mediaBinSelectedVideoIDs = []
+            mediaBinSelectionAnchorID = nil
+            selectedVideoIDs = []
+        }
+    }
+
+    func pruneMediaBinSelectionToDisplayed() {
+        let visibleIDs = Set(displayedVideos.map(\.id))
+        let filtered = mediaBinSelectedVideoIDs.filter { visibleIDs.contains($0) }
+        if filtered != mediaBinSelectedVideoIDs {
+            mediaBinSelectedVideoIDs = filtered
+        }
+        if let anchor = mediaBinSelectionAnchorID, !visibleIDs.contains(anchor) {
+            mediaBinSelectionAnchorID = mediaBinSelectedVideoIDs.last
+        }
+    }
+
     func selectAllVideos(inDevelop: Bool = false) {
         let targets = inDevelop ? (displayedVideos.isEmpty ? sortedVideos : displayedVideos) : displayedVideos
         let previousActiveID = activeVideoID
@@ -954,31 +1032,48 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func appendVideoToTimeline(_ video: VideoItem, at index: Int? = nil) {
+        appendVideosToTimeline([video], at: index)
+    }
+
+    func appendVideosToTimeline(_ videosToAppend: [VideoItem], at index: Int? = nil) {
+        guard !videosToAppend.isEmpty else { return }
         pushTimelineUndoSnapshot()
-        let duration = video.metadata?.durationSeconds
-        let safeEnd = (duration.map { $0.isFinite && $0 > TimelineClip.minimumDurationSeconds ? $0 : 5.0 }) ?? 5.0
-        let newClip = TimelineClip(
-            sourceVideoID: video.id,
-            trimStartSeconds: 0,
-            trimEndSeconds: safeEnd,
-            grade: video.grade,
-            hasAudio: video.metadata?.hasAudio ?? true
-        )
+        let newClips: [TimelineClip] = videosToAppend.map { video in
+            let duration = video.metadata?.durationSeconds
+            let safeEnd = (duration.map { $0.isFinite && $0 > TimelineClip.minimumDurationSeconds ? $0 : 5.0 }) ?? 5.0
+            return TimelineClip(
+                sourceVideoID: video.id,
+                trimStartSeconds: 0,
+                trimEndSeconds: safeEnd,
+                grade: video.grade,
+                hasAudio: video.metadata?.hasAudio ?? true
+            )
+        }
         var clips = timeline.v1Clips
         let clampedIndex = index.map { max(0, min(clips.count, $0)) } ?? clips.count
-        clips.insert(newClip, at: clampedIndex)
+        clips.insert(contentsOf: newClips, at: clampedIndex)
         timeline.v1Clips = clips
-        activeVideoID = video.id
-        activeTimelineClipID = newClip.id
-        selectedTimelineClipIDs = [newClip.id]
-        selectedAudioClipIDs = []
-        if playingTimelineClipID == nil {
-            playingTimelineClipID = newClip.id
+        if let lastVideo = videosToAppend.last, let lastClip = newClips.last {
+            activeVideoID = lastVideo.id
+            activeTimelineClipID = lastClip.id
+            selectedTimelineClipIDs = Set(newClips.map(\.id))
+            selectedAudioClipIDs = []
+            if playingTimelineClipID == nil {
+                playingTimelineClipID = newClips.first?.id
+            }
+            activeOutputColorSpace = lastClip.grade.outputSpace
         }
-        activeOutputColorSpace = newClip.grade.outputSpace
         if isDevelopActive {
             rebuildTimelineComposition(preservePlayhead: true)
         }
+    }
+
+    func appendSelectedMediaBinVideosToTimeline() {
+        let videoByID = Dictionary(uniqueKeysWithValues: videos.map { ($0.id, $0) })
+        let ordered = mediaBinSelectedVideoIDs.compactMap { videoByID[$0] }
+        guard !ordered.isEmpty else { return }
+        appendVideosToTimeline(ordered)
+        onStatusToast?("已按顺序加入 \(ordered.count) 段素材到 V1")
     }
 
     func moveTimelineClip(id: UUID, toIndex destination: Int) {

@@ -261,7 +261,7 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     return true
                 }
                 return false
-            case 53: // Escape: exit Crop editing or fullscreen preview
+            case 53: // Escape: exit Crop editing, fullscreen preview, or Media Bin multi-selection
                 if appState.activeModule == .develop && workspace.isEditingCrop {
                     workspace.setCropEditing(false)
                     return true
@@ -270,6 +270,13 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         appState.isFullscreenPreview = false
                     }
+                    return true
+                }
+                if appState.activeModule == .develop
+                    && workspace.developTab == .edit
+                    && workspace.editBinTab == .media
+                    && workspace.mediaBinSelectedVideoIDs.count > 1 {
+                    workspace.clearMediaBinMultiSelection()
                     return true
                 }
                 return false

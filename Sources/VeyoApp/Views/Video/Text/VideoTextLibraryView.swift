@@ -212,10 +212,15 @@ public struct VideoTextLibraryView: View {
         self.onAddPreset = onAddPreset
     }
 
-    private let columns = [
-        GridItem(.flexible(), spacing: 8),
-        GridItem(.flexible(), spacing: 8),
-    ]
+    private func adaptiveColumnCount(for width: CGFloat) -> Int {
+        if width >= 500 {
+            return 4
+        } else if width >= 360 {
+            return 3
+        } else {
+            return 2
+        }
+    }
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -224,16 +229,23 @@ public struct VideoTextLibraryView: View {
             autoCaptionBanner
             Divider().background(DevelopTheme.divider)
 
-            ScrollView(.vertical) {
-                LazyVGrid(columns: columns, spacing: 8) {
-                    ForEach(presets) { preset in
-                        TextStylePresetCard(
-                            preset: preset,
-                            onAdd: { onAddPreset(preset) }
-                        )
+            GeometryReader { proxy in
+                let columnCount = adaptiveColumnCount(for: proxy.size.width)
+                let columns = Array(
+                    repeating: GridItem(.flexible(), spacing: 8),
+                    count: columnCount
+                )
+                ScrollView(.vertical) {
+                    LazyVGrid(columns: columns, spacing: 8) {
+                        ForEach(presets) { preset in
+                            TextStylePresetCard(
+                                preset: preset,
+                                onAdd: { onAddPreset(preset) }
+                            )
+                        }
                     }
+                    .padding(10)
                 }
-                .padding(10)
             }
         }
         .background(DevelopTheme.panelBackground)

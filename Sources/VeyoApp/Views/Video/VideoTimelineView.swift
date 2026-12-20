@@ -1201,6 +1201,21 @@ private struct VideoTimelineContent: View {
                 }
                 return
             }
+            if trimmed.hasPrefix("veyo-clips:") {
+                let rawList = String(trimmed.dropFirst("veyo-clips:".count))
+                let uuids = rawList.split(separator: ",").compactMap {
+                    UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines))
+                }
+                guard !uuids.isEmpty else { return }
+                Task { @MainActor in
+                    let videoByID = Dictionary(uniqueKeysWithValues: workspace.videos.map { ($0.id, $0) })
+                    let matchedVideos = uuids.compactMap { videoByID[$0] }
+                    if !matchedVideos.isEmpty {
+                        workspace.appendVideosToTimeline(matchedVideos, at: targetIndex)
+                    }
+                }
+                return
+            }
             guard let uuid = UUID(uuidString: trimmed) else { return }
             Task { @MainActor in
                 if let video = workspace.videos.first(where: { $0.id == uuid }) {
@@ -1243,10 +1258,29 @@ private struct VideoTimelineContent: View {
         }
         if let provider = providers.first(where: { $0.canLoadObject(ofClass: NSString.self) }) {
             provider.loadObject(ofClass: NSString.self) { item, _ in
-                guard let idString = item as? String,
-                      let uuid = UUID(uuidString: idString.trimmingCharacters(in: .whitespacesAndNewlines)) else {
+                guard let idString = item as? String else { return }
+                let trimmed = idString.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.hasPrefix("veyo-clips:") {
+                    let rawList = String(trimmed.dropFirst("veyo-clips:".count))
+                    let uuids = rawList.split(separator: ",").compactMap {
+                        UUID(uuidString: $0.trimmingCharacters(in: .whitespacesAndNewlines))
+                    }
+                    guard !uuids.isEmpty else { return }
+                    Task { @MainActor in
+                        let videoByID = Dictionary(uniqueKeysWithValues: workspace.videos.map { ($0.id, $0) })
+                        var cursor = dropSec
+                        for uuid in uuids {
+                            if let video = videoByID[uuid] {
+                                workspace.appendVideoAudioToExtraTrack(video, trackID: trackID, atSeconds: cursor)
+                                if let dur = video.metadata?.durationSeconds, dur.isFinite, dur > 0 {
+                                    cursor += dur
+                                }
+                            }
+                        }
+                    }
                     return
                 }
+                guard let uuid = UUID(uuidString: trimmed) else { return }
                 Task { @MainActor in
                     if let video = workspace.videos.first(where: { $0.id == uuid }) {
                         workspace.appendVideoAudioToExtraTrack(video, trackID: trackID, atSeconds: dropSec)
