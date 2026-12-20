@@ -312,4 +312,31 @@ final class LANSyncV2Tests: XCTestCase {
         XCTAssertTrue(UserPhotoPresetStore.loadVisible(from: fileURL).isEmpty)
         XCTAssertTrue(afterDelete.allSatisfy { $0.isTombstone })
     }
+
+    func testEchoLoopDetectionByLastModifiedByDeviceID() {
+        XCTAssertTrue(
+            VeyoHandoffMatcher.shouldSkipEchoItem(
+                lastModifiedByDeviceID: "mac-studio-01",
+                localDeviceID: "mac-studio-01"
+            )
+        )
+        XCTAssertFalse(
+            VeyoHandoffMatcher.shouldSkipEchoItem(
+                lastModifiedByDeviceID: "win-desktop-02",
+                localDeviceID: "mac-studio-01"
+            )
+        )
+        XCTAssertFalse(
+            VeyoHandoffMatcher.shouldSkipEchoItem(
+                lastModifiedByDeviceID: nil,
+                localDeviceID: "mac-studio-01"
+            )
+        )
+        XCTAssertFalse(
+            VeyoHandoffMatcher.shouldSkipEchoItem(
+                lastModifiedByDeviceID: "   ",
+                localDeviceID: "mac-studio-01"
+            )
+        )
+    }
 }

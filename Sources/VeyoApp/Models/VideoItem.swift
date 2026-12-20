@@ -31,6 +31,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
                 let now = Date()
                 gradeUpdatedAt = now
                 editedAt = now
+                lastModifiedByDeviceID = nil
             }
         }
     }
@@ -40,6 +41,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
                 let now = Date()
                 gradeUpdatedAt = now
                 editedAt = now
+                lastModifiedByDeviceID = nil
             }
         }
     }
@@ -49,6 +51,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
                 let now = Date()
                 ratingUpdatedAt = now
                 editedAt = now
+                lastModifiedByDeviceID = nil
             }
         }
     }
@@ -56,6 +59,7 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
     var editedAt: Date?
     var ratingUpdatedAt: Date?
     var gradeUpdatedAt: Date?
+    var lastModifiedByDeviceID: String?
     var suppressEditedAtTracking: Bool = false
 
     init(

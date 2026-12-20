@@ -50,6 +50,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
                 let now = Date()
                 gradeUpdatedAt = now
                 editedAt = now
+                lastModifiedByDeviceID = nil
             }
         }
     }
@@ -59,6 +60,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
                 let now = Date()
                 ratingUpdatedAt = now
                 editedAt = now
+                lastModifiedByDeviceID = nil
             }
         }
     }
@@ -66,6 +68,7 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
     var editedAt: Date?
     var ratingUpdatedAt: Date?
     var gradeUpdatedAt: Date?
+    var lastModifiedByDeviceID: String?
     var suppressEditedAtTracking: Bool = false
 
     @Published var history: [EditHistoryEntry]

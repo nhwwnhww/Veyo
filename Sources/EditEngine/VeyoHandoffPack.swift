@@ -302,6 +302,21 @@ public struct HandoffPreviewReport: Sendable {
 }
 
 public enum VeyoHandoffMatcher {
+    /// Returns true if an incoming item was last modified by the local device itself,
+    /// preventing sync echo loops across always-on LAN peers.
+    public static func shouldSkipEchoItem(
+        lastModifiedByDeviceID: String?,
+        localDeviceID: String?
+    ) -> Bool {
+        guard let incoming = lastModifiedByDeviceID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !incoming.isEmpty,
+              let local = localDeviceID?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !local.isEmpty else {
+            return false
+        }
+        return incoming == local
+    }
+
     /// Compares field-level modification timestamps for conflict-free cross-device merging.
     public static func shouldIncomingFieldWin(
         incomingHasValue: Bool,

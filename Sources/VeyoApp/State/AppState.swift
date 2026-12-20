@@ -1899,11 +1899,36 @@ final class AppState: ObservableObject {
         peerPlatform: LANSyncPlatform? = nil,
         allowAutoMergeIfLinked: Bool = true
     ) {
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            await self.unifyAlbumFromLAN(
+                pack,
+                peerName: peerName,
+                peerID: peerID,
+                peerPlatform: peerPlatform,
+                isExplicitPull: !allowAutoMergeIfLinked
+            )
+        }
+    }
+
+    /// Silently merges an incoming LAN project pack by v2 field-level timestamps.
+    /// If the album's `albumSyncID` does not exist locally, automatically creates a full local album,
+    /// pulls all missing original media files from the peer (or connected volumes), and applies all
+    /// star ratings and grading parameters without touching global theme or export settings.
+    func unifyAlbumFromLAN(
+        _ pack: VeyoHandoffPack,
+        peerName: String,
+        peerID: String?,
+        peerPlatform: LANSyncPlatform? = nil,
+        isExplicitPull: Bool = false
+    ) async {
         let resolvedPlatform = peerPlatform ?? Self.inferredPlatform(fromSourceApp: pack.sourceApp)
+        let targetSyncID = pack.effectiveAlbumSyncID
+
         let isSameProjectOpen: Bool = {
             guard hasValidWorkspaceDirectory else { return false }
-            if let albumSyncID, albumSyncID == pack.effectiveAlbumSyncID { return true }
-            if linkedMobileProjectID == pack.projectID || linkedMobileProjectID == pack.effectiveAlbumSyncID { return true }
+            if let albumSyncID, albumSyncID == targetSyncID { return true }
+            if linkedMobileProjectID == pack.projectID || linkedMobileProjectID == targetSyncID { return true }
             if let dirName = workspaceDirectory?.lastPathComponent,
                dirName.caseInsensitiveCompare(pack.projectName) == .orderedSame {
                 return true
@@ -1911,35 +1936,120 @@ final class AppState: ObservableObject {
             return false
         }()
 
-        if allowAutoMergeIfLinked, isSameProjectOpen {
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                let result = await self.applyBidirectionalMergeFromMobilePack(
-                    pack,
-                    sourceDeviceName: peerName,
-                    sourcePlatform: resolvedPlatform
-                )
-                let updated = result.updatedPhotos + result.updatedVideos
-                if updated > 0 || result.linkedFromUSB > 0 {
-                    var parts: [String] = []
-                    if result.linkedFromUSB > 0 { parts.append("U 盘直连 \(result.linkedFromUSB) 个新原片") }
-                    if updated > 0 { parts.append("同步 \(updated) 项改动") }
-                    self.showToast("已从 \(peerName) 实时同步「\(pack.projectName)」：\(parts.joined(separator: "、"))")
-                }
+        if isSameProjectOpen {
+            let result = await applyBidirectionalMergeFromMobilePack(
+                pack,
+                sourceDeviceName: peerName,
+                sourcePlatform: resolvedPlatform,
+                sourcePeerID: peerID,
+                pullMissingOriginalsFromLAN: true
+            )
+            let updated = result.updatedPhotos + result.updatedVideos
+            if updated > 0 || result.linkedFromUSB > 0 || result.pulledFromLAN > 0 {
+                var parts: [String] = []
+                if result.linkedFromUSB > 0 { parts.append("直连 \(result.linkedFromUSB) 个原片") }
+                if result.pulledFromLAN > 0 { parts.append("拉取 \(result.pulledFromLAN) 个缺失原片") }
+                if updated > 0 { parts.append("同步 \(updated) 项改动") }
+                showToast("已从 \(peerName) 静默同步「\(pack.projectName)」：\(parts.joined(separator: "、"))")
+            } else if isExplicitPull {
+                showToast("「\(pack.projectName)」已是最新一致")
             }
             return
         }
 
-        pendingHandoffPack = pack
-        pendingHandoffSourcePeerID = peerID
-        pendingHandoffSourcePeerName = peerName
-        pendingHandoffSourcePlatform = resolvedPlatform
-        rebuildPendingHandoffReport()
-        isLANSyncSheetPresented = false
-        isHandoffImportSheetPresented = true
-        scanExternalVolumesForPendingHandoff()
-        NSApplication.shared.activate(ignoringOtherApps: true)
-        showToast("已从 \(peerName) 收到「\(pack.projectName)」同步索引")
+        // Check if an existing local album in recentProjects matches this albumSyncID (or name).
+        var existingLocalURL: URL?
+        for recent in recentProjects {
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: recent.url.path, isDirectory: &isDir), isDir.boolValue else { continue }
+            if let catalog = try? CatalogStore.load(from: recent.url), catalog.albumSyncID == targetSyncID {
+                existingLocalURL = recent.url
+                break
+            }
+        }
+        if existingLocalURL == nil {
+            existingLocalURL = recentProjects.first(where: { recent in
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: recent.url.path, isDirectory: &isDir), isDir.boolValue else { return false }
+                return recent.url.lastPathComponent.caseInsensitiveCompare(pack.projectName) == .orderedSame
+            })?.url
+        }
+
+        if let existingLocalURL {
+            do {
+                try setWorkspaceDirectory(existingLocalURL)
+                await catalogLoadTask?.value
+                let result = await applyBidirectionalMergeFromMobilePack(
+                    pack,
+                    sourceDeviceName: peerName,
+                    sourcePlatform: resolvedPlatform,
+                    sourcePeerID: peerID,
+                    pullMissingOriginalsFromLAN: true
+                )
+                let updated = result.updatedPhotos + result.updatedVideos
+                var parts: [String] = []
+                if result.linkedFromUSB > 0 { parts.append("直连 \(result.linkedFromUSB) 个原片") }
+                if result.pulledFromLAN > 0 { parts.append("拉取 \(result.pulledFromLAN) 个缺失原片") }
+                if updated > 0 { parts.append("同步 \(updated) 项改动") }
+                if !parts.isEmpty || isExplicitPull {
+                    let detail = parts.isEmpty ? "已是最新一致" : parts.joined(separator: "、")
+                    showToast("已切换并统一「\(pack.projectName)」：\(detail)")
+                }
+                return
+            } catch {
+                // Fall through to creating a new local album if opening failed
+            }
+        }
+
+        // Unknown albumSyncID: automatically create a full local album, pull all missing originals, and apply ratings/grades.
+        let parentDirectory = defaultNewProjectParentDirectory()
+        let rawName = pack.projectName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let baseName = (rawName.isEmpty ? "Synced Album" : rawName)
+            .replacingOccurrences(of: "/", with: "-")
+            .replacingOccurrences(of: ":", with: "-")
+        let fm = FileManager.default
+        var finalName = baseName
+        var suffix = 2
+        while fm.fileExists(atPath: parentDirectory.appendingPathComponent(finalName, isDirectory: true).path) {
+            finalName = "\(baseName) (\(suffix))"
+            suffix += 1
+        }
+
+        guard createNewProject(name: finalName, parentDirectory: parentDirectory) else {
+            return
+        }
+        await catalogLoadTask?.value
+        self.albumSyncID = targetSyncID
+        self.linkedMobileProjectID = pack.projectID
+
+        let result = await applyBidirectionalMergeFromMobilePack(
+            pack,
+            sourceDeviceName: peerName,
+            sourcePlatform: resolvedPlatform,
+            sourcePeerID: peerID,
+            pullMissingOriginalsFromLAN: true
+        )
+
+        let workflowMode = pack.workflowMode.lowercased()
+        if workflowMode == "video" && !videoWorkspace.videos.isEmpty {
+            mediaMode = .video
+        } else if !photos.isEmpty {
+            mediaMode = .photo
+        } else if !videoWorkspace.videos.isEmpty {
+            mediaMode = .video
+        }
+
+        if mediaMode == .photo {
+            if let first = photos.first(where: { !$0.settings.isDefault || $0.rating > 0 }) ?? photos.first {
+                selectPhoto(first)
+            }
+        } else if let firstVideo = videoWorkspace.videos.first(where: { !$0.grade.isDefault || $0.rating > 0 }) ?? videoWorkspace.videos.first {
+            videoWorkspace.activeVideoID = firstVideo.id
+        }
+
+        let mediaTotal = result.linkedFromUSB + result.pulledFromLAN
+        let editTotal = result.updatedPhotos + result.updatedVideos
+        showToast("已自动建立并统一相册「\(finalName)」：导入 \(mediaTotal) 个原片，应用 \(editTotal) 项评星与调色")
     }
 
     func rebuildPendingHandoffReport() {
@@ -2441,7 +2551,8 @@ final class AppState: ObservableObject {
         pack: VeyoHandoffPack?,
         policy: HandoffMergePolicy,
         sourceDeviceName: String? = nil,
-        sourcePlatform: LANSyncPlatform? = nil
+        sourcePlatform: LANSyncPlatform? = nil,
+        sourcePeerID: String? = nil
     ) -> (updatedPhotos: Int, updatedVideos: Int) {
         isApplyingRemoteSync = true
         lanSync.suppressAutoPush(for: 2.0)
@@ -2456,6 +2567,12 @@ final class AppState: ObservableObject {
         let photosByID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
         for match in report.matchedPhotos {
             guard let photo = photosByID[match.targetID] else { continue }
+            if policy == .newestWins && VeyoHandoffMatcher.shouldSkipEchoItem(
+                lastModifiedByDeviceID: match.item.lastModifiedByDeviceID,
+                localDeviceID: lanSync.deviceID
+            ) {
+                continue
+            }
             if policy == .fillUneditedOnly && match.isTargetEdited {
                 continue
             }
@@ -2525,6 +2642,7 @@ final class AppState: ObservableObject {
             }
             if changed {
                 photo.editedAt = [photo.editedAt, photo.ratingUpdatedAt, photo.gradeUpdatedAt].compactMap { $0 }.max()
+                photo.lastModifiedByDeviceID = match.item.lastModifiedByDeviceID ?? sourcePeerID
                 updatedPhotoCount += 1
                 scheduleSidecarSave(for: photo)
                 if photo.id == activePhotoID {
@@ -2539,6 +2657,12 @@ final class AppState: ObservableObject {
 
         for match in report.matchedVideos {
             guard let video = videosByID[match.targetID] else { continue }
+            if policy == .newestWins && VeyoHandoffMatcher.shouldSkipEchoItem(
+                lastModifiedByDeviceID: match.item.lastModifiedByDeviceID,
+                localDeviceID: lanSync.deviceID
+            ) {
+                continue
+            }
             if policy == .fillUneditedOnly && match.isTargetEdited {
                 continue
             }
@@ -2630,6 +2754,7 @@ final class AppState: ObservableObject {
             }
             if changed {
                 video.editedAt = [video.editedAt, video.ratingUpdatedAt, video.gradeUpdatedAt].compactMap { $0 }.max()
+                video.lastModifiedByDeviceID = match.item.lastModifiedByDeviceID ?? sourcePeerID
                 updatedVideoCount += 1
                 if video.id == videoWorkspace.activeVideoID {
                     activeVideoAffected = true
@@ -2682,13 +2807,16 @@ final class AppState: ObservableObject {
     func applyBidirectionalMergeFromMobilePack(
         _ pack: VeyoHandoffPack,
         sourceDeviceName: String? = nil,
-        sourcePlatform: LANSyncPlatform? = nil
-    ) async -> (linkedFromUSB: Int, updatedPhotos: Int, updatedVideos: Int) {
-        guard hasValidWorkspaceDirectory else { return (0, 0, 0) }
+        sourcePlatform: LANSyncPlatform? = nil,
+        sourcePeerID: String? = nil,
+        pullMissingOriginalsFromLAN: Bool = false
+    ) async -> (linkedFromUSB: Int, pulledFromLAN: Int, updatedPhotos: Int, updatedVideos: Int) {
+        guard hasValidWorkspaceDirectory else { return (0, 0, 0, 0) }
         await catalogLoadTask?.value
 
         var report = buildHandoffReport(for: pack)
         var linkedFromUSB = 0
+        var pulledFromLAN = 0
 
         if !report.unmatchedFilenames.isEmpty {
             let unmatchedSet = Set(report.unmatchedFilenames.map { $0.lowercased() })
@@ -2703,18 +2831,38 @@ final class AppState: ObservableObject {
             }
         }
 
+        if pullMissingOriginalsFromLAN,
+           !report.unmatchedFilenames.isEmpty,
+           let workspaceDir = workspaceDirectory,
+           let peerID = sourcePeerID,
+           let peer = lanSync.discoveredPeers.first(where: { $0.id == peerID }) {
+            let destDir = workspaceDir.appendingPathComponent("SyncedMedia", isDirectory: true)
+            let savedURLs = await lanSync.pullOriginalMediaFiles(
+                from: peer,
+                projectID: pack.projectID,
+                filenames: report.unmatchedFilenames,
+                into: destDir
+            )
+            if !savedURLs.isEmpty {
+                let added = await importURLsAsync(savedURLs, suppressToast: true)
+                pulledFromLAN = added.addedPhotos + added.addedVideos
+                report = buildHandoffReport(for: pack)
+            }
+        }
+
         let applied = applyHandoffReport(
             report,
             pack: pack,
             policy: .newestWins,
             sourceDeviceName: sourceDeviceName,
-            sourcePlatform: sourcePlatform ?? Self.inferredPlatform(fromSourceApp: pack.sourceApp)
+            sourcePlatform: sourcePlatform ?? Self.inferredPlatform(fromSourceApp: pack.sourceApp),
+            sourcePeerID: sourcePeerID
         )
         self.albumSyncID = pack.effectiveAlbumSyncID
         self.linkedMobileProjectID = pack.projectID
         self.lastBidirectionalSyncAt = Date()
         scheduleCatalogSave()
-        return (linkedFromUSB, applied.updatedPhotos, applied.updatedVideos)
+        return (linkedFromUSB, pulledFromLAN, applied.updatedPhotos, applied.updatedVideos)
     }
 
     func applyPendingHandoffPack(policy: HandoffMergePolicy, customToastTitle: String? = nil) {

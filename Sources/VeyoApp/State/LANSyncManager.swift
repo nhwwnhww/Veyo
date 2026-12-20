@@ -38,6 +38,7 @@ final class LANSyncManager: ObservableObject {
     private weak var appState: AppState?
     private var autoPushTask: Task<Void, Never>?
     private var suppressAutoPushUntil: Date = .distantPast
+    private var presetSyncedPeerIDs: Set<String> = []
 
     init() {
         let key = "com.veyo.lansync.deviceID"
@@ -137,7 +138,9 @@ final class LANSyncManager: ObservableObject {
                         Task { await self.probePeer(endpoint: result.endpoint, fallbackName: name) }
                     }
                 }
+                let removedIDs = Set(self.discoveredPeers.filter { !activeEndpoints.contains($0.name) }.map(\.id))
                 self.discoveredPeers.removeAll { !activeEndpoints.contains($0.name) }
+                self.presetSyncedPeerIDs.subtract(removedIDs)
             }
         }
         newBrowser.start(queue: networkQueue)
@@ -149,8 +152,10 @@ final class LANSyncManager: ObservableObject {
     private func handleIncomingConnection(_ connection: NWConnection) {
         connection.start(queue: networkQueue)
         Task { [weak self] in
-            defer { connection.cancel() }
-            guard let self else { return }
+            guard let self else {
+                connection.cancel()
+                return
+            }
             do {
                 try await Self.waitUntilReady(connection)
                 while true {
@@ -282,6 +287,69 @@ final class LANSyncManager: ObservableObject {
                             try await LANSyncFramer.send(header: errReply, over: connection)
                         }
 
+                    case .requestMediaFile:
+                        let requestedName = (header.filename ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !requestedName.isEmpty else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                filename: header.filename,
+                                message: "缺少请求的媒体文件名"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                            continue
+                        }
+
+                        let matchedPhotoURL = self.appState?.photos.first(where: { $0.filename == requestedName })?.url
+                            ?? self.appState?.photos.first(where: { $0.filename.caseInsensitiveCompare(requestedName) == .orderedSame })?.url
+                        let matchedVideoURL = self.appState?.videoWorkspace.videos.first(where: { $0.filename == requestedName })?.url
+                            ?? self.appState?.videoWorkspace.videos.first(where: { $0.filename.caseInsensitiveCompare(requestedName) == .orderedSame })?.url
+
+                        guard let fileURL = matchedPhotoURL ?? matchedVideoURL else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                filename: requestedName,
+                                message: "Mac 当前相册中未找到原片：\(requestedName)"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                            continue
+                        }
+
+                        let mediaData = await Task.detached(priority: .userInitiated) {
+                            try? Data(contentsOf: fileURL)
+                        }.value
+
+                        if let mediaData, !mediaData.isEmpty {
+                            let reply = LANSyncFrameHeader(
+                                kind: .mediaFileData,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                projectName: header.projectName,
+                                filename: fileURL.lastPathComponent
+                            )
+                            try await LANSyncFramer.send(header: reply, payload: mediaData, over: connection)
+                        } else {
+                            let errReply = LANSyncFrameHeader(
+                                kind: .error,
+                                deviceID: self.deviceID,
+                                deviceName: self.deviceName,
+                                platform: .macOS,
+                                projectID: header.projectID,
+                                filename: fileURL.lastPathComponent,
+                                message: "无法读取 Mac 原片文件：\(fileURL.lastPathComponent)"
+                            )
+                            try await LANSyncFramer.send(header: errReply, over: connection)
+                        }
+
                     case .syncPresets:
                         do {
                             let result = try UserPhotoPresetStore.mergeAndSave(remote: header.presets ?? [])
@@ -314,12 +382,18 @@ final class LANSyncManager: ObservableObject {
                         }
 
                     default:
-                        return
+                        break
+                    }
+                    if header.kind != .hello && header.kind != .requestProjectPack && header.kind != .projectPack && header.kind != .requestPreviewImage && header.kind != .requestMediaFile && header.kind != .syncPresets {
+                        break
                     }
                 }
             } catch {
                 // Connection closed normally after request/response exchange
             }
+            // Delay closing connection by 200ms after contentProcessed so Windows/Qt sockets finish draining response frames.
+            try? await Task.sleep(for: .milliseconds(200))
+            connection.cancel()
         }
     }
 
@@ -358,6 +432,10 @@ final class LANSyncManager: ObservableObject {
             } else {
                 discoveredPeers.append(peer)
             }
+            if !presetSyncedPeerIDs.contains(peer.id) {
+                presetSyncedPeerIDs.insert(peer.id)
+                Task { await self.syncPresetsWithPeer(peer, silent: true) }
+            }
         } catch {
             // Peer may not be ready yet; silently ignore probe failure
         }
@@ -392,12 +470,15 @@ final class LANSyncManager: ObservableObject {
             try await LANSyncFramer.send(header: req, over: connection)
             let (reply, _) = try await LANSyncFramer.receiveFrame(from: connection)
             if reply.kind == .projectPack, let pack = reply.handoffPack {
-                appState?.receiveHandoffPackFromLAN(
+                syncProgressText = "正在自动统一相册「\(pack.projectName)」并拉取缺失原片…"
+                await appState?.unifyAlbumFromLAN(
                     pack,
                     peerName: peer.name,
                     peerID: peer.id,
-                    peerPlatform: peer.platform
+                    peerPlatform: peer.platform,
+                    isExplicitPull: true
                 )
+                lastStatusMessage = "已一键拉取并统一「\(pack.projectName)」"
             } else {
                 lastErrorMessage = reply.message ?? "未能从 \(peer.name) 获取相册数据"
             }
@@ -426,7 +507,9 @@ final class LANSyncManager: ObservableObject {
             let mergeResult = await appState.applyBidirectionalMergeFromMobilePack(
                 remotePack,
                 sourceDeviceName: peer.name,
-                sourcePlatform: peer.platform
+                sourcePlatform: peer.platform,
+                sourcePeerID: peer.id,
+                pullMissingOriginalsFromLAN: true
             )
 
             guard let desktopPack = buildCurrentDesktopPack(
@@ -469,46 +552,39 @@ final class LANSyncManager: ObservableObject {
         }
     }
 
-    /// Silently pushes local edits (ratings/grades) to online peers (iPhone/Windows/Mac) if both apps are
-    /// open on the same LAN and share the same project (by albumSyncID, linked ID, or project name).
+    /// Silently broadcasts local edits (ratings/grades) to ALL online LAN peers (Windows/iOS/Mac)
+    /// after an 800ms debounce so every online device stays continuously unified.
     func scheduleSilentAutoPushIfOnline() {
         guard Date() >= suppressAutoPushUntil, !isSyncing else { return }
-        guard let appState, appState.hasValidWorkspaceDirectory, let dir = appState.workspaceDirectory else { return }
-        let dirName = dir.lastPathComponent
-        let linkedID = appState.linkedMobileProjectID
-        let syncID = appState.albumSyncID
+        guard let appState, appState.hasValidWorkspaceDirectory, appState.workspaceDirectory != nil else { return }
+        guard !discoveredPeers.isEmpty else { return }
 
-        var matchedTargets: [(peer: LANSyncPeer, projectID: UUID, albumSyncID: UUID)] = []
-        for peer in discoveredPeers {
-            if let syncID, let match = peer.projects.first(where: { $0.effectiveAlbumSyncID == syncID }) {
-                matchedTargets.append((peer, match.id, match.effectiveAlbumSyncID))
-                continue
-            }
-            if let linkedID, let match = peer.projects.first(where: { $0.id == linkedID || $0.albumSyncID == linkedID }) {
-                matchedTargets.append((peer, match.id, match.effectiveAlbumSyncID))
-                continue
-            }
-            if let match = peer.projects.first(where: { $0.name.caseInsensitiveCompare(dirName) == .orderedSame }) {
-                matchedTargets.append((peer, match.id, match.effectiveAlbumSyncID))
-            }
-        }
-
-        guard !matchedTargets.isEmpty else { return }
         autoPushTask?.cancel()
         autoPushTask = Task { @MainActor [weak self] in
             do {
-                try await Task.sleep(for: .milliseconds(900))
+                try await Task.sleep(for: .milliseconds(800))
             } catch {
                 return
             }
             guard let self, !Task.isCancelled, !self.isSyncing, Date() >= self.suppressAutoPushUntil else { return }
-            for target in matchedTargets {
+            guard let appState = self.appState, let dir = appState.workspaceDirectory else { return }
+            let dirName = dir.lastPathComponent
+            let linkedID = appState.linkedMobileProjectID
+            let syncID = appState.ensureAlbumSyncID()
+            let peers = self.discoveredPeers
+
+            for peer in peers {
                 guard !Task.isCancelled, !self.isSyncing, Date() >= self.suppressAutoPushUntil else { return }
+                let matchedSummary = peer.projects.first(where: { $0.effectiveAlbumSyncID == syncID })
+                    ?? linkedID.flatMap { lid in peer.projects.first(where: { $0.id == lid || $0.albumSyncID == lid }) }
+                    ?? peer.projects.first(where: { $0.name.caseInsensitiveCompare(dirName) == .orderedSame })
+                let targetProjectID = matchedSummary?.id ?? appState.linkedMobileProjectID ?? syncID
+                let targetAlbumSyncID = matchedSummary?.effectiveAlbumSyncID ?? syncID
                 guard let pack = self.buildCurrentDesktopPack(
-                    overrideProjectID: target.projectID,
-                    overrideAlbumSyncID: target.albumSyncID
+                    overrideProjectID: targetProjectID,
+                    overrideAlbumSyncID: targetAlbumSyncID
                 ) else { continue }
-                _ = try? await self.sendProjectPack(pack, to: target.peer)
+                _ = try? await self.sendProjectPack(pack, to: peer)
             }
         }
     }
@@ -622,12 +698,17 @@ final class LANSyncManager: ObservableObject {
         into destinationDirectory: URL
     ) async -> [URL] {
         guard !filenames.isEmpty else { return [] }
-        isSyncing = true
-        lastErrorMessage = nil
-        lastStatusMessage = nil
+        let wasSyncing = isSyncing
+        if !wasSyncing {
+            isSyncing = true
+            lastErrorMessage = nil
+            lastStatusMessage = nil
+        }
         defer {
-            isSyncing = false
-            syncProgressText = nil
+            if !wasSyncing {
+                isSyncing = false
+                syncProgressText = nil
+            }
         }
 
         try? FileManager.default.createDirectory(at: destinationDirectory, withIntermediateDirectories: true)
@@ -666,14 +747,18 @@ final class LANSyncManager: ObservableObject {
         return savedURLs
     }
 
-    func syncPresetsWithPeer(_ peer: LANSyncPeer) async {
-        isSyncing = true
-        lastErrorMessage = nil
-        lastStatusMessage = nil
-        syncProgressText = "正在与 \(peer.name) 同步自定义预设…"
+    func syncPresetsWithPeer(_ peer: LANSyncPeer, silent: Bool = false) async {
+        if !silent {
+            isSyncing = true
+            lastErrorMessage = nil
+            lastStatusMessage = nil
+            syncProgressText = "正在与 \(peer.name) 同步自定义预设…"
+        }
         defer {
-            isSyncing = false
-            syncProgressText = nil
+            if !silent {
+                isSyncing = false
+                syncProgressText = nil
+            }
         }
 
         let localPresets = UserPhotoPresetStore.load()
@@ -697,23 +782,28 @@ final class LANSyncManager: ObservableObject {
             if reply.kind == .syncPresets {
                 let result = try UserPhotoPresetStore.mergeAndSave(remote: reply.presets ?? [])
                 let activeCount = result.activeMerged.count
-                let summary: String
-                if result.addedCount == 0 && result.updatedCount == 0 && result.deletedCount == 0 {
-                    summary = "预设已是最新（共 \(activeCount) 个）"
-                } else {
-                    var parts: [String] = []
-                    if result.addedCount > 0 { parts.append("新增 \(result.addedCount) 个") }
-                    if result.updatedCount > 0 { parts.append("更新 \(result.updatedCount) 个") }
-                    if result.deletedCount > 0 { parts.append("移除 \(result.deletedCount) 个") }
-                    summary = "预设同步完成：\(parts.joined(separator: "，"))（共 \(activeCount) 个）"
+                let hasChanges = result.addedCount > 0 || result.updatedCount > 0 || result.deletedCount > 0
+                if hasChanges || !silent {
+                    let summary: String
+                    if !hasChanges {
+                        summary = "预设已是最新（共 \(activeCount) 个）"
+                    } else {
+                        var parts: [String] = []
+                        if result.addedCount > 0 { parts.append("新增 \(result.addedCount) 个") }
+                        if result.updatedCount > 0 { parts.append("更新 \(result.updatedCount) 个") }
+                        if result.deletedCount > 0 { parts.append("移除 \(result.deletedCount) 个") }
+                        summary = "预设同步完成：\(parts.joined(separator: "，"))（共 \(activeCount) 个）"
+                    }
+                    lastStatusMessage = summary
+                    appState?.showToast(summary)
                 }
-                lastStatusMessage = summary
-                appState?.showToast(summary)
-            } else {
+            } else if !silent {
                 lastErrorMessage = reply.message ?? "预设同步未收到对端有效响应"
             }
         } catch {
-            lastErrorMessage = "同步预设失败：\(error.localizedDescription)"
+            if !silent {
+                lastErrorMessage = "同步预设失败：\(error.localizedDescription)"
+            }
         }
     }
 
@@ -820,7 +910,7 @@ final class LANSyncManager: ObservableObject {
                 editedAt: photo.editedAt,
                 ratingUpdatedAt: photo.ratingUpdatedAt,
                 gradeUpdatedAt: photo.gradeUpdatedAt,
-                lastModifiedByDeviceID: deviceID
+                lastModifiedByDeviceID: photo.lastModifiedByDeviceID
             )
         }
         let videoInputs = appState.videoWorkspace.videos.map { video in
@@ -832,7 +922,7 @@ final class LANSyncManager: ObservableObject {
                 editedAt: video.editedAt,
                 ratingUpdatedAt: video.ratingUpdatedAt,
                 gradeUpdatedAt: video.gradeUpdatedAt,
-                lastModifiedByDeviceID: deviceID
+                lastModifiedByDeviceID: video.lastModifiedByDeviceID
             )
         }
         return VeyoHandoffPack.buildFromDesktop(
