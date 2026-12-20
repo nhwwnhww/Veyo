@@ -2385,6 +2385,19 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
+    func reevaluateSmartGrade(sceneOverride: VideoSmartSceneTag?) {
+        guard let current = smartGradeAnalysis, !current.frameMetrics.isEmpty else {
+            return
+        }
+        smartGradeAnalysis = VideoSmartGradePredictor.predict(
+            clipID: current.clipID,
+            baseGrade: current.baseGrade,
+            frameMetrics: current.frameMetrics,
+            availablePresets: lookPresets,
+            sceneOverride: sceneOverride
+        )
+    }
+
     func previewSmartGrade(_ grade: VideoGradeSettings, token: UUID) {
         previewingLookPresetID = token
         let lutURL = resolveLUTURL(for: grade)

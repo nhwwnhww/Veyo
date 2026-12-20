@@ -15,8 +15,9 @@ public enum VideoSmartKeyTone: String, Codable, Equatable, Sendable {
     }
 }
 
-/// High-level semantic scene category inferred from Vision labels + color/face statistics.
-public enum VideoSmartSceneTag: String, Codable, Equatable, Sendable {
+/// High-level semantic scene category inferred from Vision labels + color/face statistics,
+/// or manually overridden by the user.
+public enum VideoSmartSceneTag: String, Codable, CaseIterable, Identifiable, Equatable, Sendable {
     case portrait
     case night
     case sunsetWarm
@@ -25,6 +26,8 @@ public enum VideoSmartSceneTag: String, Codable, Equatable, Sendable {
     case indoorWarm
     case skyWater
     case general
+
+    public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
@@ -36,6 +39,19 @@ public enum VideoSmartSceneTag: String, Codable, Equatable, Sendable {
         case .indoorWarm: "室内暖调"
         case .skyWater: "海景晴空"
         case .general: "通用场景"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .portrait: "人像"
+        case .night: "夜景"
+        case .sunsetWarm: "日落"
+        case .natureFoliage: "植物"
+        case .streetUrban: "街拍"
+        case .indoorWarm: "室内"
+        case .skyWater: "海空"
+        case .general: "通用"
         }
     }
 }
@@ -143,59 +159,81 @@ public struct VideoSmartGradeProposal: Identifiable, Equatable, Sendable {
     }
 }
 
-/// Complete smart-grade analysis result for a single clip.
+/// Complete smart-grade analysis result for a single clip, including cached frame metrics
+/// so manual scene overrides re-evaluate instantaneously without re-decoding video frames.
 public struct VideoSmartGradeAnalysis: Equatable, Sendable {
     public var clipID: UUID
     public var sampledFrameCount: Int
+    public var baseGrade: VideoGradeSettings
+    public var frameMetrics: [VideoFrameColorMetrics]
     public var keyTone: VideoSmartKeyTone
+    public var detectedSceneTag: VideoSmartSceneTag
     public var sceneTag: VideoSmartSceneTag
     public var diagnosisTags: [String]
+    public var balanceSummaryTags: [String]
     public var lightingVarianceWarning: String?
     public var balanceGrade: VideoGradeSettings
     public var proposals: [VideoSmartGradeProposal]
+    public var hasVividGreenBackground: Bool
 
     public init(
         clipID: UUID,
         sampledFrameCount: Int,
+        baseGrade: VideoGradeSettings = .default,
+        frameMetrics: [VideoFrameColorMetrics] = [],
         keyTone: VideoSmartKeyTone,
+        detectedSceneTag: VideoSmartSceneTag? = nil,
         sceneTag: VideoSmartSceneTag,
         diagnosisTags: [String],
+        balanceSummaryTags: [String] = [],
         lightingVarianceWarning: String?,
         balanceGrade: VideoGradeSettings,
-        proposals: [VideoSmartGradeProposal]
+        proposals: [VideoSmartGradeProposal],
+        hasVividGreenBackground: Bool = false
     ) {
         self.clipID = clipID
         self.sampledFrameCount = sampledFrameCount
+        self.baseGrade = baseGrade
+        self.frameMetrics = frameMetrics
         self.keyTone = keyTone
+        self.detectedSceneTag = detectedSceneTag ?? sceneTag
         self.sceneTag = sceneTag
         self.diagnosisTags = diagnosisTags
+        self.balanceSummaryTags = balanceSummaryTags
         self.lightingVarianceWarning = lightingVarianceWarning
         self.balanceGrade = balanceGrade
         self.proposals = proposals
+        self.hasVividGreenBackground = hasVividGreenBackground
     }
 }
 
 /// Deterministic, scene-aware grading predictor implementing the 3-stage color workflow:
 /// 1. Primary Normalization (dynamic range, shadow black-floor de-cast, atmosphere-preserving WB)
 /// 2. On-demand Secondary HSL correction (vivid foliage tame, skin protection)
-/// 3. Scene-matched Creative Look recommendations with adaptive intensity.
+/// 3. Scene-matched Creative Look recommendations with adaptive intensity and decoupled layering.
 public enum VideoSmartGradePredictor {
     public static func predict(
         clipID: UUID,
         baseGrade: VideoGradeSettings,
         frameMetrics: [VideoFrameColorMetrics],
-        availablePresets: [VideoLookPreset] = VideoLookPresetStore.builtInPresets
+        availablePresets: [VideoLookPreset] = VideoLookPresetStore.builtInPresets,
+        sceneOverride: VideoSmartSceneTag? = nil
     ) -> VideoSmartGradeAnalysis {
         guard !frameMetrics.isEmpty else {
             return VideoSmartGradeAnalysis(
                 clipID: clipID,
                 sampledFrameCount: 0,
+                baseGrade: baseGrade,
+                frameMetrics: [],
                 keyTone: .midKey,
-                sceneTag: .general,
+                detectedSceneTag: .general,
+                sceneTag: sceneOverride ?? .general,
                 diagnosisTags: ["无可用采样帧"],
+                balanceSummaryTags: ["未检测到可校正项"],
                 lightingVarianceWarning: nil,
                 balanceGrade: baseGrade,
-                proposals: []
+                proposals: [],
+                hasVividGreenBackground: false
             )
         }
 
@@ -208,7 +246,7 @@ public enum VideoSmartGradePredictor {
             ? "片段内光线变化较大，建议先用 ⌘B 切分后再分别预测"
             : nil
 
-        // 2. Robust aggregate across frames (median for exposure/quantiles, mean for color balance)
+        // 2. Robust aggregate across frames
         let agg = aggregate(frameMetrics)
 
         // 3. Respect original tonal key (高调 / 中调 / 低调)
@@ -221,11 +259,13 @@ public enum VideoSmartGradePredictor {
             keyTone = .midKey
         }
 
-        // 4. Infer scene category from Vision labels + face detection + color ratios
-        let sceneTag = classifyScene(agg: agg, keyTone: keyTone)
+        // 4. Infer scene category (and honor manual user override if supplied)
+        let detectedSceneTag = classifyScene(agg: agg, keyTone: keyTone)
+        let sceneTag = sceneOverride ?? detectedSceneTag
 
         // 5. Layer 1: Primary Technical Normalization (preserving Input/Output CST & Tone Mapping)
-        var diagnosis: [String] = [sceneTag.displayName, keyTone.displayName]
+        var diagnosis: [String] = [keyTone.displayName]
+        var balanceSummary: [String] = []
 
         var exposure: Double = 0
         var contrast: Double = 0
@@ -255,14 +295,19 @@ public enum VideoSmartGradePredictor {
                 diagnosis.append("高调偏亮")
             }
         }
+        if abs(exposure) >= 0.05 {
+            balanceSummary.append(String(format: "曝光 %+.1f", round1(exposure)))
+        }
 
         // 5b. Highlight recovery & black-floor anchor (waveform expansion)
         if agg.highlightClipRatio > 0.025 || agg.p95Luma > 0.90 {
             let excess = max(agg.highlightClipRatio * 140.0, (agg.p95Luma - 0.86) * 200.0)
             highlights = -clamp(excess, 8.0, 30.0)
             diagnosis.append("高光微压")
+            balanceSummary.append("高光 \(Int(highlights.rounded()))")
         } else if agg.p95Luma < 0.68 && keyTone != .lowKey {
             highlights = clamp((0.74 - agg.p95Luma) * 75.0, 4.0, 14.0)
+            balanceSummary.append("高光 +\(Int(highlights.rounded()))")
         }
 
         let dynamicSpan = agg.p95Luma - agg.p05Luma
@@ -274,8 +319,10 @@ public enum VideoSmartGradePredictor {
                 contrast = clamp((0.76 - dynamicSpan) * 42.0, 6.0, 14.0)
             }
             diagnosis.append("暗部偏灰")
+            balanceSummary.append("黑位压实")
         } else if agg.shadowCrushRatio > 0.16 && keyTone != .lowKey {
             shadows = clamp((agg.shadowCrushRatio - 0.10) * 75.0, 6.0, 18.0)
+            balanceSummary.append("阴影 +\(Int(shadows.rounded()))")
         }
 
         // 5c. Atmosphere-preserving White Balance (do NOT kill sunset / warm lamp / night mood)
@@ -285,17 +332,19 @@ public enum VideoSmartGradePredictor {
         let wbDamping = isIntentionalMoodLighting ? 0.22 : 0.52
 
         if abs(midWarmDelta) > 0.032 {
-            // Positive midWarmDelta means image is warm -> negative temperature cools it slightly
             temperature = clamp(-midWarmDelta * 130.0 * wbDamping, -16.0, 16.0)
             if !isIntentionalMoodLighting {
                 diagnosis.append(midWarmDelta > 0 ? "整体微暖" : "整体偏冷")
             }
+            if abs(temperature) >= 2.0 {
+                balanceSummary.append(String(format: "色温 %+.0f", temperature.rounded()))
+            }
         }
         if abs(midGreenDelta) > 0.018 {
-            // Positive midGreenDelta means greenish cast (e.g., fluorescent) -> positive tint adds magenta
             tint = clamp(midGreenDelta * 180.0 * 0.65, -12.0, 14.0)
             if midGreenDelta > 0.024 {
                 diagnosis.append("轻微偏绿")
+                balanceSummary.append("去绿偏")
             }
         }
 
@@ -308,6 +357,9 @@ public enum VideoSmartGradePredictor {
             lift.blue = -corr
             if shadowWarmDelta < -0.022 {
                 diagnosis.append("暗部微青")
+                balanceSummary.append("暗部去青")
+            } else if shadowWarmDelta > 0.024 {
+                balanceSummary.append("暗部去暖")
             }
         }
         if abs(shadowGreenDelta) > 0.016 {
@@ -317,15 +369,23 @@ public enum VideoSmartGradePredictor {
         // 5e. Natural saturation normalization
         if agg.meanSaturation < 0.18 {
             saturation = clamp((0.24 - agg.meanSaturation) * 90.0, 4.0, 12.0)
+            balanceSummary.append("饱和 +\(Int(saturation.rounded()))")
         } else if agg.meanSaturation > 0.52 {
             saturation = -clamp((agg.meanSaturation - 0.48) * 60.0, 4.0, 12.0)
+            balanceSummary.append("饱和 \(Int(saturation.rounded()))")
         }
 
         // 5f. On-demand Secondary HSL (tame distracting neon green foliage when prominent)
         var balanceHSL = VideoHSLSettings.default
-        if agg.vividGreenRatio > 0.16 {
+        let hasVividGreen = agg.vividGreenRatio > 0.16
+        if hasVividGreen {
             balanceHSL.green = VideoHSLChannelAdjustment(hue: 8, saturation: -14, luminance: -6)
             diagnosis.append("背景绿偏艳")
+            balanceSummary.append("压制刺眼绿")
+        }
+
+        if balanceSummary.isEmpty {
+            balanceSummary.append("原片光影较均衡")
         }
 
         var balanceGrade = baseGrade
@@ -348,7 +408,7 @@ public enum VideoSmartGradePredictor {
         let proposals = buildProposals(
             sceneTag: sceneTag,
             keyTone: keyTone,
-            agg: agg,
+            hasVividGreen: hasVividGreen,
             balanceGrade: balanceGrade,
             availablePresets: availablePresets
         )
@@ -356,13 +416,83 @@ public enum VideoSmartGradePredictor {
         return VideoSmartGradeAnalysis(
             clipID: clipID,
             sampledFrameCount: frameMetrics.count,
+            baseGrade: baseGrade,
+            frameMetrics: frameMetrics,
             keyTone: keyTone,
+            detectedSceneTag: detectedSceneTag,
             sceneTag: sceneTag,
             diagnosisTags: Array(diagnosis.prefix(4)),
+            balanceSummaryTags: Array(balanceSummary.prefix(4)),
             lightingVarianceWarning: lightingWarning,
             balanceGrade: balanceGrade,
-            proposals: proposals
+            proposals: proposals,
+            hasVividGreenBackground: hasVividGreen
         )
+    }
+
+    /// Composes a decoupled `Step 1 (Primary Balance @ balanceIntensity)` + `Step 2 (Film Look @ lookIntensity)`
+    /// grade in real time without either layer overwriting the other.
+    public static func composeGrade(
+        analysis: VideoSmartGradeAnalysis,
+        enableBalance: Bool,
+        balanceIntensity: Double,
+        selectedPreset: VideoLookPreset?,
+        lookIntensity: Double
+    ) -> VideoGradeSettings {
+        let bT = enableBalance ? clamp(balanceIntensity, 0.0, 1.0) : 0.0
+        let lT = (selectedPreset != nil) ? clamp(lookIntensity, 0.0, 1.0) : 0.0
+
+        // Step 1: Neutral base -> balanceGrade scaled by bT
+        var stage1 = analysis.baseGrade
+        let bp = analysis.balanceGrade.primary
+        stage1.primary = PrimaryGradeSettings(
+            exposure: round1(bp.exposure * bT),
+            contrast: round1(bp.contrast * bT),
+            highlights: round1(bp.highlights * bT),
+            shadows: round1(bp.shadows * bT),
+            temperature: round1(bp.temperature * bT),
+            tint: round1(bp.tint * bT),
+            saturation: round1(bp.saturation * bT),
+            lift: ColorWheelValue(
+                red: bp.lift.red * bT,
+                green: bp.lift.green * bT,
+                blue: bp.lift.blue * bT,
+                master: bp.lift.master * bT
+            ),
+            gamma: .zero,
+            gain: .zero
+        )
+        stage1.curves = .identity
+        stage1.hsl = VideoHSLSettings(
+            green: VideoHSLChannelAdjustment(
+                hue: analysis.balanceGrade.hsl.green.hue * bT,
+                saturation: analysis.balanceGrade.hsl.green.saturation * bT,
+                luminance: analysis.balanceGrade.hsl.green.luminance * bT
+            )
+        )
+
+        guard let preset = selectedPreset, lT > 1e-4 else {
+            return stage1
+        }
+
+        // Step 2: Stack Film Look on top of Step 1 without overwriting Step 1's exposure/WB/recovery
+        var combined = preset.apply(to: stage1, intensity: lT, preserveBalance: true)
+        if bT > 1e-4 {
+            combined.primary.highlights = clamp(combined.primary.highlights + stage1.primary.highlights * 0.55, -100, 100)
+            combined.primary.shadows = clamp(combined.primary.shadows + stage1.primary.shadows * 0.55, -100, 100)
+            combined.primary.contrast = clamp(combined.primary.contrast + stage1.primary.contrast * 0.45, -100, 100)
+            combined.primary.lift = ColorWheelValue(
+                red: combined.primary.lift.red + stage1.primary.lift.red * 0.65,
+                green: combined.primary.lift.green + stage1.primary.lift.green * 0.65,
+                blue: combined.primary.lift.blue + stage1.primary.lift.blue * 0.65,
+                master: combined.primary.lift.master + stage1.primary.lift.master * 0.55
+            )
+            if analysis.hasVividGreenBackground && combined.hsl.green.saturation > stage1.hsl.green.saturation {
+                combined.hsl.green.saturation = stage1.hsl.green.saturation
+                combined.hsl.green.luminance = min(combined.hsl.green.luminance, stage1.hsl.green.luminance)
+            }
+        }
+        return combined
     }
 
     // MARK: - Helpers
@@ -457,7 +587,7 @@ public enum VideoSmartGradePredictor {
     private static func buildProposals(
         sceneTag: VideoSmartSceneTag,
         keyTone: VideoSmartKeyTone,
-        agg: VideoFrameColorMetrics,
+        hasVividGreen: Bool,
         balanceGrade: VideoGradeSettings,
         availablePresets: [VideoLookPreset]
     ) -> [VideoSmartGradeProposal] {
@@ -527,17 +657,16 @@ public enum VideoSmartGradePredictor {
                 intensity: spec.intensity,
                 preserveBalance: true
             )
-            // Keep Layer-1 highlight/shadow recovery & shadow black-floor de-cast blended cleanly
-            combined.primary.highlights = clamp(combined.primary.highlights + balanceGrade.primary.highlights * 0.5, -100, 100)
-            combined.primary.shadows = clamp(combined.primary.shadows + balanceGrade.primary.shadows * 0.5, -100, 100)
+            combined.primary.highlights = clamp(combined.primary.highlights + balanceGrade.primary.highlights * 0.55, -100, 100)
+            combined.primary.shadows = clamp(combined.primary.shadows + balanceGrade.primary.shadows * 0.55, -100, 100)
+            combined.primary.contrast = clamp(combined.primary.contrast + balanceGrade.primary.contrast * 0.45, -100, 100)
             combined.primary.lift = ColorWheelValue(
-                red: combined.primary.lift.red + balanceGrade.primary.lift.red * 0.5,
-                green: combined.primary.lift.green + balanceGrade.primary.lift.green * 0.5,
-                blue: combined.primary.lift.blue + balanceGrade.primary.lift.blue * 0.5,
-                master: combined.primary.lift.master + balanceGrade.primary.lift.master * 0.5
+                red: combined.primary.lift.red + balanceGrade.primary.lift.red * 0.65,
+                green: combined.primary.lift.green + balanceGrade.primary.lift.green * 0.65,
+                blue: combined.primary.lift.blue + balanceGrade.primary.lift.blue * 0.65,
+                master: combined.primary.lift.master + balanceGrade.primary.lift.master * 0.55
             )
-            // Preserve vivid-green tame if preset didn't already tame greens sufficiently
-            if agg.vividGreenRatio > 0.16 && combined.hsl.green.saturation > -10 {
+            if hasVividGreen && combined.hsl.green.saturation > -10 {
                 combined.hsl.green.saturation = -14
                 combined.hsl.green.luminance = min(combined.hsl.green.luminance, -6)
             }
