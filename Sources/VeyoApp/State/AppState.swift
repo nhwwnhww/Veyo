@@ -4521,7 +4521,7 @@ final class AppState: ObservableObject {
         for session: SmartEnhanceSessionResult,
         baseline: EditSettings,
         targetPhotoID: UUID,
-        pipeline: ImagePipeline
+        pipeline: EditPipeline
     ) {
         smartEnhanceThumbTask?.cancel()
         let intensity = smartEnhanceIntensity
