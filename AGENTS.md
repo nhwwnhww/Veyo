@@ -11,3 +11,8 @@
    - 提醒用户在 Xcode 按 `⌘R` 或应用内按 `⌃⌥⌘R` 验收。
 4. **0-Token 发版**：版本号更新、README 同步、打 tag 与推送统一走 `./scripts/release.sh`，严禁提交 `.swiftpm/` 或 `.DS_Store`。
 5. **方向护栏**：服务个人摄影/视频工作流与未来批量 AI 修图/剪辑接口，不擅自扩建繁杂传统 UI。
+6. **Worktree 与主分支同步规则（防 Xcode 编到旧代码）**：
+   - **默认留在 `main`**：单任务开发时直接操作主仓库 `/Users/weiweng/Desktop/veyo` 的 `main` 分支，**不要**主动新建 worktree 或功能分支；仅在明确存在并行任务（或多个 agent 同时改同一仓库）时才使用独立 worktree。
+   - **被运行器自动放进 worktree 时的收尾**：如果当前会话已被运行器置于 `~/.gemini/antigravity/worktrees/...` 中，完成本地 commit 并通过验证后，检查 `git -C /Users/weiweng/Desktop/veyo status --short` 与 `git worktree list`：
+     - 若主仓库 `main` 工作区干净且**没有其他正在进行的并行 worktree**，自动将本次提交快进合并回主仓库 `main`（`git -C /Users/weiweng/Desktop/veyo merge --ff-only <当前分支>`），确保用户切回 Xcode 按 `⌘R` 立刻编到最新改动；
+     - 若检测到**存在其他并行 worktree** 或 `main` 有未提交改动，则保持隔离不合并，并在交付摘要中明确提示分支名，等并行任务全部结束后统一合并。
