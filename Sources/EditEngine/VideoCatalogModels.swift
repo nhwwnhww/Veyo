@@ -203,6 +203,7 @@ public enum VideoDevelopTab: String, Codable, CaseIterable, Identifiable, Sendab
 public enum TimelineTrackKind: String, Codable, Sendable {
     case video
     case audio
+    case text
 }
 
 public enum TimelineTransitionEasing: String, Codable, CaseIterable, Identifiable, Sendable {
@@ -484,12 +485,17 @@ public struct TimelineTrack: Codable, Identifiable, Equatable, Sendable {
     }
 }
 
-/// PR-style V1 / A1 dual-track sequence persisted inside `CatalogDocument`.
+/// PR-style T1 / V1 / A1+ sequence persisted inside `CatalogDocument`.
 public struct VideoTimelineSequence: Codable, Equatable, Sendable {
     public var tracks: [TimelineTrack]
+    public var textTrack: TextOverlayTrackState
 
-    public init(tracks: [TimelineTrack] = VideoTimelineSequence.defaultTracks()) {
+    public init(
+        tracks: [TimelineTrack] = VideoTimelineSequence.defaultTracks(),
+        textTrack: TextOverlayTrackState = TextOverlayTrackState()
+    ) {
         self.tracks = tracks.isEmpty ? Self.defaultTracks() : tracks
+        self.textTrack = textTrack
         ensureDefaultTracks()
         recomputeOffsets()
     }
@@ -498,6 +504,7 @@ public struct VideoTimelineSequence: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let decoded = try container.decodeIfPresent([TimelineTrack].self, forKey: .tracks) ?? []
         self.tracks = decoded.isEmpty ? Self.defaultTracks() : decoded
+        self.textTrack = try container.decodeIfPresent(TextOverlayTrackState.self, forKey: .textTrack) ?? TextOverlayTrackState()
         ensureDefaultTracks()
         recomputeOffsets()
     }
@@ -553,7 +560,8 @@ public struct VideoTimelineSequence: Codable, Equatable, Sendable {
     public var totalDurationSeconds: Double {
         let videoEnd = v1Clips.last?.timelineEndSeconds ?? 0
         let extraAudioEnd = allExtraAudioClips.map(\.endTime).max() ?? 0
-        return max(videoEnd, extraAudioEnd)
+        let textEnd = textTrack.totalDurationSeconds
+        return max(videoEnd, extraAudioEnd, textEnd)
     }
 
     public func audioTrack(id: UUID) -> TimelineTrack? {

@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreImage
 import CoreMedia
 import CoreVideo
 import EditEngine
@@ -168,6 +169,7 @@ public struct VideoExportSegment: Sendable {
 public struct VideoExportRequest: Sendable {
     public let segments: [VideoExportSegment]
     public let extraAudioTracks: [TimelineAudioTrackInput]
+    public let textTrack: TextOverlayTrackState
     public let preset: VideoExportPreset
     public let resolution: VideoExportResolution
     public let frameRate: VideoExportFrameRate
@@ -180,6 +182,7 @@ public struct VideoExportRequest: Sendable {
     public init(
         segments: [VideoExportSegment],
         extraAudioTracks: [TimelineAudioTrackInput] = [],
+        textTrack: TextOverlayTrackState = TextOverlayTrackState(),
         preset: VideoExportPreset,
         resolution: VideoExportResolution = .matchSource,
         frameRate: VideoExportFrameRate = .matchSource,
@@ -191,6 +194,7 @@ public struct VideoExportRequest: Sendable {
     ) {
         self.segments = segments
         self.extraAudioTracks = extraAudioTracks
+        self.textTrack = textTrack
         self.preset = preset
         self.resolution = resolution
         self.frameRate = frameRate
@@ -508,6 +512,18 @@ public final class VideoTimelineExporter: @unchecked Sendable {
         let cancelFlag = OSAllocatedUnfairLock<Bool>(initialState: false)
         let estimatedFrames = max(1, Int((rangeDurationSec * targetFPS).rounded()))
         let startTime = CFAbsoluteTimeGetCurrent()
+        let textCIContext = CIContext(
+            mtlDevice: renderer.device,
+            options: [.workingFormat: CIFormat.RGBAh, .cacheIntermediates: false]
+        )
+        let textColorSpace: CGColorSpace = {
+            switch request.outputColorSpace {
+            case .displayP3:
+                CGColorSpace(name: CGColorSpace.displayP3) ?? CGColorSpaceCreateDeviceRGB()
+            case .rec709:
+                CGColorSpace(name: CGColorSpace.itur_709) ?? CGColorSpaceCreateDeviceRGB()
+            }
+        }()
 
         nonisolated(unsafe) let unsafeReader = reader
         nonisolated(unsafe) let unsafeVideoOutput = videoOutput
@@ -530,6 +546,9 @@ public final class VideoTimelineExporter: @unchecked Sendable {
                         spans: built.segmentSpans,
                         orientations: built.orientations,
                         isPreComposited: built.isPreComposited,
+                        textTrack: request.textTrack,
+                        textCIContext: textCIContext,
+                        textColorSpace: textColorSpace,
                         rangeStartCM: rangeStartCM,
                         rangeDurationSec: rangeDurationSec,
                         minFrameIntervalSec: minFrameIntervalSec,
@@ -727,6 +746,41 @@ public final class VideoTimelineExporter: @unchecked Sendable {
 
     // MARK: - Sample Pumps (VideoToolbox Hardware Encoding)
 
+    private func burnTextOverlayIfNeeded(
+        sourcePB: CVPixelBuffer,
+        at ptsSec: Double,
+        textTrack: TextOverlayTrackState,
+        pool: CVPixelBufferPool?,
+        ciContext: CIContext,
+        colorSpace: CGColorSpace
+    ) -> CVPixelBuffer {
+        guard textTrack.isVisible,
+              !textTrack.activeClips(at: ptsSec).isEmpty,
+              let pool else {
+            return sourcePB
+        }
+        var destPB: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &destPB) == kCVReturnSuccess,
+              let destPB else {
+            return sourcePB
+        }
+        let pbSize = CGSize(width: CVPixelBufferGetWidth(destPB), height: CVPixelBufferGetHeight(destPB))
+        let baseCI = CIImage(cvPixelBuffer: sourcePB)
+        let composited = TextOverlayRenderer.shared.composite(
+            over: baseCI,
+            track: textTrack,
+            at: ptsSec,
+            renderSize: pbSize
+        )
+        ciContext.render(
+            composited,
+            to: destPB,
+            bounds: CGRect(origin: .zero, size: pbSize),
+            colorSpace: colorSpace
+        )
+        return destPB
+    }
+
     private func pumpVideoFrames(
         reader: AVAssetReader,
         videoOutput: AVAssetReaderOutput,
@@ -736,6 +790,9 @@ public final class VideoTimelineExporter: @unchecked Sendable {
         spans: [(segment: VideoExportSegment, start: Double, end: Double)],
         orientations: [UUID: VideoDisplayOrientation],
         isPreComposited: Bool,
+        textTrack: TextOverlayTrackState,
+        textCIContext: CIContext,
+        textColorSpace: CGColorSpace,
         rangeStartCM: CMTime,
         rangeDurationSec: Double,
         minFrameIntervalSec: Double?,
@@ -793,7 +850,15 @@ public final class VideoTimelineExporter: @unchecked Sendable {
                     let presentationPTS = adjustedPTS >= .zero ? adjustedPTS : .zero
 
                     if isPreComposited {
-                        if !unsafeAdaptor.append(inputPB, withPresentationTime: presentationPTS) {
+                        let finalPB = self.burnTextOverlayIfNeeded(
+                            sourcePB: inputPB,
+                            at: ptsSec,
+                            textTrack: textTrack,
+                            pool: unsafeAdaptor.pixelBufferPool,
+                            ciContext: textCIContext,
+                            colorSpace: textColorSpace
+                        )
+                        if !unsafeAdaptor.append(finalPB, withPresentationTime: presentationPTS) {
                             isCompleted = true
                             unsafeInput.markAsFinished()
                             continuation.resume(throwing: VideoExportError.writerFailed("Failed to append composited video frame."))
@@ -834,7 +899,15 @@ public final class VideoTimelineExporter: @unchecked Sendable {
                             return
                         }
 
-                        if !unsafeAdaptor.append(outputPB, withPresentationTime: presentationPTS) {
+                        let finalPB = self.burnTextOverlayIfNeeded(
+                            sourcePB: outputPB,
+                            at: ptsSec,
+                            textTrack: textTrack,
+                            pool: pool,
+                            ciContext: textCIContext,
+                            colorSpace: textColorSpace
+                        )
+                        if !unsafeAdaptor.append(finalPB, withPresentationTime: presentationPTS) {
                             isCompleted = true
                             unsafeInput.markAsFinished()
                             continuation.resume(throwing: VideoExportError.writerFailed("Failed to append encoded video frame."))

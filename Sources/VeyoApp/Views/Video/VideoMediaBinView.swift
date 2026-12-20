@@ -32,6 +32,10 @@ struct VideoMediaBinView: View {
                     cloudEffects: cloudEffects,
                     onOpenCloudVault: onOpenCloudVault
                 )
+            case .text:
+                VideoTextLibraryView { preset in
+                    workspace.addTextPreset(preset)
+                }
             }
         }
         .background(DevelopTheme.panelBackground)
@@ -47,7 +51,7 @@ struct VideoMediaBinView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: tab == .media ? "film.stack" : "sparkles")
+                        Image(systemName: tabIconName(for: tab))
                             .font(.system(size: 10, weight: .semibold))
                         Text(tab.displayName)
                             .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
@@ -71,6 +75,14 @@ struct VideoMediaBinView: View {
         .padding(.horizontal, Layout.padding)
         .padding(.vertical, 6)
         .background(Color(white: 0.115))
+    }
+
+    private func tabIconName(for tab: VideoDevelopEditBinTab) -> String {
+        switch tab {
+        case .media: "film.stack"
+        case .transitions: "sparkles"
+        case .text: "textformat"
+        }
     }
 
     @ViewBuilder

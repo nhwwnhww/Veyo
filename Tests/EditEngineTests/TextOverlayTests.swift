@@ -205,4 +205,31 @@ final class TextOverlayTests: XCTestCase {
         XCTAssertTrue(track.removeClip(id: late.id))
         XCTAssertEqual(track.clips.count, 1)
     }
+
+    func testSequenceBackwardCompatibilityAndTransitionIndependence() throws {
+        // Legacy sequence JSON without `textTrack` must decode cleanly with an empty text track.
+        let legacyJSON = Data("{\"tracks\":[]}".utf8)
+        let decodedLegacy = try JSONDecoder().decode(VideoTimelineSequence.self, from: legacyJSON)
+        XCTAssertTrue(decodedLegacy.textTrack.isEmpty)
+        XCTAssertTrue(decodedLegacy.textTrack.isVisible)
+
+        // Independent T1 clip must not alter V1 transition overlap offsets.
+        let transition = TimelineTransition(
+            effectID: "cross_dissolve",
+            name: "叠化",
+            durationSeconds: 0.5
+        )
+        let c1 = TimelineClip(sourceVideoID: UUID(), trimStartSeconds: 0, trimEndSeconds: 4.0, outgoingTransition: transition)
+        let c2 = TimelineClip(sourceVideoID: UUID(), trimStartSeconds: 0, trimEndSeconds: 4.0)
+        var seq = VideoTimelineSequence()
+        seq.v1Clips = [c1, c2]
+        let expectedStartC2 = seq.v1Clips[1].timelineStartSeconds
+        XCTAssertEqual(expectedStartC2, 3.5, accuracy: 0.001)
+
+        seq.textTrack.addClip(TextOverlayClip(text: "Title", timelineStartSeconds: 1.0, durationSeconds: 10.0))
+        seq.recomputeOffsets()
+        XCTAssertEqual(seq.v1Clips[1].timelineStartSeconds, expectedStartC2, accuracy: 0.001)
+        XCTAssertEqual(seq.textTrack.clips[0].timelineStartSeconds, 1.0, accuracy: 0.001)
+        XCTAssertEqual(seq.totalDurationSeconds, 11.0, accuracy: 0.001)
+    }
 }

@@ -8,6 +8,7 @@ import VideoEngine
 enum VideoDevelopEditBinTab: String, CaseIterable, Identifiable {
     case media
     case transitions
+    case text
 
     var id: String { rawValue }
 
@@ -15,6 +16,7 @@ enum VideoDevelopEditBinTab: String, CaseIterable, Identifiable {
         switch self {
         case .media: "素材"
         case .transitions: "转场"
+        case .text: "文字"
         }
     }
 }
@@ -157,6 +159,7 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var isRelinkingMissingMedia: Bool = false
     @Published var editBinTab: VideoDevelopEditBinTab = .media
     @Published var selectedTransitionClipID: UUID?
+    @Published var selectedTextClipID: UUID?
     @Published var draggingTransitionEntry: CloudEffectCatalogEntry?
     @Published var activeColorTab: VideoColorTab = .primary
     @Published var copiedGrade: CopiedGrade?
@@ -199,6 +202,7 @@ final class VideoWorkspaceState: ObservableObject {
         let selectedAudioIDs: Set<UUID>
         let activeID: UUID?
         let selectedTransitionClipID: UUID?
+        let selectedTextClipID: UUID?
     }
 
     private static let maxTimelineUndoDepth = 30
@@ -207,6 +211,7 @@ final class VideoWorkspaceState: ObservableObject {
     private var pendingTrimSnapshot: TimelineSnapshot?
     private var pendingCropSnapshot: TimelineSnapshot?
     private var pendingTransitionSnapshot: TimelineSnapshot?
+    private var pendingTextEditSnapshot: TimelineSnapshot?
 
     var canUndoTimeline: Bool { !timelineUndoStack.isEmpty }
     var canRedoTimeline: Bool { !timelineRedoStack.isEmpty }
@@ -448,6 +453,7 @@ final class VideoWorkspaceState: ObservableObject {
         selectedTimelineClipIDs = []
         selectedAudioClipIDs = []
         selectedTransitionClipID = nil
+        selectedTextClipID = nil
         draggingTransitionEntry = nil
         activeTimelineClipID = nil
         playingTimelineClipID = nil
@@ -456,6 +462,7 @@ final class VideoWorkspaceState: ObservableObject {
         pendingTrimSnapshot = nil
         pendingCropSnapshot = nil
         pendingTransitionSnapshot = nil
+        pendingTextEditSnapshot = nil
         isEditingCrop = false
         searchText = ""
         filterOnlyCLog3 = false
@@ -875,7 +882,8 @@ final class VideoWorkspaceState: ObservableObject {
             selectedIDs: selectedTimelineClipIDs,
             selectedAudioIDs: selectedAudioClipIDs,
             activeID: activeTimelineClipID,
-            selectedTransitionClipID: selectedTransitionClipID
+            selectedTransitionClipID: selectedTransitionClipID,
+            selectedTextClipID: selectedTextClipID
         )
     }
 
@@ -924,7 +932,13 @@ final class VideoWorkspaceState: ObservableObject {
         } else {
             selectedTransitionClipID = nil
         }
-        if selectedTransitionClipID == nil && selectedTimelineClipIDs.isEmpty && selectedAudioClipIDs.isEmpty, let activeTimelineClipID {
+        if let textID = snapshot.selectedTextClipID,
+           restored.textTrack.clip(id: textID) != nil {
+            selectedTextClipID = textID
+        } else {
+            selectedTextClipID = nil
+        }
+        if selectedTransitionClipID == nil && selectedTextClipID == nil && selectedTimelineClipIDs.isEmpty && selectedAudioClipIDs.isEmpty, let activeTimelineClipID {
             selectedTimelineClipIDs = [activeTimelineClipID]
         }
         if let activeTimelineClip = activeTimelineClip {
@@ -1009,6 +1023,12 @@ final class VideoWorkspaceState: ObservableObject {
     }
 
     func removeSelectedTimelineClips() {
+        if let textID = selectedTextClipID,
+           timeline.textTrack.clip(id: textID) != nil {
+            deleteTextClip(id: textID)
+            return
+        }
+
         if let transID = selectedTransitionClipID,
            transition(forClipID: transID) != nil {
             removeTransition(fromClipID: transID)
@@ -1583,6 +1603,7 @@ final class VideoWorkspaceState: ObservableObject {
         let clips = timeline.v1Clips
         guard let target = clips.first(where: { $0.id == clipID }) else { return }
         selectedTransitionClipID = nil
+        selectedTextClipID = nil
 
         if shiftDown,
            let anchorID = activeTimelineClipID,
@@ -1627,6 +1648,7 @@ final class VideoWorkspaceState: ObservableObject {
     func selectByMarquee(videoClipIDs: Set<UUID>, audioClipIDs: Set<UUID>) {
         if !videoClipIDs.isEmpty || !audioClipIDs.isEmpty {
             selectedTransitionClipID = nil
+            selectedTextClipID = nil
         }
         if !videoClipIDs.isEmpty {
             selectedTimelineClipIDs = videoClipIDs
@@ -1648,6 +1670,87 @@ final class VideoWorkspaceState: ObservableObject {
 
     func clearTimelineSelection() {
         selectedTransitionClipID = nil
+        selectedTextClipID = nil
+    }
+
+    // MARK: - Text Overlay Track (T1)
+
+    func selectTextClip(id: UUID?) {
+        guard let id else {
+            selectedTextClipID = nil
+            return
+        }
+        guard timeline.textTrack.clip(id: id) != nil else {
+            selectedTextClipID = nil
+            return
+        }
+        selectedTextClipID = id
+        selectedTransitionClipID = nil
+        selectedTimelineClipIDs = []
+        selectedAudioClipIDs = []
+    }
+
+    func addTextPreset(_ preset: TextStylePreset, at seconds: Double? = nil) {
+        guard !timeline.textTrack.isLocked else {
+            onStatusToast?("文字轨 T1 已锁定")
+            return
+        }
+        pushTimelineUndoSnapshot()
+        let startTime = max(0, seconds ?? playerController?.currentTimeSeconds ?? 0)
+        guard let added = timeline.textTrack.addPreset(
+            preset,
+            at: startTime,
+            durationSeconds: TextOverlayClip.defaultDurationSeconds
+        ) else {
+            return
+        }
+        selectTextClip(id: added.id)
+        onStatusToast?("已添加文字：\(preset.name)")
+    }
+
+    func updateTextClip(_ clip: TextOverlayClip, commitUndo: Bool) {
+        guard !timeline.textTrack.isLocked else { return }
+        if pendingTextEditSnapshot == nil {
+            pendingTextEditSnapshot = makeTimelineSnapshot()
+        }
+        timeline.textTrack.updateClip(clip)
+        if commitUndo, let snapshot = pendingTextEditSnapshot {
+            pendingTextEditSnapshot = nil
+            if snapshot.timeline != timeline {
+                pushTimelineUndoSnapshot(snapshot)
+            }
+        }
+    }
+
+    func resetTextClipStyle(id: UUID) {
+        guard !timeline.textTrack.isLocked,
+              let clip = timeline.textTrack.clip(id: id) else { return }
+        pushTimelineUndoSnapshot()
+        let baseStyle = TextStylePreset.preset(id: clip.style.presetID)?.style ?? .default
+        var updated = clip
+        updated.style = baseStyle
+        timeline.textTrack.updateClip(updated)
+    }
+
+    func deleteTextClip(id: UUID) {
+        guard !timeline.textTrack.isLocked else {
+            onStatusToast?("文字轨 T1 已锁定")
+            return
+        }
+        guard timeline.textTrack.clip(id: id) != nil else { return }
+        pushTimelineUndoSnapshot()
+        timeline.textTrack.removeClip(id: id)
+        if selectedTextClipID == id {
+            selectedTextClipID = nil
+        }
+    }
+
+    func toggleTextTrackVisibility() {
+        timeline.textTrack.toggleVisibility()
+    }
+
+    func toggleTextTrackLock() {
+        timeline.textTrack.toggleLock()
     }
 
     // MARK: - Timeline Transitions (Built-in & Cloud)
@@ -1710,6 +1813,7 @@ final class VideoWorkspaceState: ObservableObject {
             return
         }
         selectedTransitionClipID = clipID
+        selectedTextClipID = nil
         selectedTimelineClipIDs = []
         selectedAudioClipIDs = []
         if let player = playerController,
@@ -1773,6 +1877,7 @@ final class VideoWorkspaceState: ObservableObject {
         timeline.v1Clips = clips
 
         selectedTransitionClipID = clipID
+        selectedTextClipID = nil
         selectedTimelineClipIDs = []
         selectedAudioClipIDs = []
         syncTransitionLiveStateToPlayer()

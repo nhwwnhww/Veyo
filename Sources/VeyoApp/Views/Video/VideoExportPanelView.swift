@@ -437,6 +437,7 @@ struct VideoExportPanelView: View {
         let request = VideoExportRequest(
             segments: segments,
             extraAudioTracks: workspace.makeExportAudioTracks(),
+            textTrack: workspace.timeline.textTrack,
             preset: preset,
             resolution: resolution,
             frameRate: frameRate,

@@ -392,6 +392,9 @@ private struct TextStylePresetCard: View {
         .onTapGesture(count: 2) {
             onAdd()
         }
+        .onDrag {
+            NSItemProvider(object: "veyo-text-preset:\(preset.id)" as NSString)
+        }
     }
 
     private var previewStyle: TextOverlayStyle {

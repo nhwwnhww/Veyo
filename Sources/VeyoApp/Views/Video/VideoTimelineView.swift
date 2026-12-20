@@ -34,6 +34,7 @@ private struct VideoTimelineContent: View {
         static let transportHeight: CGFloat = 32
         static let trackHeaderWidth: CGFloat = 76
         static let rulerHeight: CGFloat = 22
+        static let textTrackHeight: CGFloat = 34
         static let minV1Height: CGFloat = 48
         static let minA1Height: CGFloat = 34
         static let extraAudioHeight: CGFloat = 38
@@ -319,7 +320,9 @@ private struct VideoTimelineContent: View {
             .opacity(player.isMuted ? 0.45 : 1.0)
 
             let extraAudioIDs = Set(workspace.timeline.allExtraAudioClips.map(\.id))
-            let hasDeletableSelection = workspace.selectedTransitionClipID != nil ||
+            let hasDeletableText = workspace.selectedTextClipID != nil && !workspace.timeline.textTrack.isLocked
+            let hasDeletableSelection = hasDeletableText ||
+                workspace.selectedTransitionClipID != nil ||
                 !workspace.selectedTimelineClipIDs.isEmpty ||
                 !workspace.selectedAudioClipIDs.intersection(extraAudioIDs).isEmpty
 
@@ -353,14 +356,14 @@ private struct VideoTimelineContent: View {
         }
     }
 
-    // MARK: - Multi-Track Body (V1 + A1 + A2+)
+    // MARK: - Multi-Track Body (T1 + V1 + A1 + A2+)
 
     private var dualTrackBody: some View {
         GeometryReader { bodyGeo in
             let extraTracks = workspace.timeline.extraAudioTracks
             let availableTracksHeight = max(
                 Layout.minV1Height + Layout.minA1Height,
-                bodyGeo.size.height - Layout.rulerHeight - Layout.footerRowHeight - Layout.trackSpacing * 3 - 6
+                bodyGeo.size.height - Layout.rulerHeight - Layout.textTrackHeight - Layout.footerRowHeight - Layout.trackSpacing * 4 - 6
             )
             let v1H: CGFloat = extraTracks.isEmpty
                 ? max(Layout.minV1Height, floor(availableTracksHeight * 0.58))
@@ -404,6 +407,13 @@ private struct VideoTimelineContent: View {
                         .font(.system(size: 9, weight: .semibold, design: .monospaced))
                         .foregroundStyle(DevelopTheme.labelMuted)
                 )
+
+            VideoTextTrackHeaderView(
+                trackState: workspace.timeline.textTrack,
+                height: Layout.textTrackHeight,
+                onToggleVisibility: { workspace.toggleTextTrackVisibility() },
+                onToggleLock: { workspace.toggleTextTrackLock() }
+            )
 
             HStack(spacing: 4) {
                 RoundedRectangle(cornerRadius: 2)
@@ -539,12 +549,33 @@ private struct VideoTimelineContent: View {
             )
             let playheadX = CGFloat(displaySeconds) * pixelsPerSecond
             let extraTracksTotalHeight = CGFloat(extraTracks.count) * (extraHeight + Layout.trackSpacing)
-            let playheadHeight = Layout.rulerHeight + v1Height + a1Height + Layout.trackSpacing * 2 + extraTracksTotalHeight
+            let playheadHeight = Layout.rulerHeight + Layout.textTrackHeight + v1Height + a1Height + Layout.trackSpacing * 3 + extraTracksTotalHeight
 
             ScrollView(.horizontal, showsIndicators: true) {
                 ZStack(alignment: .topLeading) {
                     VStack(alignment: .leading, spacing: Layout.trackSpacing) {
                         rulerStrip(contentWidth: contentWidth)
+                        VideoTextTrackLaneView(
+                            trackState: workspace.timeline.textTrack,
+                            selectedClipID: workspace.selectedTextClipID,
+                            pixelsPerSecond: pixelsPerSecond,
+                            playheadSeconds: displaySeconds,
+                            contentWidth: contentWidth,
+                            height: Layout.textTrackHeight,
+                            onSelect: { id in
+                                if let id {
+                                    workspace.selectTextClip(id: id)
+                                } else {
+                                    workspace.clearTimelineSelection()
+                                }
+                            },
+                            onUpdateClip: { clip, commit in
+                                workspace.updateTextClip(clip, commitUndo: commit)
+                            },
+                            onDeleteClip: { id in
+                                workspace.deleteTextClip(id: id)
+                            }
+                        )
                         v1TrackStrip(
                             clips: clips,
                             contentWidth: contentWidth,
@@ -592,7 +623,7 @@ private struct VideoTimelineContent: View {
                             .allowsHitTesting(false)
                     }
 
-                    // Unified vertical playhead across Ruler + V1 + A1 + A2+
+                    // Unified vertical playhead across Ruler + T1 + V1 + A1 + A2+
                     VStack(spacing: 0) {
                         TrianglePlayheadCap()
                             .fill(Color.orange)
@@ -633,7 +664,7 @@ private struct VideoTimelineContent: View {
                 handleDrop(providers: providers, dropX: location.x, clips: clips)
             }
         }
-        .frame(height: Layout.rulerHeight + v1Height + a1Height + Layout.footerRowHeight + Layout.trackSpacing * 3 + CGFloat(extraTracks.count) * (extraHeight + Layout.trackSpacing))
+        .frame(height: Layout.rulerHeight + Layout.textTrackHeight + v1Height + a1Height + Layout.footerRowHeight + Layout.trackSpacing * 4 + CGFloat(extraTracks.count) * (extraHeight + Layout.trackSpacing))
     }
 
     private func handleTimelinePinchZoom(
@@ -1052,7 +1083,7 @@ private struct VideoTimelineContent: View {
                 let minY = min(value.startLocation.y, value.location.y)
                 let maxY = max(value.startLocation.y, value.location.y)
 
-                let v1Y0 = Layout.rulerHeight + Layout.trackSpacing
+                let v1Y0 = Layout.rulerHeight + Layout.textTrackHeight + Layout.trackSpacing * 2
                 let v1Y1 = v1Y0 + v1Height
                 let a1Y0 = v1Y1 + Layout.trackSpacing
                 let a1Y1 = a1Y0 + a1Height
@@ -1143,6 +1174,16 @@ private struct VideoTimelineContent: View {
         provider.loadObject(ofClass: NSString.self) { item, _ in
             guard let idString = item as? String else { return }
             let trimmed = idString.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.hasPrefix("veyo-text-preset:") {
+                let presetID = String(trimmed.dropFirst("veyo-text-preset:".count))
+                let dropSec = max(0, Double(dropX / max(pixelsPerSecond, 1)))
+                Task { @MainActor in
+                    if let preset = TextStylePreset.preset(id: presetID) {
+                        workspace.addTextPreset(preset, at: dropSec)
+                    }
+                }
+                return
+            }
             if trimmed.hasPrefix("veyo-transition:") {
                 Task { @MainActor in
                     guard clips.count >= 2 else { return }

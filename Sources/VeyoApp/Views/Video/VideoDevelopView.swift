@@ -184,8 +184,23 @@ struct VideoDevelopView: View {
     private var rightInspector: some View {
         switch workspace.developTab {
         case .edit:
-            if let transClipID = workspace.selectedTransitionClipID,
-               workspace.transition(forClipID: transClipID) != nil {
+            if let textClipID = workspace.selectedTextClipID,
+               let textClip = workspace.timeline.textTrack.clip(id: textClipID) {
+                VideoTextInspectorView(
+                    clip: textClip,
+                    isTrackLocked: workspace.timeline.textTrack.isLocked,
+                    onChange: { updated, commit in
+                        workspace.updateTextClip(updated, commitUndo: commit)
+                    },
+                    onResetStyle: {
+                        workspace.resetTextClipStyle(id: textClipID)
+                    },
+                    onDelete: {
+                        workspace.deleteTextClip(id: textClipID)
+                    }
+                )
+            } else if let transClipID = workspace.selectedTransitionClipID,
+                      workspace.transition(forClipID: transClipID) != nil {
                 VideoTransitionInspectorView(
                     workspace: workspace,
                     cloudEffects: cloudEffects,
@@ -210,6 +225,15 @@ struct VideoDevelopView: View {
                 workspace: workspace,
                 isFullscreenPreview: isFullscreenPreview
             )
+
+            if let player = workspace.playerController {
+                ViewportTextOverlayLayer(
+                    workspace: workspace,
+                    player: player,
+                    displayedClip: clip,
+                    isInteractive: workspace.developTab == .edit && !workspace.isEditingCrop && !isFullscreenPreview
+                )
+            }
 
             if workspace.developTab == .edit && workspace.isEditingCrop && !isFullscreenPreview {
                 VideoCropOverlayView(workspace: workspace)
@@ -499,6 +523,53 @@ private struct PlaybackErrorHUDBanner: View {
                     .stroke(Color.orange.opacity(0.55), lineWidth: 1)
             )
             .cornerRadius(5)
+        }
+    }
+}
+
+private struct ViewportTextOverlayLayer: View {
+    @ObservedObject var workspace: VideoWorkspaceState
+    @ObservedObject var player: VideoPlayerController
+    let displayedClip: VideoItem?
+    let isInteractive: Bool
+
+    private var effectiveAspectRatio: CGFloat {
+        let activeCrop = workspace.playingTimelineClip?.crop ?? workspace.activeTimelineClip?.crop ?? .full
+        if let meta = displayedClip?.metadata {
+            return VideoViewportGeometry.effectiveAspectRatio(
+                sourceWidth: meta.pixelWidth,
+                sourceHeight: meta.pixelHeight,
+                crop: activeCrop,
+                isEditingCrop: workspace.isEditingCrop
+            )
+        }
+        return 16.0 / 9.0
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let displayRect = VideoViewportGeometry.aspectFitRect(
+                in: geo.size,
+                aspectRatio: effectiveAspectRatio
+            )
+            VideoTextOverlayCanvasView(
+                trackState: workspace.timeline.textTrack,
+                currentTime: player.currentTimeSeconds,
+                selectedClipID: workspace.selectedTextClipID,
+                isInteractive: isInteractive,
+                videoDisplayRect: displayRect,
+                videoAspectRatio: effectiveAspectRatio,
+                onSelect: { id in
+                    if let id {
+                        workspace.selectTextClip(id: id)
+                    } else {
+                        workspace.clearTimelineSelection()
+                    }
+                },
+                onUpdateClip: { clip, commit in
+                    workspace.updateTextClip(clip, commitUndo: commit)
+                }
+            )
         }
     }
 }
