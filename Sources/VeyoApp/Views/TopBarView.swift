@@ -113,15 +113,41 @@ struct TopBarView: View {
             // Right: Mobile Handoff Badge, Data Folder, Import & Export
             HStack(spacing: 8) {
                 if let handoff = appState.lastMobileHandoff {
+                    let sourceIcon = handoff.sourcePlatform?.symbolName ?? "iphone.and.arrow.forward"
+                    let sourcePlatformName = handoff.sourcePlatform?.displayName
+                    let sourceSummary: String = {
+                        if let device = handoff.sourceDeviceName, !device.isEmpty {
+                            if let platform = sourcePlatformName {
+                                return "\(device) · \(platform)"
+                            }
+                            return device
+                        }
+                        if let platform = sourcePlatformName {
+                            return "\(platform) 同步 · \(handoff.totalUpdatedCount)"
+                        }
+                        return "手机接力 · \(handoff.totalUpdatedCount)"
+                    }()
                     Menu {
+                        if let device = handoff.sourceDeviceName, !device.isEmpty {
+                            if let platform = sourcePlatformName {
+                                Text("来源设备：\(device)（\(platform)）")
+                            } else {
+                                Text("来源设备：\(device)")
+                            }
+                        } else if let platform = sourcePlatformName {
+                            Text("来源平台：\(platform)")
+                        }
                         Text("来源相册：\(handoff.projectName)")
-                        Text("导入时间：\(handoff.importedAt.formatted(date: .abbreviated, time: .shortened))")
+                        Text("同步时间：\(handoff.importedAt.formatted(date: .abbreviated, time: .shortened))")
                         Text("已应用：照片 \(handoff.updatedPhotoCount)/\(handoff.matchedPhotoCount) · 视频 \(handoff.updatedVideoCount)/\(handoff.matchedVideoCount)")
                         if handoff.unmatchedCount > 0 {
                             Text("未匹配：\(handoff.unmatchedCount) 项")
                         }
                         Divider()
-                        Button("再次导入手机接力包…") {
+                        Button("局域网双向同步…") {
+                            appState.isLANSyncSheetPresented = true
+                        }
+                        Button("再次导入接力包…") {
                             appState.importHandoffPackViaPanel()
                         }
                         Button("返回相册主页") {
@@ -129,11 +155,12 @@ struct TopBarView: View {
                         }
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: "iphone.and.arrow.forward")
+                            Image(systemName: sourceIcon)
                                 .font(.system(size: 10, weight: .semibold))
-                            Text("手机接力 · \(handoff.totalUpdatedCount)")
+                            Text(sourceSummary)
                                 .font(.system(size: 11, weight: .semibold))
                                 .monospacedDigit()
+                                .lineLimit(1)
                         }
                         .foregroundColor(Color(red: 0.56, green: 0.92, blue: 0.68))
                         .padding(.horizontal, 8)
@@ -147,7 +174,7 @@ struct TopBarView: View {
                     }
                     .menuStyle(.borderlessButton)
                     .fixedSize()
-                    .help("最近手机接力：\(handoff.projectName)（已更新 \(handoff.totalUpdatedCount) 项）")
+                    .help("最近同步：\(sourceSummary) · \(handoff.projectName)（已更新 \(handoff.totalUpdatedCount) 项）")
                 }
 
                 if let workspaceDir = appState.workspaceDirectory {

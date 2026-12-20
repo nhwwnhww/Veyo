@@ -28,26 +28,34 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
     @Published var grade: VideoGradeSettings {
         didSet {
             if !suppressEditedAtTracking && oldValue != grade {
-                editedAt = Date()
+                let now = Date()
+                gradeUpdatedAt = now
+                editedAt = now
             }
         }
     }
     @Published var range: VideoClipRange {
         didSet {
             if !suppressEditedAtTracking && oldValue != range {
-                editedAt = Date()
+                let now = Date()
+                gradeUpdatedAt = now
+                editedAt = now
             }
         }
     }
     @Published var rating: Int {
         didSet {
             if !suppressEditedAtTracking && oldValue != rating {
-                editedAt = Date()
+                let now = Date()
+                ratingUpdatedAt = now
+                editedAt = now
             }
         }
     }
     @Published var flag: PickFlag
     var editedAt: Date?
+    var ratingUpdatedAt: Date?
+    var gradeUpdatedAt: Date?
     var suppressEditedAtTracking: Bool = false
 
     init(
@@ -91,6 +99,8 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
         self.rating = max(0, min(5, record.rating))
         self.flag = record.flag
         self.editedAt = record.editedAt
+        self.ratingUpdatedAt = record.ratingUpdatedAt
+        self.gradeUpdatedAt = record.gradeUpdatedAt
     }
 
     deinit {
@@ -183,7 +193,9 @@ final class VideoItem: ObservableObject, CatalogMediaItem {
             flag: flag,
             grade: grade,
             range: range,
-            editedAt: editedAt
+            editedAt: editedAt,
+            ratingUpdatedAt: ratingUpdatedAt,
+            gradeUpdatedAt: gradeUpdatedAt
         )
     }
 }

@@ -4,16 +4,62 @@ import Foundation
 // MARK: - Cross-Device Zero-Copy Handoff Package (.veyopack)
 
 public struct VeyoHandoffPack: Codable, Equatable, Sendable {
-    public static let currentSchemaVersion: Int = 1
+    public static let currentSchemaVersion: Int = 2
     public static let fileExtension: String = "veyopack"
 
     public var schemaVersion: Int
     public var exportedAt: Date
     public var sourceApp: String
     public var projectID: UUID
+    public var albumSyncID: UUID?
     public var projectName: String
     public var workflowMode: String
     public var items: [VeyoHandoffItem]
+
+    public var effectiveAlbumSyncID: UUID { albumSyncID ?? projectID }
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case exportedAt
+        case sourceApp
+        case projectID
+        case albumSyncID
+        case projectName
+        case workflowMode
+        case items
+    }
+
+    public init(
+        schemaVersion: Int = VeyoHandoffPack.currentSchemaVersion,
+        exportedAt: Date,
+        sourceApp: String,
+        projectID: UUID,
+        albumSyncID: UUID? = nil,
+        projectName: String,
+        workflowMode: String,
+        items: [VeyoHandoffItem]
+    ) {
+        self.schemaVersion = schemaVersion
+        self.exportedAt = exportedAt
+        self.sourceApp = sourceApp
+        self.projectID = projectID
+        self.albumSyncID = albumSyncID ?? projectID
+        self.projectName = projectName
+        self.workflowMode = workflowMode
+        self.items = items
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try container.decode(Int.self, forKey: .schemaVersion)
+        self.exportedAt = try container.decode(Date.self, forKey: .exportedAt)
+        self.sourceApp = try container.decode(String.self, forKey: .sourceApp)
+        self.projectID = try container.decode(UUID.self, forKey: .projectID)
+        self.albumSyncID = try container.decodeIfPresent(UUID.self, forKey: .albumSyncID) ?? self.projectID
+        self.projectName = try container.decode(String.self, forKey: .projectName)
+        self.workflowMode = try container.decode(String.self, forKey: .workflowMode)
+        self.items = try container.decode([VeyoHandoffItem].self, forKey: .items)
+    }
 
     public static func decode(from url: URL) throws -> VeyoHandoffPack {
         let data = try Data(contentsOf: url)
@@ -46,6 +92,9 @@ public struct VeyoHandoffItem: Codable, Equatable, Sendable {
     public var rating: Int
     public var isEdited: Bool
     public var editedAt: Date?
+    public var ratingUpdatedAt: Date?
+    public var gradeUpdatedAt: Date?
+    public var lastModifiedByDeviceID: String?
     public var photoGrade: HandoffPhotoGrade?
     public var videoGrade: HandoffVideoGrade?
 
@@ -57,6 +106,9 @@ public struct VeyoHandoffItem: Codable, Equatable, Sendable {
         rating: Int,
         isEdited: Bool,
         editedAt: Date? = nil,
+        ratingUpdatedAt: Date? = nil,
+        gradeUpdatedAt: Date? = nil,
+        lastModifiedByDeviceID: String? = nil,
         photoGrade: HandoffPhotoGrade?,
         videoGrade: HandoffVideoGrade?
     ) {
@@ -67,6 +119,9 @@ public struct VeyoHandoffItem: Codable, Equatable, Sendable {
         self.rating = rating
         self.isEdited = isEdited
         self.editedAt = editedAt
+        self.ratingUpdatedAt = ratingUpdatedAt
+        self.gradeUpdatedAt = gradeUpdatedAt
+        self.lastModifiedByDeviceID = lastModifiedByDeviceID
         self.photoGrade = photoGrade
         self.videoGrade = videoGrade
     }
@@ -189,7 +244,7 @@ public enum HandoffMergePolicy: String, CaseIterable, Identifiable, Sendable {
 
     public var subtitle: String {
         switch self {
-        case .newestWins: "逐张对比修改时间：哪端改得更新就保留哪端，未编辑端自动补齐"
+        case .newestWins: "字段级对比修改时间：星标与调色按各自时间戳独立无冲突合并，哪端更新保留哪端"
         case .fillUneditedOnly: "保留你已在 Mac 上精修过的素材，仅补全未编辑的调色与评分"
         case .ratingsOnly: "不改动任何调色参数，只把手机挑片的星标同步进来"
         case .overwriteAll: "以手机接力包为准，覆盖所有已匹配照片/视频的参数与星标（支持 ⌘Z 撤销）"
@@ -247,6 +302,25 @@ public struct HandoffPreviewReport: Sendable {
 }
 
 public enum VeyoHandoffMatcher {
+    /// Compares field-level modification timestamps for conflict-free cross-device merging.
+    public static func shouldIncomingFieldWin(
+        incomingHasValue: Bool,
+        incomingUpdatedAt: Date?,
+        localHasValue: Bool,
+        localUpdatedAt: Date?
+    ) -> Bool {
+        if let incomingDate = incomingUpdatedAt, let localDate = localUpdatedAt {
+            return incomingDate.timeIntervalSince(localDate) > 0.5
+        }
+        if incomingUpdatedAt != nil && localUpdatedAt == nil {
+            return true
+        }
+        if incomingUpdatedAt == nil && localUpdatedAt != nil {
+            return false
+        }
+        return !localHasValue && incomingHasValue
+    }
+
     public static func preview(
         pack: VeyoHandoffPack,
         photos: [HandoffCatalogCandidate],
@@ -648,13 +722,28 @@ public struct DesktopHandoffPhotoInput: Sendable {
     public let rating: Int
     public let settings: EditSettings
     public let editedAt: Date?
+    public let ratingUpdatedAt: Date?
+    public let gradeUpdatedAt: Date?
+    public let lastModifiedByDeviceID: String?
 
-    public init(filename: String, fileSizeBytes: Int64?, rating: Int, settings: EditSettings, editedAt: Date? = nil) {
+    public init(
+        filename: String,
+        fileSizeBytes: Int64?,
+        rating: Int,
+        settings: EditSettings,
+        editedAt: Date? = nil,
+        ratingUpdatedAt: Date? = nil,
+        gradeUpdatedAt: Date? = nil,
+        lastModifiedByDeviceID: String? = nil
+    ) {
         self.filename = filename
         self.fileSizeBytes = fileSizeBytes
         self.rating = rating
         self.settings = settings
         self.editedAt = editedAt
+        self.ratingUpdatedAt = ratingUpdatedAt
+        self.gradeUpdatedAt = gradeUpdatedAt
+        self.lastModifiedByDeviceID = lastModifiedByDeviceID
     }
 }
 
@@ -664,13 +753,28 @@ public struct DesktopHandoffVideoInput: Sendable {
     public let rating: Int
     public let grade: VideoGradeSettings
     public let editedAt: Date?
+    public let ratingUpdatedAt: Date?
+    public let gradeUpdatedAt: Date?
+    public let lastModifiedByDeviceID: String?
 
-    public init(filename: String, fileSizeBytes: Int64?, rating: Int, grade: VideoGradeSettings, editedAt: Date? = nil) {
+    public init(
+        filename: String,
+        fileSizeBytes: Int64?,
+        rating: Int,
+        grade: VideoGradeSettings,
+        editedAt: Date? = nil,
+        ratingUpdatedAt: Date? = nil,
+        gradeUpdatedAt: Date? = nil,
+        lastModifiedByDeviceID: String? = nil
+    ) {
         self.filename = filename
         self.fileSizeBytes = fileSizeBytes
         self.rating = rating
         self.grade = grade
         self.editedAt = editedAt
+        self.ratingUpdatedAt = ratingUpdatedAt
+        self.gradeUpdatedAt = gradeUpdatedAt
+        self.lastModifiedByDeviceID = lastModifiedByDeviceID
     }
 }
 
@@ -693,6 +797,8 @@ extension VeyoHandoffPack {
 
     public static func buildFromDesktop(
         projectID: UUID = UUID(),
+        albumSyncID: UUID? = nil,
+        deviceID: String? = nil,
         projectName: String,
         photos: [DesktopHandoffPhotoInput],
         videos: [DesktopHandoffVideoInput]
@@ -703,6 +809,10 @@ extension VeyoHandoffPack {
         for photo in photos {
             let s = photo.settings
             let photoGrade = VeyoHandoffMapper.makePhotoGrade(from: s)
+            let effectiveRatingAt = photo.ratingUpdatedAt ?? (photo.rating > 0 ? photo.editedAt : nil)
+            let effectiveGradeAt = photo.gradeUpdatedAt ?? (!s.isDefault ? photo.editedAt : nil)
+            let effectiveEditedAt = [photo.editedAt, effectiveRatingAt, effectiveGradeAt].compactMap { $0 }.max()
+            let modifierDeviceID = photo.lastModifiedByDeviceID ?? (effectiveEditedAt != nil ? deviceID : nil)
 
             items.append(VeyoHandoffItem(
                 assetType: "photo",
@@ -711,7 +821,10 @@ extension VeyoHandoffPack {
                 fileSizeBytes: photo.fileSizeBytes,
                 rating: photo.rating,
                 isEdited: !s.isDefault || photo.rating > 0,
-                editedAt: photo.editedAt,
+                editedAt: effectiveEditedAt,
+                ratingUpdatedAt: effectiveRatingAt,
+                gradeUpdatedAt: effectiveGradeAt,
+                lastModifiedByDeviceID: modifierDeviceID,
                 photoGrade: photoGrade,
                 videoGrade: nil
             ))
@@ -740,6 +853,11 @@ extension VeyoHandoffPack {
                 trimEndSeconds: nil,
                 lookPresetID: nil
             )
+            let effectiveRatingAt = video.ratingUpdatedAt ?? (video.rating > 0 ? video.editedAt : nil)
+            let effectiveGradeAt = video.gradeUpdatedAt ?? (!g.isDefault ? video.editedAt : nil)
+            let effectiveEditedAt = [video.editedAt, effectiveRatingAt, effectiveGradeAt].compactMap { $0 }.max()
+            let modifierDeviceID = video.lastModifiedByDeviceID ?? (effectiveEditedAt != nil ? deviceID : nil)
+
             items.append(VeyoHandoffItem(
                 assetType: "video",
                 filename: video.filename,
@@ -747,7 +865,10 @@ extension VeyoHandoffPack {
                 fileSizeBytes: video.fileSizeBytes,
                 rating: video.rating,
                 isEdited: !g.isDefault || video.rating > 0,
-                editedAt: video.editedAt,
+                editedAt: effectiveEditedAt,
+                ratingUpdatedAt: effectiveRatingAt,
+                gradeUpdatedAt: effectiveGradeAt,
+                lastModifiedByDeviceID: modifierDeviceID,
                 photoGrade: nil,
                 videoGrade: videoGrade
             ))
@@ -758,6 +879,7 @@ extension VeyoHandoffPack {
             exportedAt: Date(),
             sourceApp: "VeyoDesktop",
             projectID: projectID,
+            albumSyncID: albumSyncID ?? projectID,
             projectName: projectName,
             workflowMode: videos.isEmpty ? "photo" : "video",
             items: items

@@ -434,6 +434,7 @@ final class AppState: ObservableObject {
     @Published var pendingHandoffPack: VeyoHandoffPack?
     @Published var pendingHandoffSourcePeerID: String?
     @Published var pendingHandoffSourcePeerName: String?
+    @Published var pendingHandoffSourcePlatform: LANSyncPlatform?
     @Published var isScanningHandoffVolumes: Bool = false
     @Published var handoffVolumeScanResult: HandoffVolumeScanResult?
     @Published var isCloningHandoffProject: Bool = false
@@ -521,6 +522,7 @@ final class AppState: ObservableObject {
     @Published var projectCoverThumbnails: [String: CGImage] = [:]
     @Published var lastMobileHandoff: MobileHandoffRecord?
     @Published var linkedMobileProjectID: UUID?
+    @Published var albumSyncID: UUID?
     @Published var lastBidirectionalSyncAt: Date?
     private var isApplyingRemoteSync: Bool = false
     private var recentProjectsRefreshTask: Task<Void, Never>?
@@ -1378,6 +1380,7 @@ final class AppState: ObservableObject {
                 self.thumbnailSize = 180
                 self.lastMobileHandoff = nil
                 self.linkedMobileProjectID = nil
+                self.albumSyncID = UUID()
                 self.lastBidirectionalSyncAt = nil
                 if let restartSession = self.pendingRestartSession {
                     self.pendingRestartSession = nil
@@ -1400,6 +1403,7 @@ final class AppState: ObservableObject {
                 self.mediaMode = .photo
                 self.lastMobileHandoff = nil
                 self.linkedMobileProjectID = nil
+                self.albumSyncID = UUID()
                 self.lastBidirectionalSyncAt = nil
                 self.showToast("Failed to load catalog: \(message)")
 
@@ -1408,6 +1412,7 @@ final class AppState: ObservableObject {
                 self.pendingRestartSession = nil
                 self.lastMobileHandoff = doc.lastMobileHandoff
                 self.linkedMobileProjectID = doc.linkedMobileProjectID
+                self.albumSyncID = doc.albumSyncID ?? doc.linkedMobileProjectID ?? UUID()
                 self.lastBidirectionalSyncAt = doc.lastBidirectionalSyncAt
 
                 self.thumbnailSize = LibraryThumbnailZoom.clamped(doc.filterState.thumbnailSize)
@@ -1852,6 +1857,7 @@ final class AppState: ObservableObject {
                 self.pendingHandoffPack = pack
                 self.pendingHandoffSourcePeerID = nil
                 self.pendingHandoffSourcePeerName = nil
+                self.pendingHandoffSourcePlatform = Self.inferredPlatform(fromSourceApp: pack.sourceApp)
                 self.rebuildPendingHandoffReport()
                 self.isHandoffImportSheetPresented = true
                 self.scanExternalVolumesForPendingHandoff()
@@ -1860,10 +1866,44 @@ final class AppState: ObservableObject {
         }
     }
 
-    func receiveHandoffPackFromLAN(_ pack: VeyoHandoffPack, peerName: String, peerID: String?, allowAutoMergeIfLinked: Bool = true) {
+    func ensureAlbumSyncID() -> UUID {
+        if let albumSyncID {
+            return albumSyncID
+        }
+        let generated = linkedMobileProjectID ?? UUID()
+        albumSyncID = generated
+        if !isRestoringCatalog && hasValidWorkspaceDirectory {
+            scheduleCatalogSave()
+        }
+        return generated
+    }
+
+    private static func inferredPlatform(fromSourceApp sourceApp: String?) -> LANSyncPlatform? {
+        guard let normalized = sourceApp?.lowercased(), !normalized.isEmpty else { return nil }
+        if normalized.contains("windows") || normalized.contains("win") {
+            return .windows
+        }
+        if normalized.contains("mobile") || normalized.contains("ios") || normalized.contains("iphone") {
+            return .iOS
+        }
+        if normalized.contains("desktop") || normalized.contains("mac") {
+            return .macOS
+        }
+        return nil
+    }
+
+    func receiveHandoffPackFromLAN(
+        _ pack: VeyoHandoffPack,
+        peerName: String,
+        peerID: String?,
+        peerPlatform: LANSyncPlatform? = nil,
+        allowAutoMergeIfLinked: Bool = true
+    ) {
+        let resolvedPlatform = peerPlatform ?? Self.inferredPlatform(fromSourceApp: pack.sourceApp)
         let isSameProjectOpen: Bool = {
             guard hasValidWorkspaceDirectory else { return false }
-            if linkedMobileProjectID == pack.projectID { return true }
+            if let albumSyncID, albumSyncID == pack.effectiveAlbumSyncID { return true }
+            if linkedMobileProjectID == pack.projectID || linkedMobileProjectID == pack.effectiveAlbumSyncID { return true }
             if let dirName = workspaceDirectory?.lastPathComponent,
                dirName.caseInsensitiveCompare(pack.projectName) == .orderedSame {
                 return true
@@ -1874,7 +1914,11 @@ final class AppState: ObservableObject {
         if allowAutoMergeIfLinked, isSameProjectOpen {
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                let result = await self.applyBidirectionalMergeFromMobilePack(pack)
+                let result = await self.applyBidirectionalMergeFromMobilePack(
+                    pack,
+                    sourceDeviceName: peerName,
+                    sourcePlatform: resolvedPlatform
+                )
                 let updated = result.updatedPhotos + result.updatedVideos
                 if updated > 0 || result.linkedFromUSB > 0 {
                     var parts: [String] = []
@@ -1889,6 +1933,7 @@ final class AppState: ObservableObject {
         pendingHandoffPack = pack
         pendingHandoffSourcePeerID = peerID
         pendingHandoffSourcePeerName = peerName
+        pendingHandoffSourcePlatform = resolvedPlatform
         rebuildPendingHandoffReport()
         isLANSyncSheetPresented = false
         isHandoffImportSheetPresented = true
@@ -2355,6 +2400,7 @@ final class AppState: ObservableObject {
         pendingHandoffPack = nil
         pendingHandoffSourcePeerID = nil
         pendingHandoffSourcePeerName = nil
+        pendingHandoffSourcePlatform = nil
         isScanningHandoffVolumes = false
         handoffVolumeScanResult = nil
         isCloningHandoffProject = false
@@ -2393,7 +2439,9 @@ final class AppState: ObservableObject {
     private func applyHandoffReport(
         _ report: HandoffPreviewReport,
         pack: VeyoHandoffPack?,
-        policy: HandoffMergePolicy
+        policy: HandoffMergePolicy,
+        sourceDeviceName: String? = nil,
+        sourcePlatform: LANSyncPlatform? = nil
     ) -> (updatedPhotos: Int, updatedVideos: Int) {
         isApplyingRemoteSync = true
         lanSync.suppressAutoPush(for: 2.0)
@@ -2402,7 +2450,8 @@ final class AppState: ObservableObject {
         var updatedVideoCount = 0
         var activePhotoAffected = false
         var activeVideoAffected = false
-        let historyLabel = "Mobile Sync: \(report.projectName)"
+        let resolvedPlatform = sourcePlatform ?? Self.inferredPlatform(fromSourceApp: pack?.sourceApp ?? report.sourceApp)
+        let historyLabel = "Sync: \(sourceDeviceName ?? resolvedPlatform?.displayName ?? report.projectName)"
 
         let photosByID = Dictionary(uniqueKeysWithValues: photos.map { ($0.id, $0) })
         for match in report.matchedPhotos {
@@ -2410,37 +2459,72 @@ final class AppState: ObservableObject {
             if policy == .fillUneditedOnly && match.isTargetEdited {
                 continue
             }
-            if policy == .newestWins,
-               !Self.shouldIncomingWin(
-                   incomingItem: match.item,
-                   incomingExportedAt: report.exportedAt,
-                   localIsEdited: match.isTargetEdited,
-                   localEditedAt: photo.editedAt
-               ) {
+
+            let hasExplicitRatingTs = match.item.ratingUpdatedAt != nil
+            let hasExplicitGradeTs = match.item.gradeUpdatedAt != nil
+            let isLegacyItem = !hasExplicitRatingTs && !hasExplicitGradeTs
+            let mappedFromDefault = match.item.photoGrade.map { VeyoHandoffMapper.applyPhotoGrade($0, to: .default) }
+            let incomingHasNonDefaultGrade = mappedFromDefault.map { !$0.isDefault } ?? false
+            let incomingRatingAt = match.item.ratingUpdatedAt ?? (isLegacyItem && match.item.rating > 0 ? match.item.editedAt : nil)
+            let incomingGradeAt = match.item.gradeUpdatedAt ?? (isLegacyItem && incomingHasNonDefaultGrade ? match.item.editedAt : nil)
+            let incomingHasRating = hasExplicitRatingTs || match.item.rating > 0
+            let incomingHasGrade = hasExplicitGradeTs || incomingHasNonDefaultGrade
+            let localRatingAt = photo.ratingUpdatedAt ?? (photo.rating > 0 ? photo.editedAt : nil)
+            let localGradeAt = photo.gradeUpdatedAt ?? (!photo.settings.isDefault ? photo.editedAt : nil)
+            let localHasRating = photo.rating > 0 || photo.ratingUpdatedAt != nil
+            let localHasGrade = !photo.settings.isDefault || photo.gradeUpdatedAt != nil
+
+            let shouldApplyRating: Bool
+            let shouldApplyGrade: Bool
+            switch policy {
+            case .newestWins:
+                shouldApplyRating = VeyoHandoffMatcher.shouldIncomingFieldWin(
+                    incomingHasValue: incomingHasRating,
+                    incomingUpdatedAt: incomingRatingAt,
+                    localHasValue: localHasRating,
+                    localUpdatedAt: localRatingAt
+                )
+                shouldApplyGrade = match.item.photoGrade != nil && VeyoHandoffMatcher.shouldIncomingFieldWin(
+                    incomingHasValue: incomingHasGrade,
+                    incomingUpdatedAt: incomingGradeAt,
+                    localHasValue: localHasGrade,
+                    localUpdatedAt: localGradeAt
+                )
+            case .fillUneditedOnly:
+                shouldApplyRating = match.item.rating > 0
+                shouldApplyGrade = match.item.photoGrade != nil
+            case .ratingsOnly:
+                shouldApplyRating = match.item.rating > 0 || hasExplicitRatingTs
+                shouldApplyGrade = false
+            case .overwriteAll:
+                shouldApplyRating = true
+                shouldApplyGrade = match.item.photoGrade != nil
+            }
+
+            if !shouldApplyRating && !shouldApplyGrade {
                 continue
             }
 
-            let syncedTimestamp = match.item.editedAt ?? report.exportedAt
             var changed = false
             photo.suppressEditedAtTracking = true
             defer { photo.suppressEditedAtTracking = false }
 
-            if match.item.rating > 0 || policy == .overwriteAll || policy == .newestWins {
-                if photo.rating != match.item.rating {
-                    photo.rating = match.item.rating
-                    changed = true
-                }
+            if shouldApplyRating && photo.rating != match.item.rating {
+                photo.rating = match.item.rating
+                photo.ratingUpdatedAt = incomingRatingAt ?? match.item.editedAt ?? report.exportedAt
+                changed = true
             }
-            if policy != .ratingsOnly, let mobileGrade = match.item.photoGrade {
+            if shouldApplyGrade, let mobileGrade = match.item.photoGrade {
                 let mapped = VeyoHandoffMapper.applyPhotoGrade(mobileGrade, to: photo.settings)
                 if mapped != photo.settings {
                     photo.settings = mapped
                     photo.recordHistory(label: historyLabel, newSettings: mapped)
+                    photo.gradeUpdatedAt = incomingGradeAt ?? match.item.editedAt ?? report.exportedAt
                     changed = true
                 }
             }
             if changed {
-                photo.editedAt = syncedTimestamp
+                photo.editedAt = [photo.editedAt, photo.ratingUpdatedAt, photo.gradeUpdatedAt].compactMap { $0 }.max()
                 updatedPhotoCount += 1
                 scheduleSidecarSave(for: photo)
                 if photo.id == activePhotoID {
@@ -2458,32 +2542,74 @@ final class AppState: ObservableObject {
             if policy == .fillUneditedOnly && match.isTargetEdited {
                 continue
             }
-            if policy == .newestWins,
-               !Self.shouldIncomingWin(
-                   incomingItem: match.item,
-                   incomingExportedAt: report.exportedAt,
-                   localIsEdited: match.isTargetEdited,
-                   localEditedAt: video.editedAt
-               ) {
+
+            let hasExplicitRatingTs = match.item.ratingUpdatedAt != nil
+            let hasExplicitGradeTs = match.item.gradeUpdatedAt != nil
+            let isLegacyItem = !hasExplicitRatingTs && !hasExplicitGradeTs
+            let mappedGradeFromDefault = match.item.videoGrade.map { VeyoHandoffMapper.applyVideoGrade($0, to: .default) }
+            let mappedRangeFromIncoming = match.item.videoGrade.map {
+                VeyoHandoffMapper.makeVideoClipRange(
+                    trimStartSeconds: $0.trimStartSeconds,
+                    trimEndSeconds: $0.trimEndSeconds
+                )
+            }
+            let incomingHasNonDefaultGrade = (mappedGradeFromDefault.map { !$0.isDefault } ?? false)
+                || (mappedRangeFromIncoming.map { $0 != .full } ?? false)
+            let incomingRatingAt = match.item.ratingUpdatedAt ?? (isLegacyItem && match.item.rating > 0 ? match.item.editedAt : nil)
+            let incomingGradeAt = match.item.gradeUpdatedAt ?? (isLegacyItem && incomingHasNonDefaultGrade ? match.item.editedAt : nil)
+            let incomingHasRating = hasExplicitRatingTs || match.item.rating > 0
+            let incomingHasGrade = hasExplicitGradeTs || incomingHasNonDefaultGrade
+            let localRatingAt = video.ratingUpdatedAt ?? (video.rating > 0 ? video.editedAt : nil)
+            let localGradeAt = video.gradeUpdatedAt ?? ((!video.grade.isDefault || video.range != .full) ? video.editedAt : nil)
+            let localHasRating = video.rating > 0 || video.ratingUpdatedAt != nil
+            let localHasGrade = !video.grade.isDefault || video.range != .full || video.gradeUpdatedAt != nil
+
+            let shouldApplyRating: Bool
+            let shouldApplyGrade: Bool
+            switch policy {
+            case .newestWins:
+                shouldApplyRating = VeyoHandoffMatcher.shouldIncomingFieldWin(
+                    incomingHasValue: incomingHasRating,
+                    incomingUpdatedAt: incomingRatingAt,
+                    localHasValue: localHasRating,
+                    localUpdatedAt: localRatingAt
+                )
+                shouldApplyGrade = match.item.videoGrade != nil && VeyoHandoffMatcher.shouldIncomingFieldWin(
+                    incomingHasValue: incomingHasGrade,
+                    incomingUpdatedAt: incomingGradeAt,
+                    localHasValue: localHasGrade,
+                    localUpdatedAt: localGradeAt
+                )
+            case .fillUneditedOnly:
+                shouldApplyRating = match.item.rating > 0
+                shouldApplyGrade = match.item.videoGrade != nil
+            case .ratingsOnly:
+                shouldApplyRating = match.item.rating > 0 || hasExplicitRatingTs
+                shouldApplyGrade = false
+            case .overwriteAll:
+                shouldApplyRating = true
+                shouldApplyGrade = match.item.videoGrade != nil
+            }
+
+            if !shouldApplyRating && !shouldApplyGrade {
                 continue
             }
 
-            let syncedTimestamp = match.item.editedAt ?? report.exportedAt
             var changed = false
             video.suppressEditedAtTracking = true
             defer { video.suppressEditedAtTracking = false }
 
-            if match.item.rating > 0 || policy == .overwriteAll || policy == .newestWins {
-                if video.rating != match.item.rating {
-                    video.rating = match.item.rating
-                    changed = true
-                }
+            if shouldApplyRating && video.rating != match.item.rating {
+                video.rating = match.item.rating
+                video.ratingUpdatedAt = incomingRatingAt ?? match.item.editedAt ?? report.exportedAt
+                changed = true
             }
-            if policy != .ratingsOnly, let mobileGrade = match.item.videoGrade {
+            if shouldApplyGrade, let mobileGrade = match.item.videoGrade {
+                var gradeChanged = false
                 let mappedGrade = VeyoHandoffMapper.applyVideoGrade(mobileGrade, to: video.grade)
                 if mappedGrade != video.grade {
                     video.grade = mappedGrade
-                    changed = true
+                    gradeChanged = true
                     for idx in updatedTimelineClips.indices where updatedTimelineClips[idx].sourceVideoID == video.id {
                         updatedTimelineClips[idx].grade = mappedGrade
                         timelineChanged = true
@@ -2495,11 +2621,15 @@ final class AppState: ObservableObject {
                 )
                 if mappedRange != video.range {
                     video.range = mappedRange
+                    gradeChanged = true
+                }
+                if gradeChanged {
+                    video.gradeUpdatedAt = incomingGradeAt ?? match.item.editedAt ?? report.exportedAt
                     changed = true
                 }
             }
             if changed {
-                video.editedAt = syncedTimestamp
+                video.editedAt = [video.editedAt, video.ratingUpdatedAt, video.gradeUpdatedAt].compactMap { $0 }.max()
                 updatedVideoCount += 1
                 if video.id == videoWorkspace.activeVideoID {
                     activeVideoAffected = true
@@ -2512,6 +2642,7 @@ final class AppState: ObservableObject {
         }
 
         if let pack {
+            self.albumSyncID = pack.effectiveAlbumSyncID
             self.linkedMobileProjectID = pack.projectID
         }
 
@@ -2528,7 +2659,7 @@ final class AppState: ObservableObject {
             }
         }
 
-        if report.matchedPhotos.count + report.matchedVideos.count > 0 {
+        if report.matchedPhotos.count + report.matchedVideos.count > 0 || sourceDeviceName != nil {
             self.lastMobileHandoff = MobileHandoffRecord(
                 projectName: report.projectName,
                 importedAt: Date(),
@@ -2537,7 +2668,9 @@ final class AppState: ObservableObject {
                 updatedPhotoCount: updatedPhotoCount,
                 updatedVideoCount: updatedVideoCount,
                 unmatchedCount: report.unmatchedFilenames.count + report.ambiguousFilenames.count,
-                policyRawValue: policy.rawValue
+                policyRawValue: policy.rawValue,
+                sourceDeviceName: sourceDeviceName,
+                sourcePlatform: resolvedPlatform
             )
             scheduleCatalogSave()
             syncCurrentWorkspaceToRecentProjects()
@@ -2546,7 +2679,11 @@ final class AppState: ObservableObject {
         return (updatedPhotoCount, updatedVideoCount)
     }
 
-    func applyBidirectionalMergeFromMobilePack(_ pack: VeyoHandoffPack) async -> (linkedFromUSB: Int, updatedPhotos: Int, updatedVideos: Int) {
+    func applyBidirectionalMergeFromMobilePack(
+        _ pack: VeyoHandoffPack,
+        sourceDeviceName: String? = nil,
+        sourcePlatform: LANSyncPlatform? = nil
+    ) async -> (linkedFromUSB: Int, updatedPhotos: Int, updatedVideos: Int) {
         guard hasValidWorkspaceDirectory else { return (0, 0, 0) }
         await catalogLoadTask?.value
 
@@ -2566,7 +2703,14 @@ final class AppState: ObservableObject {
             }
         }
 
-        let applied = applyHandoffReport(report, pack: pack, policy: .newestWins)
+        let applied = applyHandoffReport(
+            report,
+            pack: pack,
+            policy: .newestWins,
+            sourceDeviceName: sourceDeviceName,
+            sourcePlatform: sourcePlatform ?? Self.inferredPlatform(fromSourceApp: pack.sourceApp)
+        )
+        self.albumSyncID = pack.effectiveAlbumSyncID
         self.linkedMobileProjectID = pack.projectID
         self.lastBidirectionalSyncAt = Date()
         scheduleCatalogSave()
@@ -2579,7 +2723,15 @@ final class AppState: ObservableObject {
             return
         }
         let pack = pendingHandoffPack
-        let applied = applyHandoffReport(report, pack: pack, policy: policy)
+        let sourcePeerName = pendingHandoffSourcePeerName
+        let sourcePlatform = pendingHandoffSourcePlatform ?? Self.inferredPlatform(fromSourceApp: pack?.sourceApp)
+        let applied = applyHandoffReport(
+            report,
+            pack: pack,
+            policy: policy,
+            sourceDeviceName: sourcePeerName,
+            sourcePlatform: sourcePlatform
+        )
         let updatedPhotoCount = applied.updatedPhotos
         let updatedVideoCount = applied.updatedVideos
 
@@ -2603,7 +2755,15 @@ final class AppState: ObservableObject {
             var parts: [String] = []
             if updatedPhotoCount > 0 { parts.append("\(updatedPhotoCount) 张照片") }
             if updatedVideoCount > 0 { parts.append("\(updatedVideoCount) 段视频") }
-            showToast("已导入手机接力包：更新 \(parts.joined(separator: "、"))")
+            let sourceLabel: String
+            if let sourcePeerName {
+                sourceLabel = "来自 \(sourcePeerName)"
+            } else if let sourcePlatform {
+                sourceLabel = "来自 \(sourcePlatform.displayName)"
+            } else {
+                sourceLabel = "已导入接力包"
+            }
+            showToast("\(sourceLabel)：更新 \(parts.joined(separator: "、"))")
         }
     }
 
@@ -5513,6 +5673,7 @@ final class AppState: ObservableObject {
             timeline: videoWorkspace.timeline,
             lastMobileHandoff: lastMobileHandoff,
             linkedMobileProjectID: linkedMobileProjectID,
+            albumSyncID: albumSyncID ?? linkedMobileProjectID ?? UUID(),
             lastBidirectionalSyncAt: lastBidirectionalSyncAt
         )
     }

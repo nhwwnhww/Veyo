@@ -47,19 +47,25 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
     @Published var settings: EditSettings {
         didSet {
             if !suppressEditedAtTracking && oldValue != settings {
-                editedAt = Date()
+                let now = Date()
+                gradeUpdatedAt = now
+                editedAt = now
             }
         }
     }
     @Published var rating: Int {
         didSet {
             if !suppressEditedAtTracking && oldValue != rating {
-                editedAt = Date()
+                let now = Date()
+                ratingUpdatedAt = now
+                editedAt = now
             }
         }
     }
     @Published var flag: PickFlag
     var editedAt: Date?
+    var ratingUpdatedAt: Date?
+    var gradeUpdatedAt: Date?
     var suppressEditedAtTracking: Bool = false
 
     @Published var history: [EditHistoryEntry]
@@ -112,6 +118,8 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
         self.rating = max(0, min(5, record.rating))
         self.flag = record.flag
         self.editedAt = record.editedAt
+        self.ratingUpdatedAt = record.ratingUpdatedAt
+        self.gradeUpdatedAt = record.gradeUpdatedAt
         self.history = [
             EditHistoryEntry(label: "Opened", settings: record.settings, timestamp: Date())
         ]
@@ -181,7 +189,9 @@ final class PhotoItem: ObservableObject, CatalogMediaItem {
             rating: rating,
             flag: flag,
             settings: settings,
-            editedAt: editedAt
+            editedAt: editedAt,
+            ratingUpdatedAt: ratingUpdatedAt,
+            gradeUpdatedAt: gradeUpdatedAt
         )
     }
 

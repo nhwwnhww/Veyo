@@ -97,6 +97,8 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
     public var flag: PickFlag
     public var settings: EditSettings
     public var editedAt: Date?
+    public var ratingUpdatedAt: Date?
+    public var gradeUpdatedAt: Date?
 
     public init(
         id: UUID = UUID(),
@@ -109,7 +111,9 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         rating: Int = 0,
         flag: PickFlag = .none,
         settings: EditSettings = .default,
-        editedAt: Date? = nil
+        editedAt: Date? = nil,
+        ratingUpdatedAt: Date? = nil,
+        gradeUpdatedAt: Date? = nil
     ) {
         self.id = id
         self.originalPath = originalPath
@@ -122,6 +126,8 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         self.flag = flag
         self.settings = settings
         self.editedAt = editedAt
+        self.ratingUpdatedAt = ratingUpdatedAt
+        self.gradeUpdatedAt = gradeUpdatedAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -137,6 +143,8 @@ public struct CatalogPhotoRecord: Codable, Identifiable, Equatable, Sendable {
         self.flag = try container.decodeIfPresent(PickFlag.self, forKey: .flag) ?? .none
         self.settings = try container.decodeIfPresent(EditSettings.self, forKey: .settings) ?? .default
         self.editedAt = try container.decodeIfPresent(Date.self, forKey: .editedAt)
+        self.ratingUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .ratingUpdatedAt)
+        self.gradeUpdatedAt = try container.decodeIfPresent(Date.self, forKey: .gradeUpdatedAt)
     }
 }
 
@@ -164,6 +172,8 @@ public struct MobileHandoffRecord: Codable, Equatable, Sendable {
     public var updatedVideoCount: Int
     public var unmatchedCount: Int
     public var policyRawValue: String
+    public var sourceDeviceName: String?
+    public var sourcePlatform: LANSyncPlatform?
 
     public init(
         projectName: String,
@@ -173,7 +183,9 @@ public struct MobileHandoffRecord: Codable, Equatable, Sendable {
         updatedPhotoCount: Int,
         updatedVideoCount: Int,
         unmatchedCount: Int,
-        policyRawValue: String
+        policyRawValue: String,
+        sourceDeviceName: String? = nil,
+        sourcePlatform: LANSyncPlatform? = nil
     ) {
         self.projectName = projectName
         self.importedAt = importedAt
@@ -183,6 +195,8 @@ public struct MobileHandoffRecord: Codable, Equatable, Sendable {
         self.updatedVideoCount = updatedVideoCount
         self.unmatchedCount = unmatchedCount
         self.policyRawValue = policyRawValue
+        self.sourceDeviceName = sourceDeviceName
+        self.sourcePlatform = sourcePlatform
     }
 
     public var totalMatchedCount: Int {
@@ -209,6 +223,8 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
     public var lastMobileHandoff: MobileHandoffRecord?
     /// Bound mobile project UUID for one-click bidirectional LAN sync.
     public var linkedMobileProjectID: UUID?
+    /// Persistent cross-device album identity preserved across renames and drive moves (LAN sync v2).
+    public var albumSyncID: UUID?
     /// Timestamp of the latest completed bidirectional LAN sync.
     public var lastBidirectionalSyncAt: Date?
 
@@ -224,6 +240,7 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         timeline: VideoTimelineSequence = VideoTimelineSequence(),
         lastMobileHandoff: MobileHandoffRecord? = nil,
         linkedMobileProjectID: UUID? = nil,
+        albumSyncID: UUID? = nil,
         lastBidirectionalSyncAt: Date? = nil
     ) {
         self.version = version
@@ -237,6 +254,7 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         self.timeline = timeline
         self.lastMobileHandoff = lastMobileHandoff
         self.linkedMobileProjectID = linkedMobileProjectID
+        self.albumSyncID = albumSyncID
         self.lastBidirectionalSyncAt = lastBidirectionalSyncAt
     }
 
@@ -253,6 +271,7 @@ public struct CatalogDocument: Codable, Equatable, Sendable {
         self.timeline = try container.decodeIfPresent(VideoTimelineSequence.self, forKey: .timeline) ?? VideoTimelineSequence()
         self.lastMobileHandoff = try container.decodeIfPresent(MobileHandoffRecord.self, forKey: .lastMobileHandoff)
         self.linkedMobileProjectID = try container.decodeIfPresent(UUID.self, forKey: .linkedMobileProjectID)
+        self.albumSyncID = try container.decodeIfPresent(UUID.self, forKey: .albumSyncID)
         self.lastBidirectionalSyncAt = try container.decodeIfPresent(Date.self, forKey: .lastBidirectionalSyncAt)
     }
 }
@@ -298,6 +317,9 @@ public enum CatalogStore {
     public static func save(_ document: CatalogDocument, to baseDirectory: URL) throws {
         try prepareCatalogDirectory(baseDirectory)
         var doc = document
+        if doc.albumSyncID == nil {
+            doc.albumSyncID = doc.linkedMobileProjectID ?? UUID()
+        }
         doc.updatedAt = Date()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

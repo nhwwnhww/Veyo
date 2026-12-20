@@ -114,10 +114,10 @@ struct LANSyncSheet: View {
                     .foregroundColor(DevelopTheme.accent)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text("局域网双向同步 (Veyo LAN Sync)")
+                Text("局域网双向同步 (Veyo LAN Sync v2)")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(DevelopTheme.labelPrimary)
-                Text("同 Wi-Fi 或个人热点下自动发现 iPhone，无需 AirDrop 即可同步相册索引、星级调色与原片。")
+                Text("同 Wi-Fi 下自动发现 iPhone、Windows 与 Mac，支持字段级无冲突合并相册索引、星级调色与预设。")
                     .font(.system(size: 12))
                     .foregroundColor(DevelopTheme.labelSecondary)
             }
@@ -130,10 +130,10 @@ struct LANSyncSheet: View {
             Image(systemName: "iphone.radiowaves.left.and.right")
                 .font(.system(size: 32, weight: .light))
                 .foregroundColor(DevelopTheme.labelSecondary.opacity(0.7))
-            Text("暂未发现局域网内的 Veyo Mobile 设备")
+            Text("暂未发现局域网内的其他 Veyo 设备")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundColor(DevelopTheme.labelPrimary)
-            Text("请确保 iPhone 与 Mac 连在同一个 Wi-Fi（或手机热点），并在手机上打开 Veyo Mobile 的「局域网同步」界面。")
+            Text("请确保 iPhone、Windows 台式机或 Mac 连在同一个 Wi-Fi（或个人热点），并打开 Veyo 的「局域网同步」功能。")
                 .font(.system(size: 11))
                 .foregroundColor(DevelopTheme.labelSecondary)
                 .multilineTextAlignment(.center)
@@ -148,13 +148,21 @@ struct LANSyncSheet: View {
     private func peerCard(_ peer: LANSyncPeer) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Image(systemName: peer.platform == .iOS ? "iphone" : "laptopcomputer")
+                Image(systemName: peer.platform.symbolName)
                     .font(.system(size: 15, weight: .semibold))
-                    .foregroundColor(.green)
+                    .foregroundColor(platformColor(for: peer.platform))
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(peer.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(DevelopTheme.labelPrimary)
+                    HStack(spacing: 6) {
+                        Text(peer.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(DevelopTheme.labelPrimary)
+                        Text(peer.platform.displayName)
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(platformColor(for: peer.platform))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(platformColor(for: peer.platform).opacity(0.16), in: Capsule())
+                    }
                     Text("\(peer.projects.count) 个相册 · 已在线")
                         .font(.system(size: 11))
                         .foregroundColor(DevelopTheme.labelSecondary)
@@ -176,7 +184,7 @@ struct LANSyncSheet: View {
                         Button {
                             Task { await lanSync.pushCurrentProjectToPeer(peer) }
                         } label: {
-                            Label("推送 Mac 当前相册到手机", systemImage: "arrow.up.circle")
+                            Label("推送当前相册到 \(peer.platform.displayName)", systemImage: "arrow.up.circle")
                                 .font(.system(size: 11, weight: .medium))
                         }
                         .buttonStyle(.bordered)
@@ -260,9 +268,20 @@ struct LANSyncSheet: View {
         )
     }
 
+    private func platformColor(for platform: LANSyncPlatform) -> Color {
+        switch platform {
+        case .windows: return .cyan
+        case .iOS: return .green
+        case .macOS: return DevelopTheme.accent
+        }
+    }
+
     private func isLinkedProject(_ project: LANSyncProjectSummary) -> Bool {
         guard appState.hasValidWorkspaceDirectory else { return false }
-        if appState.linkedMobileProjectID == project.id {
+        if let localSyncID = appState.albumSyncID, localSyncID == project.effectiveAlbumSyncID {
+            return true
+        }
+        if appState.linkedMobileProjectID == project.id || appState.linkedMobileProjectID == project.albumSyncID {
             return true
         }
         if let dirName = appState.workspaceDirectory?.lastPathComponent,

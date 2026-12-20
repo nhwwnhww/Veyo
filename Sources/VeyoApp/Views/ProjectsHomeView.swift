@@ -34,6 +34,14 @@ struct ProjectsHomeView: View {
                mobileName.contains(query) {
                 return true
             }
+            if let sourceDevice = project.lastMobileHandoff?.sourceDeviceName?.lowercased(),
+               sourceDevice.contains(query) {
+                return true
+            }
+            if let sourcePlatform = project.lastMobileHandoff?.sourcePlatform?.displayName.lowercased(),
+               sourcePlatform.contains(query) {
+                return true
+            }
             return false
         }
     }
@@ -841,15 +849,33 @@ private struct ProjectCardView: View {
     @ViewBuilder
     private var handoffStatusBox: some View {
         if let handoff = project.lastMobileHandoff {
+            let sourceIcon = handoff.sourcePlatform?.symbolName ?? "checkmark.circle.fill"
+            let sourceTitle: String = {
+                if let device = handoff.sourceDeviceName, !device.isEmpty {
+                    return "同步自 \(device)"
+                }
+                if let platform = handoff.sourcePlatform {
+                    return "已从 \(platform.displayName) 同步 · \(handoff.projectName)"
+                }
+                return "已导入手机接力 · \(handoff.projectName)"
+            }()
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    Image(systemName: "checkmark.circle.fill")
+                    Image(systemName: sourceIcon)
                         .font(.system(size: 11.5))
                         .foregroundColor(Color(red: 0.42, green: 0.88, blue: 0.56))
-                    Text("已导入手机接力 · \(handoff.projectName)")
+                    Text(sourceTitle)
                         .font(.system(size: 11.5, weight: .semibold))
                         .foregroundColor(Color(red: 0.72, green: 0.96, blue: 0.79))
                         .lineLimit(1)
+                    if let platform = handoff.sourcePlatform {
+                        Text(platform.displayName)
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundColor(Color(red: 0.72, green: 0.96, blue: 0.79))
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1)
+                            .background(Color(red: 0.34, green: 0.72, blue: 0.46).opacity(0.28), in: Capsule())
+                    }
                     Spacer(minLength: 4)
                     Text(relativeDateString(handoff.importedAt))
                         .font(.system(size: 10.5))

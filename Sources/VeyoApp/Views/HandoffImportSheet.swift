@@ -23,7 +23,7 @@ struct HandoffImportSheet: View {
     @State private var cloneProjectName: String = ""
     @State private var cloneParentDirectory: URL = FileManager.default.homeDirectoryForCurrentUser
     @State private var pullMissingFromLAN: Bool = false
-    @State private var selectedPolicy: HandoffMergePolicy = .fillUneditedOnly
+    @State private var selectedPolicy: HandoffMergePolicy = .newestWins
     @State private var showUnmatchedList: Bool = false
     @State private var showMissingCloneList: Bool = false
 
@@ -104,8 +104,9 @@ struct HandoffImportSheet: View {
     }
 
     private func headerSection(pack: VeyoHandoffPack, report: HandoffPreviewReport) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            Image(systemName: "iphone.and.arrow.forward")
+        let sourceIcon = appState.pendingHandoffSourcePlatform?.symbolName ?? "iphone.and.arrow.forward"
+        return HStack(alignment: .top, spacing: 12) {
+            Image(systemName: sourceIcon)
                 .font(.system(size: 26, weight: .medium))
                 .foregroundStyle(DevelopTheme.accent)
                 .frame(width: 40, height: 40)
@@ -113,7 +114,7 @@ struct HandoffImportSheet: View {
 
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 8) {
-                    Text(mode == .cloneNewProject || !appState.hasValidWorkspaceDirectory ? "一键克隆手机相册到 Mac" : "导入手机接力包")
+                    Text(mode == .cloneNewProject || !appState.hasValidWorkspaceDirectory ? "一键克隆相册到 Mac" : "导入接力同步包")
                         .font(.title3.weight(.semibold))
                     if let peerName = appState.pendingHandoffSourcePeerName {
                         Text(peerName)
@@ -129,6 +130,14 @@ struct HandoffImportSheet: View {
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
                             .background(DevelopTheme.accent.opacity(0.14), in: Capsule())
+                    }
+                    if let platform = appState.pendingHandoffSourcePlatform {
+                        Text(platform.displayName)
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.white.opacity(0.08), in: Capsule())
                     }
                 }
                 Text("来源相册：\(pack.projectName) · \(pack.items.count) 个素材 · 导出于 \(Self.dateFormatter.string(from: report.exportedAt))")
