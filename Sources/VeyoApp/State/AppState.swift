@@ -181,6 +181,8 @@ final class AppState: ObservableObject {
                     isToneCurveTATActive = false
                     tatHoverNormalizedLuminance = nil
                     isDetailLoupePickerActive = false
+                    isWhiteBalanceEyedropperActive = false
+                    whiteBalanceHoverSample = nil
                     isPointColorEyedropperActive = false
                     pointColorHoverSample = nil
                     resetZoom()
@@ -265,6 +267,8 @@ final class AppState: ObservableObject {
                     isToneCurveTATActive = false
                     tatHoverNormalizedLuminance = nil
                     isDetailLoupePickerActive = false
+                    isWhiteBalanceEyedropperActive = false
+                    whiteBalanceHoverSample = nil
                     isPointColorEyedropperActive = false
                     pointColorHoverSample = nil
                     if selectedMaskID == nil {
@@ -306,6 +310,7 @@ final class AppState: ObservableObject {
                 isCropToolActive = false
                 isToneCurveTATActive = false
                 isMaskingMode = false
+                isWhiteBalanceEyedropperActive = false
                 isPointColorEyedropperActive = false
                 showBeforeAfter = false
             }
@@ -336,6 +341,7 @@ final class AppState: ObservableObject {
                     isCropToolActive = false
                     isMaskingMode = false
                     isDetailLoupePickerActive = false
+                    isWhiteBalanceEyedropperActive = false
                     isPointColorEyedropperActive = false
                     showBeforeAfter = false
                 } else {
@@ -365,6 +371,25 @@ final class AppState: ObservableObject {
             }
         }
     }
+    @Published var isWhiteBalanceEyedropperActive: Bool = false {
+        didSet {
+            if oldValue != isWhiteBalanceEyedropperActive {
+                if isWhiteBalanceEyedropperActive {
+                    isCropToolActive = false
+                    isMaskingMode = false
+                    isToneCurveTATActive = false
+                    isDetailLoupePickerActive = false
+                    isPointColorEyedropperActive = false
+                    showBeforeAfter = false
+                    visualizePointColorRange = false
+                    isOptionPreviewingPointColorRange = false
+                } else {
+                    whiteBalanceHoverSample = nil
+                }
+            }
+        }
+    }
+    @Published var whiteBalanceHoverSample: (r: Double, g: Double, b: Double)? = nil
     @Published var isPointColorEyedropperActive: Bool = false {
         didSet {
             if oldValue != isPointColorEyedropperActive {
@@ -373,6 +398,7 @@ final class AppState: ObservableObject {
                     isMaskingMode = false
                     isToneCurveTATActive = false
                     isDetailLoupePickerActive = false
+                    isWhiteBalanceEyedropperActive = false
                     showBeforeAfter = false
                     visualizePointColorRange = false
                     isOptionPreviewingPointColorRange = false
@@ -475,6 +501,8 @@ final class AppState: ObservableObject {
     @Published var isExportSheetPresented: Bool = false {
         didSet {
             if isExportSheetPresented {
+                isWhiteBalanceEyedropperActive = false
+                whiteBalanceHoverSample = nil
                 isPointColorEyedropperActive = false
                 pointColorHoverSample = nil
                 visualizePointColorRange = false
@@ -1107,6 +1135,8 @@ final class AppState: ObservableObject {
             tatHoverNormalizedLuminance = nil
             isDetailLoupePickerActive = false
             showSharpeningMaskPreview = false
+            isWhiteBalanceEyedropperActive = false
+            whiteBalanceHoverSample = nil
             isPointColorEyedropperActive = false
             pointColorHoverSample = nil
             isPointColorEditorFocused = false
@@ -1204,6 +1234,8 @@ final class AppState: ObservableObject {
         navigatorPreviewImage = nil
         histogram = nil
         isCropToolActive = false
+        isWhiteBalanceEyedropperActive = false
+        whiteBalanceHoverSample = nil
         isPointColorEyedropperActive = false
         pointColorHoverSample = nil
         isPointColorEditorFocused = false
@@ -3410,6 +3442,8 @@ final class AppState: ObservableObject {
             isToneCurveEditorFocused = false
             isDetailLoupePickerActive = false
             showSharpeningMaskPreview = false
+            isWhiteBalanceEyedropperActive = false
+            whiteBalanceHoverSample = nil
             isPointColorEyedropperActive = false
             pointColorHoverSample = nil
             isPointColorEditorFocused = false
@@ -3497,6 +3531,8 @@ final class AppState: ObservableObject {
         tatHoverNormalizedLuminance = nil
         isDetailLoupePickerActive = false
         showSharpeningMaskPreview = false
+        isWhiteBalanceEyedropperActive = false
+        whiteBalanceHoverSample = nil
         isPointColorEyedropperActive = false
         pointColorHoverSample = nil
         isPointColorEditorFocused = false
@@ -4619,7 +4655,8 @@ final class AppState: ObservableObject {
 
     func sampleCanvasDisplayP3RGB(
         atCanvasPoint localPt: CGPoint,
-        canvasSize: CGSize
+        canvasSize: CGSize,
+        patchRadius: Int = 1
     ) -> (r: Double, g: Double, b: Double)? {
         guard activeModule == .develop,
               let img = currentCanvasCIImage,
@@ -4661,10 +4698,11 @@ final class AppState: ObservableObject {
         let clampedX = min(max(0, px), Int(imgSize.width) - 1)
         let clampedY = min(max(0, py), Int(imgSize.height) - 1)
 
-        let patchMinX = max(0, clampedX - 1)
-        let patchMinY = max(0, clampedY - 1)
-        let patchMaxX = min(Int(imgSize.width), clampedX + 2)
-        let patchMaxY = min(Int(imgSize.height), clampedY + 2)
+        let radius = max(0, patchRadius)
+        let patchMinX = max(0, clampedX - radius)
+        let patchMinY = max(0, clampedY - radius)
+        let patchMaxX = min(Int(imgSize.width), clampedX + radius + 1)
+        let patchMaxY = min(Int(imgSize.height), clampedY + radius + 1)
         let patchRect = CGRect(
             x: patchMinX,
             y: patchMinY,
@@ -4698,6 +4736,156 @@ final class AppState: ObservableObject {
             g: min(1.0, max(0.0, sumG / count)),
             b: min(1.0, max(0.0, sumB / count))
         )
+    }
+
+    @discardableResult
+    func applyWhiteBalanceEyedropper(atCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> Bool {
+        guard activeModule == .develop,
+              let photo = activePhoto,
+              let rgb = sampleCanvasDisplayP3RGB(atCanvasPoint: localPt, canvasSize: canvasSize, patchRadius: 2) else {
+            return false
+        }
+
+        let maxC = max(rgb.r, max(rgb.g, rgb.b))
+        let minC = min(rgb.r, min(rgb.g, rgb.b))
+        if maxC >= 0.985 && minC >= 0.96 {
+            showToast("该区域高光过曝，请选择未过曝的白色或中性灰区域")
+            return false
+        }
+        if maxC <= 0.03 {
+            showToast("该区域过暗，请选择亮度适中的白色或中性灰区域")
+            return false
+        }
+
+        let baseTemp = photo.source?.asShotTemperature ?? ((photo.source?.usesCanonFilmicBaseCurve == true) ? 5500.0 : 6500.0)
+        let baseTint = photo.source?.asShotTint ?? 0.0
+        let currentTemp = min(50000.0, max(2000.0, photo.settings.temperature ?? baseTemp))
+        let currentTint = min(150.0, max(-150.0, photo.settings.tint ?? baseTint))
+
+        guard let solved = Self.solveNeutralWhiteBalance(
+            sampledDisplayP3RGB: rgb,
+            currentTemp: currentTemp,
+            currentTint: currentTint
+        ) else {
+            showToast("无法从该区域计算白平衡，请换一个中性灰区域重试")
+            return false
+        }
+
+        let roundedTemp = min(50000.0, max(2000.0, (solved.temperature / 10.0).rounded() * 10.0))
+        let roundedTint = min(150.0, max(-150.0, solved.tint.rounded()))
+
+        var updated = photo.settings
+        updated.temperature = roundedTemp
+        updated.tint = roundedTint
+        photo.settings = updated
+        photo.recordHistory(label: "White Balance Eyedropper", newSettings: updated)
+        isWhiteBalanceEyedropperActive = false
+        whiteBalanceHoverSample = nil
+        objectWillChange.send()
+        scheduleRender(immediatePreview: true)
+        scheduleSidecarSave(for: photo)
+
+        let tintStr = roundedTint > 0 ? "+\(Int(roundedTint))" : "\(Int(roundedTint))"
+        showToast("白平衡已校准：\(Int(roundedTemp)) K · \(tintStr)")
+        return true
+    }
+
+    private static func solveNeutralWhiteBalance(
+        sampledDisplayP3RGB rgb: (r: Double, g: Double, b: Double),
+        currentTemp: Double,
+        currentTint: Double
+    ) -> (temperature: Double, tint: Double)? {
+        let displaySpace = RenderContext.shared.displayColorSpace
+        guard let ciColor = CIColor(
+            red: CGFloat(rgb.r),
+            green: CGFloat(rgb.g),
+            blue: CGFloat(rgb.b),
+            alpha: 1.0,
+            colorSpace: displaySpace
+        ) else {
+            return nil
+        }
+
+        let unitRect = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let sampleImage = CIImage(color: ciColor).cropped(to: unitRect)
+        let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) ?? displaySpace
+        let targetNeutral = CIVector(x: currentTemp, y: currentTint)
+        let context = RenderContext.shared.histogramCIContext
+
+        func residual(logTemp u: Double, tint v: Double) -> (rb: Double, gm: Double)? {
+            let temp = min(50000.0, max(2000.0, exp(u)))
+            let clampedTint = min(150.0, max(-150.0, v))
+            guard let wb = CIFilter(name: "CITemperatureAndTint") else { return nil }
+            wb.setValue(sampleImage, forKey: kCIInputImageKey)
+            wb.setValue(CIVector(x: temp, y: clampedTint), forKey: "inputNeutral")
+            wb.setValue(targetNeutral, forKey: "inputTargetNeutral")
+            guard let out = wb.outputImage else { return nil }
+            var pixel = [Float](repeating: 0, count: 4)
+            context.render(
+                out,
+                toBitmap: &pixel,
+                rowBytes: 16,
+                bounds: unitRect,
+                format: .RGBAf,
+                colorSpace: linearSpace
+            )
+            let r = max(1e-6, Double(pixel[0]))
+            let g = max(1e-6, Double(pixel[1]))
+            let b = max(1e-6, Double(pixel[2]))
+            let rb = log(r / b)
+            let gm = log(g / sqrt(r * b))
+            return (rb, gm)
+        }
+
+        let minU = log(2000.0)
+        let maxU = log(50000.0)
+        var u = min(maxU, max(minU, log(currentTemp)))
+        var v = min(150.0, max(-150.0, currentTint))
+
+        guard var cur = residual(logTemp: u, tint: v) else { return nil }
+        var curNorm = hypot(cur.rb, cur.gm)
+
+        for _ in 0..<8 {
+            if curNorm < 0.002 { break }
+            let du = (u + 0.02 <= maxU) ? 0.02 : -0.02
+            let dv = (v + 2.0 <= 150.0) ? 2.0 : -2.0
+            guard let fU = residual(logTemp: u + du, tint: v),
+                  let fV = residual(logTemp: u, tint: v + dv) else { break }
+
+            let j11 = (fU.rb - cur.rb) / du
+            let j21 = (fU.gm - cur.gm) / du
+            let j12 = (fV.rb - cur.rb) / dv
+            let j22 = (fV.gm - cur.gm) / dv
+            let det = j11 * j22 - j12 * j21
+            guard abs(det) > 1e-9 else { break }
+
+            let rawStepU = -(j22 * cur.rb - j12 * cur.gm) / det
+            let rawStepV = -(-j21 * cur.rb + j11 * cur.gm) / det
+            let stepU = min(0.8, max(-0.8, rawStepU))
+            let stepV = min(60.0, max(-60.0, rawStepV))
+
+            var scale = 1.0
+            var accepted = false
+            for _ in 0..<4 {
+                let candU = min(maxU, max(minU, u + stepU * scale))
+                let candV = min(150.0, max(-150.0, v + stepV * scale))
+                if let cand = residual(logTemp: candU, tint: candV) {
+                    let candNorm = hypot(cand.rb, cand.gm)
+                    if candNorm < curNorm {
+                        u = candU
+                        v = candV
+                        cur = cand
+                        curNorm = candNorm
+                        accepted = true
+                        break
+                    }
+                }
+                scale *= 0.5
+            }
+            if !accepted { break }
+        }
+
+        return (temperature: exp(u), tint: v)
     }
 
     func addPointColorSample(atCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> Bool {

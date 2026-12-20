@@ -121,7 +121,12 @@ struct DevelopView: View {
                                 onPanEnded: { appState.scheduleViewportPanRefine() }
                             )
 
-                            if appState.isToneCurveTATActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                            if appState.isWhiteBalanceEyedropperActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                WhiteBalanceEyedropperCanvasOverlay(
+                                    appState: appState,
+                                    canvasSize: canvasSize
+                                )
+                            } else if appState.isToneCurveTATActive && !appState.isCropToolActive && !appState.showBeforeAfter {
                                 ToneCurveTATCanvasOverlay(
                                     appState: appState,
                                     canvasSize: canvasSize
@@ -282,7 +287,21 @@ struct DevelopView: View {
                                     .cornerRadius(5)
                             }
 
-                            if appState.isToneCurveTATActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                            if appState.isWhiteBalanceEyedropperActive && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "eyedropper")
+                                        .font(.system(size: 10.5))
+                                        .foregroundColor(DevelopTheme.accent)
+                                    Text("白平衡吸管 — 点击画面中的白色或中性灰区域 • Esc 退出")
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.72))
+                                .cornerRadius(5)
+                                .allowsHitTesting(false)
+                            } else if appState.isToneCurveTATActive && !appState.isCropToolActive && !appState.showBeforeAfter {
                                 HStack(spacing: 6) {
                                     Circle()
                                         .fill(DevelopTheme.accent)
@@ -543,6 +562,7 @@ private struct DevelopPanelHost: View {
             histogram: appState.histogram,
             asShotTemperature: photo.source?.asShotTemperature,
             asShotTint: photo.source?.asShotTint,
+            isWhiteBalanceEyedropperActive: $appState.isWhiteBalanceEyedropperActive,
             isCropToolActive: $appState.isCropToolActive,
             showShadowClipping: $appState.showShadowClipping,
             showHighlightClipping: $appState.showHighlightClipping,
@@ -949,6 +969,107 @@ private struct ToneCurveTATCanvasOverlay: View {
                         }
                     }
             )
+    }
+}
+
+private struct WhiteBalanceEyedropperCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    let canvasSize: CGSize
+
+    @State private var isCrosshairPushed = false
+    @State private var hoverLocation: CGPoint? = nil
+    @State private var lastHoverSampleTime: CFAbsoluteTime = 0
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.clear
+                .frame(width: canvasSize.width, height: canvasSize.height)
+                .contentShape(Rectangle())
+                .onHover { hovering in
+                    if hovering {
+                        if !isCrosshairPushed {
+                            NSCursor.crosshair.push()
+                            isCrosshairPushed = true
+                        }
+                    } else {
+                        if isCrosshairPushed {
+                            NSCursor.pop()
+                            isCrosshairPushed = false
+                        }
+                        hoverLocation = nil
+                        appState.whiteBalanceHoverSample = nil
+                    }
+                }
+                .onDisappear {
+                    if isCrosshairPushed {
+                        NSCursor.pop()
+                        isCrosshairPushed = false
+                    }
+                    hoverLocation = nil
+                    appState.whiteBalanceHoverSample = nil
+                }
+                .onContinuousHover(coordinateSpace: .local) { phase in
+                    switch phase {
+                    case .active(let location):
+                        hoverLocation = location
+                        let now = CFAbsoluteTimeGetCurrent()
+                        guard now - lastHoverSampleTime >= (1.0 / 30.0) else { return }
+                        lastHoverSampleTime = now
+                        appState.whiteBalanceHoverSample = appState.sampleCanvasDisplayP3RGB(
+                            atCanvasPoint: location,
+                            canvasSize: canvasSize,
+                            patchRadius: 2
+                        )
+                    case .ended:
+                        hoverLocation = nil
+                        appState.whiteBalanceHoverSample = nil
+                    }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onEnded { gesture in
+                            appState.applyWhiteBalanceEyedropper(
+                                atCanvasPoint: gesture.location,
+                                canvasSize: canvasSize
+                            )
+                        }
+                )
+
+            if let loc = hoverLocation, let rgb = appState.whiteBalanceHoverSample {
+                let badgeX = min(max(62, loc.x + 18), max(62, canvasSize.width - 70))
+                let badgeY = min(max(24, loc.y - 24), max(24, canvasSize.height - 24))
+                HStack(spacing: 6) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(Color(.displayP3, red: rgb.r, green: rgb.g, blue: rgb.b))
+                        .frame(width: 16, height: 16)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(Color.white.opacity(0.85), lineWidth: 1)
+                        )
+                    Text(
+                        String(
+                            format: "R%d G%d B%d",
+                            Int((rgb.r * 255.0).rounded()),
+                            Int((rgb.g * 255.0).rounded()),
+                            Int((rgb.b * 255.0).rounded())
+                        )
+                    )
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundColor(.white)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(Color.black.opacity(0.82))
+                .cornerRadius(5)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 5)
+                        .stroke(Color.white.opacity(0.18), lineWidth: 0.75)
+                )
+                .position(x: badgeX, y: badgeY)
+                .allowsHitTesting(false)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
     }
 }
 

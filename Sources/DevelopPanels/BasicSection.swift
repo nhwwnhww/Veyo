@@ -5,6 +5,7 @@ struct BasicSection: View {
     @Binding var settings: EditSettings
     let asShotTemperature: Double?
     let asShotTint: Double?
+    @Binding var isWhiteBalanceEyedropperActive: Bool
     @Binding var isExpanded: Bool
     var onSmartEnhance: (() -> Void)? = nil
     let onEditingChanged: (Bool) -> Void
@@ -108,11 +109,29 @@ struct BasicSection: View {
             sectionDivider
 
             // White Balance
-            HStack {
+            HStack(spacing: 6) {
                 Text("White Balance")
                     .font(DevelopTheme.subheaderFont)
                     .foregroundStyle(DevelopTheme.labelSecondary)
                 Spacer()
+                Button {
+                    isWhiteBalanceEyedropperActive.toggle()
+                } label: {
+                    Image(systemName: "eyedropper")
+                        .font(.system(size: 10.5, weight: .semibold))
+                        .foregroundStyle(isWhiteBalanceEyedropperActive ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(isWhiteBalanceEyedropperActive ? DevelopTheme.accent : DevelopTheme.wellBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 3))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(isWhiteBalanceEyedropperActive ? DevelopTheme.accent : DevelopTheme.border, lineWidth: 0.75)
+                        )
+                }
+                .buttonStyle(.plain)
+                .help("白平衡吸管 (W) — 点击画面中的白色或中性灰区域自动校准白平衡")
+
                 Button("As Shot") {
                     onEditingChanged(true)
                     settings.temperature = nil

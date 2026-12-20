@@ -443,7 +443,12 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     return true
                 }
                 return false
-            case 53: // Escape: exit Tone Curve TAT, Point Color Eyedropper, Detail Loupe picker, editor focus, or fullscreen preview
+            case 53: // Escape: exit White Balance Eyedropper, Tone Curve TAT, Point Color Eyedropper, Detail Loupe picker, editor focus, or fullscreen preview
+                if appState.isWhiteBalanceEyedropperActive {
+                    appState.isWhiteBalanceEyedropperActive = false
+                    appState.whiteBalanceHoverSample = nil
+                    return true
+                }
                 if appState.isToneCurveTATActive {
                     appState.isToneCurveTATActive = false
                     appState.tatHoverNormalizedLuminance = nil
@@ -543,11 +548,16 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 }
                 return false
             case "w":
-                if hasShift && appState.activeModule == .develop {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        appState.toggleMaskingMode()
+                if appState.activeModule == .develop {
+                    if hasShift {
+                        withAnimation(.easeInOut(duration: 0.15)) {
+                            appState.toggleMaskingMode()
+                        }
+                        return true
+                    } else if !event.isARepeat {
+                        appState.isWhiteBalanceEyedropperActive.toggle()
+                        return true
                     }
-                    return true
                 }
                 return false
             case "o":

@@ -28,6 +28,7 @@ public struct DevelopPanel: View {
     private let histogram: Histogram?
     private let asShotTemperature: Double?
     private let asShotTint: Double?
+    @Binding private var isWhiteBalanceEyedropperActive: Bool
     @Binding private var isCropToolActive: Bool
     @Binding private var showShadowClipping: Bool
     @Binding private var showHighlightClipping: Bool
@@ -97,6 +98,7 @@ public struct DevelopPanel: View {
         histogram: Histogram?,
         asShotTemperature: Double?,
         asShotTint: Double?,
+        isWhiteBalanceEyedropperActive: Binding<Bool> = .constant(false),
         isCropToolActive: Binding<Bool>,
         showShadowClipping: Binding<Bool> = .constant(false),
         showHighlightClipping: Binding<Bool> = .constant(false),
@@ -144,6 +146,7 @@ public struct DevelopPanel: View {
         self.histogram = histogram
         self.asShotTemperature = asShotTemperature
         self.asShotTint = asShotTint
+        self._isWhiteBalanceEyedropperActive = isWhiteBalanceEyedropperActive
         self._isCropToolActive = isCropToolActive
         self._showShadowClipping = showShadowClipping
         self._showHighlightClipping = showHighlightClipping
@@ -234,6 +237,7 @@ public struct DevelopPanel: View {
                             settings: $settings,
                             asShotTemperature: asShotTemperature,
                             asShotTint: asShotTint,
+                            isWhiteBalanceEyedropperActive: $isWhiteBalanceEyedropperActive,
                             isExpanded: $expandBasic,
                             onSmartEnhance: onSmartEnhance,
                             onEditingChanged: onEditingChanged
