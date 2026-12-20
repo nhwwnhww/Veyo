@@ -178,6 +178,7 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var playingTimelineClipID: UUID?
     @Published var audioWaveformPeaks: [String: [Float]] = [:]
     @Published var lookPresets: [VideoLookPreset] = []
+    private var previewingLookPresetID: UUID?
 
     private(set) var renderer: VideoMetalRenderer?
     private(set) var playerController: VideoPlayerController?
@@ -2256,7 +2257,44 @@ final class VideoWorkspaceState: ObservableObject {
         }
     }
 
-    func applyLookPreset(_ preset: VideoLookPreset) {
+    func previewLookPreset(
+        _ preset: VideoLookPreset,
+        intensity: Double = 1.0,
+        preserveBalance: Bool = true
+    ) {
+        guard let baseGrade = playingTimelineClip?.grade ?? activeTimelineClip?.grade ?? activeVideo?.grade else {
+            return
+        }
+        previewingLookPresetID = preset.id
+        let previewGrade = preset.apply(to: baseGrade, intensity: intensity, preserveBalance: preserveBalance)
+        let lutURL = resolveLUTURL(for: previewGrade)
+        renderer?.updateGrade(previewGrade, lutURL: lutURL)
+    }
+
+    func endLookPresetPreview(for presetID: UUID? = nil) {
+        if let presetID, previewingLookPresetID != presetID {
+            return
+        }
+        guard previewingLookPresetID != nil else { return }
+        previewingLookPresetID = nil
+        if let playing = playingTimelineClip {
+            prewarmAndApplyGrade(playing.grade, forClipID: playing.id)
+        } else if let active = activeTimelineClip {
+            prewarmAndApplyGrade(active.grade, forClipID: active.id)
+        } else if let video = activeVideo {
+            prewarmAndApplyGrade(for: video)
+        }
+    }
+
+    func applyLookPreset(
+        _ preset: VideoLookPreset,
+        intensity: Double = 1.0,
+        preserveBalance: Bool = true
+    ) {
+        previewingLookPresetID = nil
+        let pct = Int((min(max(intensity, 0.0), 1.0) * 100.0).rounded())
+        let toastLabel = pct < 100 ? "Applied Preset: \(preset.name) (\(pct)%)" : "Applied Preset: \(preset.name)"
+
         let targetIDs: Set<UUID>
         if developTab == .color && !selectedTimelineClipIDs.isEmpty {
             targetIDs = selectedTimelineClipIDs
@@ -2264,10 +2302,10 @@ final class VideoWorkspaceState: ObservableObject {
             targetIDs = [activeID]
         } else {
             guard let active = activeVideo else { return }
-            active.grade = preset.apply(to: active.grade)
+            active.grade = preset.apply(to: active.grade, intensity: intensity, preserveBalance: preserveBalance)
             prewarmAndApplyGrade(for: active)
             onCatalogDirty?()
-            onStatusToast?("Applied Preset: \(preset.name)")
+            onStatusToast?(toastLabel)
             return
         }
 
@@ -2280,7 +2318,7 @@ final class VideoWorkspaceState: ObservableObject {
         var updatedInspectorClip: TimelineClip?
 
         for idx in matchedIndices {
-            clips[idx].grade = preset.apply(to: clips[idx].grade)
+            clips[idx].grade = preset.apply(to: clips[idx].grade, intensity: intensity, preserveBalance: preserveBalance)
             if clips[idx].id == playingTimelineClipID {
                 updatedPlayingClip = clips[idx]
             }
@@ -2308,7 +2346,7 @@ final class VideoWorkspaceState: ObservableObject {
             prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
         }
         syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
-        onStatusToast?("Applied Preset: \(preset.name)")
+        onStatusToast?(toastLabel)
     }
 
     func saveCurrentGradeAsPreset(name: String) {

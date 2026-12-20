@@ -1,13 +1,17 @@
 import Foundation
 
 /// Cross-project Video Color Look Preset persisted as individual JSON files under
-/// `~/Library/Application Support/Moving/VideoPresets/`.
+/// `~/Library/Application Support/Veyo/VideoPresets/`.
 /// By design, applying a preset preserves each clip's `Input CST` / `Output CST` / `Tone Mapping`
-/// so camera color-science transforms are never overwritten unexpectedly.
+/// so camera color-science transforms are never overwritten unexpectedly, and optionally preserves
+/// per-clip technical balance (`exposure`, `temperature`, `tint`) while blending style intensity.
 public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
     public var id: UUID
     public var name: String
     public var isBuiltIn: Bool
+    public var category: String?
+    public var summary: String?
+    public var swatchHexes: [String]?
     public var primary: PrimaryGradeSettings
     public var curves: VideoCurvesSettings
     public var hsl: VideoHSLSettings
@@ -20,6 +24,9 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         id: UUID = UUID(),
         name: String,
         isBuiltIn: Bool = false,
+        category: String? = nil,
+        summary: String? = nil,
+        swatchHexes: [String]? = nil,
         primary: PrimaryGradeSettings = .default,
         curves: VideoCurvesSettings = .identity,
         hsl: VideoHSLSettings = .default,
@@ -31,6 +38,9 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         self.id = id
         self.name = name
         self.isBuiltIn = isBuiltIn
+        self.category = category
+        self.summary = summary
+        self.swatchHexes = swatchHexes
         self.primary = primary
         self.curves = curves
         self.hsl = hsl
@@ -45,6 +55,9 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         self.id = try container.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
         self.name = try container.decode(String.self, forKey: .name)
         self.isBuiltIn = try container.decodeIfPresent(Bool.self, forKey: .isBuiltIn) ?? false
+        self.category = try container.decodeIfPresent(String.self, forKey: .category)
+        self.summary = try container.decodeIfPresent(String.self, forKey: .summary)
+        self.swatchHexes = try container.decodeIfPresent([String].self, forKey: .swatchHexes)
         self.primary = try container.decodeIfPresent(PrimaryGradeSettings.self, forKey: .primary) ?? .default
         self.curves = try container.decodeIfPresent(VideoCurvesSettings.self, forKey: .curves) ?? .identity
         self.hsl = try container.decodeIfPresent(VideoHSLSettings.self, forKey: .hsl) ?? .default
@@ -58,6 +71,7 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         VideoLookPreset(
             name: name,
             isBuiltIn: false,
+            category: "User",
             primary: grade.primary,
             curves: grade.curves,
             hsl: grade.hsl,
@@ -70,18 +84,95 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
 
     /// Applies look parameters onto `existing` while preserving camera `inputSpace`,
     /// delivery `outputSpace`, `toneMapping`, and `pipelineBypass`.
-    public func apply(to existing: VideoGradeSettings) -> VideoGradeSettings {
+    /// - Parameters:
+    ///   - existing: The clip's current grade settings.
+    ///   - intensity: Look strength in `0.0...1.0` (0 = neutral look, 1 = full preset).
+    ///   - preserveBalance: When `true`, keeps the clip's existing `exposure`, `temperature`, and `tint`.
+    public func apply(
+        to existing: VideoGradeSettings,
+        intensity: Double = 1.0,
+        preserveBalance: Bool = true
+    ) -> VideoGradeSettings {
+        let t = min(max(intensity.isFinite ? intensity : 1.0, 0.0), 1.0)
         var updated = existing
-        updated.primary = primary
-        updated.curves = curves
-        updated.hsl = hsl
+
+        updated.primary = PrimaryGradeSettings(
+            exposure: preserveBalance ? existing.primary.exposure : primary.exposure * t,
+            contrast: primary.contrast * t,
+            highlights: primary.highlights * t,
+            shadows: primary.shadows * t,
+            temperature: preserveBalance ? existing.primary.temperature : primary.temperature * t,
+            tint: preserveBalance ? existing.primary.tint : primary.tint * t,
+            saturation: primary.saturation * t,
+            lift: Self.scaleWheel(primary.lift, by: t),
+            gamma: Self.scaleWheel(primary.gamma, by: t),
+            gain: Self.scaleWheel(primary.gain, by: t)
+        )
+
+        updated.curves = Self.scaleCurves(curves, by: t)
+        updated.hsl = Self.scaleHSL(hsl, by: t)
+
         if let lut {
             updated.lut = lut
-            updated.lutIntensity = lutIntensity
+            updated.lutIntensity = min(max(lutIntensity * t, 0.0), 1.0)
             updated.lutPlacement = lutPlacement
             updated.lutInterpolation = lutInterpolation
         }
         return updated
+    }
+
+    private static func scaleWheel(_ wheel: ColorWheelValue, by t: Double) -> ColorWheelValue {
+        guard t > 1e-4 else { return .zero }
+        return ColorWheelValue(
+            red: wheel.red * t,
+            green: wheel.green * t,
+            blue: wheel.blue * t,
+            master: wheel.master * t
+        )
+    }
+
+    private static func scaleCurvePoints(_ points: [VideoCurvePoint], by t: Double) -> [VideoCurvePoint] {
+        guard t > 1e-4 else { return VideoCurvesSettings.defaultPoints }
+        guard t < 1.0 - 1e-4 else { return points }
+        return points.map { pt in
+            let blendedY = pt.x + (pt.y - pt.x) * t
+            return VideoCurvePoint(x: pt.x, y: blendedY)
+        }
+    }
+
+    private static func scaleCurves(_ curves: VideoCurvesSettings, by t: Double) -> VideoCurvesSettings {
+        guard t > 1e-4 else { return .identity }
+        guard t < 1.0 - 1e-4 else { return curves }
+        return VideoCurvesSettings(
+            luma: scaleCurvePoints(curves.luma, by: t),
+            red: scaleCurvePoints(curves.red, by: t),
+            green: scaleCurvePoints(curves.green, by: t),
+            blue: scaleCurvePoints(curves.blue, by: t)
+        )
+    }
+
+    private static func scaleHSLChannel(_ channel: VideoHSLChannelAdjustment, by t: Double) -> VideoHSLChannelAdjustment {
+        guard t > 1e-4 else { return .zero }
+        return VideoHSLChannelAdjustment(
+            hue: channel.hue * t,
+            saturation: channel.saturation * t,
+            luminance: channel.luminance * t
+        )
+    }
+
+    private static func scaleHSL(_ hsl: VideoHSLSettings, by t: Double) -> VideoHSLSettings {
+        guard t > 1e-4 else { return .default }
+        guard t < 1.0 - 1e-4 else { return hsl }
+        return VideoHSLSettings(
+            red: scaleHSLChannel(hsl.red, by: t),
+            orange: scaleHSLChannel(hsl.orange, by: t),
+            yellow: scaleHSLChannel(hsl.yellow, by: t),
+            green: scaleHSLChannel(hsl.green, by: t),
+            aqua: scaleHSLChannel(hsl.aqua, by: t),
+            blue: scaleHSLChannel(hsl.blue, by: t),
+            purple: scaleHSLChannel(hsl.purple, by: t),
+            magenta: scaleHSLChannel(hsl.magenta, by: t)
+        )
     }
 }
 
@@ -95,102 +186,269 @@ public enum VideoLookPresetStore {
     }
 
     public static let builtInPresets: [VideoLookPreset] = [
+        // 1. Kodak 2383 Print — modern cinema print film emulation with subtractive color density,
+        // clean black anchor, smooth highlight shoulder, and protected natural skin tones.
         VideoLookPreset(
-            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000001") ?? UUID(),
-            name: "Clean Film",
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000101") ?? UUID(),
+            name: "Kodak 2383 Print",
             isBuiltIn: true,
+            category: "Film",
+            summary: "经典电影印片风格：干净暗部、奶油高光滚降、自然暖肤色与高密度青蓝",
+            swatchHexes: ["#14262E", "#C89568", "#F2E2C4"],
             primary: PrimaryGradeSettings(
-                exposure: 0.1,
-                contrast: 14,
-                highlights: -12,
-                shadows: 8,
-                temperature: 4,
-                tint: 0,
-                saturation: 6,
-                lift: ColorWheelValue(red: 0, green: 0.01, blue: 0.02, master: -0.02),
-                gamma: .zero,
-                gain: ColorWheelValue(red: 0.02, green: 0.01, blue: -0.02, master: 0.04)
+                contrast: 16,
+                highlights: -14,
+                shadows: -4,
+                saturation: 4,
+                lift: ColorWheelValue(red: -0.018, green: 0.004, blue: 0.016, master: -0.015),
+                gamma: ColorWheelValue(red: 0.012, green: 0.003, blue: -0.012, master: 0),
+                gain: ColorWheelValue(red: 0.022, green: 0.010, blue: -0.024, master: 0.015)
             ),
             curves: VideoCurvesSettings(
                 luma: [
-                    VideoCurvePoint(x: 0, y: 0.02),
-                    VideoCurvePoint(x: 0.25, y: 0.22),
-                    VideoCurvePoint(x: 0.75, y: 0.79),
-                    VideoCurvePoint(x: 1, y: 0.97),
+                    VideoCurvePoint(x: 0.0, y: 0.012),
+                    VideoCurvePoint(x: 0.18, y: 0.155),
+                    VideoCurvePoint(x: 0.50, y: 0.505),
+                    VideoCurvePoint(x: 0.82, y: 0.845),
+                    VideoCurvePoint(x: 1.0, y: 0.965),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.25, y: 0.242),
+                    VideoCurvePoint(x: 0.72, y: 0.735),
+                    VideoCurvePoint(x: 1.0, y: 1.0),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.012),
+                    VideoCurvePoint(x: 0.25, y: 0.255),
+                    VideoCurvePoint(x: 0.75, y: 0.735),
+                    VideoCurvePoint(x: 1.0, y: 0.975),
                 ]
             ),
             hsl: VideoHSLSettings(
-                red: VideoHSLChannelAdjustment(hue: 4, saturation: -4, luminance: 2),
-                green: VideoHSLChannelAdjustment(hue: 8, saturation: -14, luminance: -4)
+                red: VideoHSLChannelAdjustment(hue: 4, saturation: 8, luminance: -10),
+                orange: VideoHSLChannelAdjustment(hue: -2, saturation: 4, luminance: 4),
+                yellow: VideoHSLChannelAdjustment(hue: -10, saturation: -14, luminance: -4),
+                green: VideoHSLChannelAdjustment(hue: 16, saturation: -24, luminance: -14),
+                aqua: VideoHSLChannelAdjustment(hue: -6, saturation: 10, luminance: -12),
+                blue: VideoHSLChannelAdjustment(hue: -10, saturation: 8, luminance: -16)
             )
         ),
+
+        // 2. Fuji Eterna — low-contrast cinema negative with luminous skin, emerald-teal greens,
+        // and airy highlight roll-off.
         VideoLookPreset(
-            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000002") ?? UUID(),
-            name: "Teal & Orange",
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000102") ?? UUID(),
+            name: "Fuji Eterna",
             isBuiltIn: true,
+            category: "Film",
+            summary: "富士电影负片质感：低反差柔和高光、通透青绿植物与清冷空气感",
+            swatchHexes: ["#1E2B2A", "#8FA89B", "#EAE6DC"],
+            primary: PrimaryGradeSettings(
+                contrast: -6,
+                highlights: -18,
+                shadows: 14,
+                saturation: -8,
+                lift: ColorWheelValue(red: -0.012, green: 0.012, blue: 0.010, master: 0.012),
+                gamma: ColorWheelValue(red: -0.006, green: 0.006, blue: 0.004, master: 0.008),
+                gain: ColorWheelValue(red: 0.008, green: 0.006, blue: -0.008, master: -0.010)
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.025),
+                    VideoCurvePoint(x: 0.25, y: 0.258),
+                    VideoCurvePoint(x: 0.75, y: 0.748),
+                    VideoCurvePoint(x: 1.0, y: 0.955),
+                ],
+                green: [
+                    VideoCurvePoint(x: 0.0, y: 0.010),
+                    VideoCurvePoint(x: 0.30, y: 0.308),
+                    VideoCurvePoint(x: 0.75, y: 0.750),
+                    VideoCurvePoint(x: 1.0, y: 0.992),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.012),
+                    VideoCurvePoint(x: 0.25, y: 0.256),
+                    VideoCurvePoint(x: 0.80, y: 0.790),
+                    VideoCurvePoint(x: 1.0, y: 0.985),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                red: VideoHSLChannelAdjustment(hue: -4, saturation: -8, luminance: -4),
+                orange: VideoHSLChannelAdjustment(hue: 2, saturation: -6, luminance: 5),
+                yellow: VideoHSLChannelAdjustment(hue: -6, saturation: -18, luminance: 2),
+                green: VideoHSLChannelAdjustment(hue: 18, saturation: -12, luminance: -10),
+                aqua: VideoHSLChannelAdjustment(hue: 4, saturation: -6, luminance: -6),
+                blue: VideoHSLChannelAdjustment(hue: -8, saturation: -10, luminance: -8)
+            )
+        ),
+
+        // 3. Classic Street — Classic Neg-inspired documentary look with punchy contrast,
+        // brick-rust reds, muted street foliage, and cool slate shadows.
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000103") ?? UUID(),
+            name: "Classic Street",
+            isBuiltIn: true,
+            category: "Film",
+            summary: "复古街拍负片风格：立体明暗反差、铁锈红暖调与深沉青灰暗部",
+            swatchHexes: ["#1F2D30", "#B86B4B", "#E8DFD1"],
             primary: PrimaryGradeSettings(
                 contrast: 18,
-                highlights: -15,
+                highlights: -10,
                 shadows: -8,
-                saturation: 12,
-                lift: ColorWheelValue(red: -0.08, green: 0.02, blue: 0.08, master: -0.02),
-                gamma: ColorWheelValue(red: 0.04, green: 0.0, blue: -0.04, master: 0),
-                gain: ColorWheelValue(red: 0.07, green: 0.01, blue: -0.06, master: 0.03)
+                saturation: -6,
+                lift: ColorWheelValue(red: -0.016, green: 0.008, blue: 0.014, master: -0.018),
+                gamma: ColorWheelValue(red: 0.006, green: 0.0, blue: -0.006, master: -0.005),
+                gain: ColorWheelValue(red: 0.018, green: 0.008, blue: -0.018, master: 0.010)
             ),
             curves: VideoCurvesSettings(
                 luma: [
-                    VideoCurvePoint(x: 0, y: 0.03),
-                    VideoCurvePoint(x: 0.25, y: 0.21),
-                    VideoCurvePoint(x: 0.75, y: 0.78),
-                    VideoCurvePoint(x: 1, y: 0.98),
+                    VideoCurvePoint(x: 0.0, y: 0.015),
+                    VideoCurvePoint(x: 0.22, y: 0.190),
+                    VideoCurvePoint(x: 0.52, y: 0.520),
+                    VideoCurvePoint(x: 0.78, y: 0.810),
+                    VideoCurvePoint(x: 1.0, y: 0.960),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.22, y: 0.210),
+                    VideoCurvePoint(x: 0.68, y: 0.695),
+                    VideoCurvePoint(x: 1.0, y: 0.990),
+                ],
+                green: [
+                    VideoCurvePoint(x: 0.0, y: 0.008),
+                    VideoCurvePoint(x: 0.25, y: 0.255),
+                    VideoCurvePoint(x: 0.75, y: 0.745),
+                    VideoCurvePoint(x: 1.0, y: 0.988),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.014),
+                    VideoCurvePoint(x: 0.28, y: 0.284),
+                    VideoCurvePoint(x: 0.75, y: 0.730),
+                    VideoCurvePoint(x: 1.0, y: 0.972),
                 ]
             ),
             hsl: VideoHSLSettings(
-                orange: VideoHSLChannelAdjustment(hue: -4, saturation: 22, luminance: 6),
-                yellow: VideoHSLChannelAdjustment(hue: -12, saturation: -20, luminance: 0),
-                green: VideoHSLChannelAdjustment(hue: 22, saturation: -30, luminance: -6),
-                aqua: VideoHSLChannelAdjustment(hue: 6, saturation: 24, luminance: -4),
-                blue: VideoHSLChannelAdjustment(hue: -14, saturation: 14, luminance: -8)
+                red: VideoHSLChannelAdjustment(hue: 10, saturation: 12, luminance: -14),
+                orange: VideoHSLChannelAdjustment(hue: -4, saturation: -6, luminance: 2),
+                yellow: VideoHSLChannelAdjustment(hue: -14, saturation: -24, luminance: -6),
+                green: VideoHSLChannelAdjustment(hue: 22, saturation: -34, luminance: -18),
+                aqua: VideoHSLChannelAdjustment(hue: -8, saturation: -10, luminance: -10),
+                blue: VideoHSLChannelAdjustment(hue: -12, saturation: -14, luminance: -18)
             )
         ),
+
+        // 4. Night 800T — tungsten cinema stock inspired by 800T with crisp cyan-blue night shadows,
+        // warm practicals/neon highlights, and controlled fluorescent greens.
         VideoLookPreset(
-            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000003") ?? UUID(),
-            name: "Soft Matte",
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000104") ?? UUID(),
+            name: "Night 800T",
             isBuiltIn: true,
+            category: "Cinema",
+            summary: "钨丝灯夜景胶片风格：清冽青蓝夜空暗部、暖橙霓虹高光与荧光绿校正",
+            swatchHexes: ["#0E2233", "#2D8A9E", "#E68A5C"],
             primary: PrimaryGradeSettings(
-                exposure: 0.05,
-                contrast: -12,
-                highlights: -24,
-                shadows: 22,
-                temperature: 6,
-                saturation: -14,
-                lift: ColorWheelValue(red: 0.02, green: 0.02, blue: 0.0, master: 0.06)
+                contrast: 12,
+                highlights: -16,
+                shadows: 6,
+                saturation: 6,
+                lift: ColorWheelValue(red: -0.022, green: 0.006, blue: 0.026, master: -0.010),
+                gamma: ColorWheelValue(red: -0.008, green: 0.004, blue: 0.012, master: 0.005),
+                gain: ColorWheelValue(red: 0.026, green: 0.006, blue: -0.016, master: 0.015)
             ),
             curves: VideoCurvesSettings(
                 luma: [
-                    VideoCurvePoint(x: 0, y: 0.08),
-                    VideoCurvePoint(x: 0.28, y: 0.28),
-                    VideoCurvePoint(x: 0.78, y: 0.77),
-                    VideoCurvePoint(x: 1, y: 0.92),
+                    VideoCurvePoint(x: 0.0, y: 0.008),
+                    VideoCurvePoint(x: 0.20, y: 0.195),
+                    VideoCurvePoint(x: 0.50, y: 0.510),
+                    VideoCurvePoint(x: 0.82, y: 0.840),
+                    VideoCurvePoint(x: 1.0, y: 0.955),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.35, y: 0.340),
+                    VideoCurvePoint(x: 0.78, y: 0.805),
+                    VideoCurvePoint(x: 1.0, y: 1.0),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.020),
+                    VideoCurvePoint(x: 0.28, y: 0.295),
+                    VideoCurvePoint(x: 0.78, y: 0.770),
+                    VideoCurvePoint(x: 1.0, y: 0.980),
                 ]
+            ),
+            hsl: VideoHSLSettings(
+                red: VideoHSLChannelAdjustment(hue: -6, saturation: 14, luminance: -6),
+                orange: VideoHSLChannelAdjustment(hue: -4, saturation: 10, luminance: 4),
+                yellow: VideoHSLChannelAdjustment(hue: -16, saturation: -12, luminance: 2),
+                green: VideoHSLChannelAdjustment(hue: 26, saturation: -18, luminance: -10),
+                aqua: VideoHSLChannelAdjustment(hue: 4, saturation: 18, luminance: -8),
+                blue: VideoHSLChannelAdjustment(hue: -8, saturation: 12, luminance: -14),
+                purple: VideoHSLChannelAdjustment(hue: -8, saturation: -10, luminance: -6),
+                magenta: VideoHSLChannelAdjustment(hue: -6, saturation: 6, luminance: -6)
             )
         ),
+
+        // 5. Natural Editorial — clean modern commercial & documentary grade with neutral balance,
+        // subtle micro-contrast, luminous skin, and restrained environment colors.
         VideoLookPreset(
-            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000004") ?? UUID(),
-            name: "Monochrome",
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000105") ?? UUID(),
+            name: "Natural Editorial",
             isBuiltIn: true,
+            category: "Editorial",
+            summary: "现代商业与纪实风：中性真实白平衡、精致微对比、通透肤色与克制环境色",
+            swatchHexes: ["#22252A", "#D4B196", "#F7F4EF"],
             primary: PrimaryGradeSettings(
-                contrast: 24,
+                contrast: 8,
                 highlights: -10,
-                shadows: -6,
-                saturation: -100
+                shadows: 6,
+                saturation: -4,
+                lift: ColorWheelValue(red: 0, green: 0, blue: 0.004, master: -0.006),
+                gamma: .zero,
+                gain: ColorWheelValue(red: 0.006, green: 0.004, blue: -0.004, master: 0.008)
             ),
             curves: VideoCurvesSettings(
                 luma: [
-                    VideoCurvePoint(x: 0, y: 0.02),
-                    VideoCurvePoint(x: 0.25, y: 0.20),
-                    VideoCurvePoint(x: 0.75, y: 0.81),
-                    VideoCurvePoint(x: 1, y: 0.99),
+                    VideoCurvePoint(x: 0.0, y: 0.006),
+                    VideoCurvePoint(x: 0.24, y: 0.228),
+                    VideoCurvePoint(x: 0.76, y: 0.776),
+                    VideoCurvePoint(x: 1.0, y: 0.985),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                red: VideoHSLChannelAdjustment(hue: 2, saturation: -4, luminance: -4),
+                orange: VideoHSLChannelAdjustment(hue: 0, saturation: -2, luminance: 5),
+                yellow: VideoHSLChannelAdjustment(hue: -8, saturation: -14, luminance: 0),
+                green: VideoHSLChannelAdjustment(hue: 10, saturation: -18, luminance: -8),
+                blue: VideoHSLChannelAdjustment(hue: -4, saturation: -6, luminance: -8)
+            )
+        ),
+
+        // 6. Silver Mono — silver-halide B&W film curve with deep black anchor, rich midtone
+        // separation, and smooth highlight roll-off.
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000106") ?? UUID(),
+            name: "Silver Mono",
+            isBuiltIn: true,
+            category: "Mono",
+            summary: "银盐黑白胶片风格：深邃黑位、丰富中间调层次与柔和银盐高光过渡",
+            swatchHexes: ["#141416", "#7A7D82", "#ECEAE4"],
+            primary: PrimaryGradeSettings(
+                contrast: 22,
+                highlights: -8,
+                shadows: -4,
+                saturation: -100,
+                lift: ColorWheelValue(red: 0, green: 0, blue: 0, master: -0.015),
+                gamma: ColorWheelValue(red: 0, green: 0, blue: 0, master: 0.010),
+                gain: ColorWheelValue(red: 0.006, green: 0.004, blue: -0.004, master: 0.020)
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.010),
+                    VideoCurvePoint(x: 0.22, y: 0.175),
+                    VideoCurvePoint(x: 0.52, y: 0.525),
+                    VideoCurvePoint(x: 0.78, y: 0.825),
+                    VideoCurvePoint(x: 1.0, y: 0.985),
                 ]
             )
         ),
