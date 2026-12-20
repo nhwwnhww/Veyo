@@ -1,3 +1,4 @@
+import AppKit
 import DevelopPanels
 import EditEngine
 import SwiftUI
@@ -66,6 +67,7 @@ public struct VideoTextTrackHeaderView: View {
 private extension Color {
     static let amberLock = Color(red: 0.96, green: 0.72, blue: 0.22)
     static let textClipFill = Color(red: 0.42, green: 0.24, blue: 0.72)
+    static let textClipFillHover = Color(red: 0.49, green: 0.29, blue: 0.82)
     static let textClipFillSelected = Color(red: 0.56, green: 0.34, blue: 0.92)
     static let textClipBorder = Color(red: 0.74, green: 0.56, blue: 1.0)
     static let textClipAmberAccent = Color(red: 0.96, green: 0.74, blue: 0.32)
@@ -82,9 +84,10 @@ public struct VideoTextTrackLaneView: View {
     }
 
     private enum Layout {
-        static let handleWidth: CGFloat = 8
-        static let minClipWidth: CGFloat = 24
-        static let snapThresholdPoints: CGFloat = 8
+        static let handleWidth: CGFloat = 10
+        static let minClipWidth: CGFloat = 26
+        static let snapThresholdPoints: CGFloat = 7
+        static let laneCoordinateSpace = "veyoTextTrackLaneSpace"
     }
 
     public let trackState: TextOverlayTrackState
@@ -100,8 +103,10 @@ public struct VideoTextTrackLaneView: View {
     @State private var activeDragClipID: UUID?
     @State private var dragStartClip: TextOverlayClip?
     @State private var dragMode: DragMode?
+    @State private var dragPreviewClip: TextOverlayClip?
     @State private var snapGuideSeconds: Double?
-    @FocusState private var isLaneFocused: Bool
+    @State private var hoveredClipID: UUID?
+    @State private var hoveredHandleKey: String?
 
     public init(
         trackState: TextOverlayTrackState,
@@ -143,12 +148,12 @@ public struct VideoTextTrackLaneView: View {
                 )
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    isLaneFocused = true
                     onSelect(nil)
                 }
 
             ForEach(trackState.clips) { clip in
-                textClipCapsule(for: clip)
+                let displayClip = (activeDragClipID == clip.id ? dragPreviewClip : nil) ?? clip
+                textClipCapsule(for: displayClip, modelClip: clip)
             }
 
             if let snapGuideSeconds {
@@ -166,40 +171,33 @@ public struct VideoTextTrackLaneView: View {
             }
         }
         .frame(width: max(1, contentWidth), height: height, alignment: .topLeading)
+        .coordinateSpace(name: Layout.laneCoordinateSpace)
         .clipped()
         .opacity(trackState.isVisible ? 1.0 : 0.45)
-        .focusable()
-        .focused($isLaneFocused)
-        .onKeyPress(.delete) {
-            handleDeleteKey()
-        }
-        .onKeyPress(.deleteForward) {
-            handleDeleteKey()
-        }
-    }
-
-    private func handleDeleteKey() -> KeyPress.Result {
-        guard !trackState.isLocked, let selectedClipID else {
-            return .ignored
-        }
-        onDeleteClip(selectedClipID)
-        return .handled
     }
 
     @ViewBuilder
-    private func textClipCapsule(for clip: TextOverlayClip) -> some View {
+    private func textClipCapsule(for clip: TextOverlayClip, modelClip: TextOverlayClip) -> some View {
         let isSelected = selectedClipID == clip.id
+        let isDraggingThis = activeDragClipID == clip.id
+        let isHovered = hoveredClipID == clip.id
         let x = CGFloat(max(0, clip.timelineStartSeconds)) * safePPS
         let w = max(Layout.minClipWidth, CGFloat(clip.durationSeconds) * safePPS)
         let capsuleHeight = max(20, height - 6)
+        let effectiveHandleWidth = min(Layout.handleWidth, max(5, w * 0.25))
 
         ZStack(alignment: .leading) {
+            // Body hit target for tap & horizontal move drag
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSelected ? Color.textClipFillSelected : Color.textClipFill)
+                .fill(
+                    isSelected || isDraggingThis
+                        ? Color.textClipFillSelected
+                        : (isHovered ? Color.textClipFillHover : Color.textClipFill)
+                )
                 .overlay(
                     LinearGradient(
                         colors: [
-                            Color.textClipAmberAccent.opacity(isSelected ? 0.24 : 0.14),
+                            Color.textClipAmberAccent.opacity(isSelected || isDraggingThis ? 0.26 : 0.14),
                             Color.clear,
                         ],
                         startPoint: .top,
@@ -210,9 +208,19 @@ public struct VideoTextTrackLaneView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 6, style: .continuous)
                         .stroke(
-                            isSelected ? Color.textClipAmberAccent : Color.textClipBorder.opacity(0.55),
-                            lineWidth: isSelected ? 1.6 : 0.9
+                            isSelected || isDraggingThis
+                                ? Color.textClipAmberAccent
+                                : Color.textClipBorder.opacity(isHovered ? 0.85 : 0.55),
+                            lineWidth: isSelected || isDraggingThis ? 1.6 : 0.9
                         )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .onTapGesture {
+                    onSelect(clip.id)
+                }
+                .gesture(
+                    clipDragGesture(for: modelClip, mode: .move),
+                    including: trackState.isLocked ? .none : .all
                 )
 
             HStack(spacing: 4) {
@@ -224,39 +232,60 @@ public struct VideoTextTrackLaneView: View {
                     .background(Color.textClipAmberAccent.opacity(0.92))
                     .cornerRadius(3)
 
-                Text(clip.summaryText)
-                    .font(.system(size: 10.5, weight: .medium))
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+                if isDraggingThis {
+                    Text(String(format: "%.2fs · %.2fs", clip.timelineStartSeconds, clip.durationSeconds))
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(Color.textClipAmberAccent)
+                        .lineLimit(1)
+                } else {
+                    Text(clip.summaryText)
+                        .font(.system(size: 10.5, weight: .medium))
+                        .foregroundStyle(.white)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
 
                 Spacer(minLength: 2)
             }
-            .padding(.horizontal, Layout.handleWidth + 2)
+            .padding(.horizontal, effectiveHandleWidth + 2)
             .allowsHitTesting(false)
 
             if !trackState.isLocked {
-                // Left trim handle
-                HStack {
-                    trimHandle(isLeft: true, isSelected: isSelected)
-                        .gesture(clipDragGesture(for: clip, mode: .trimLeft))
+                // Left & right trim handles use highPriorityGesture in the stationary lane coordinate space
+                // so edge trimming never conflicts with body dragging or oscillates with .offset(x:).
+                HStack(spacing: 0) {
+                    trimHandle(
+                        clipID: clip.id,
+                        isLeft: true,
+                        isSelected: isSelected || isDraggingThis,
+                        handleWidth: effectiveHandleWidth,
+                        capsuleHeight: capsuleHeight
+                    )
+                    .highPriorityGesture(clipDragGesture(for: modelClip, mode: .trimLeft))
+
                     Spacer(minLength: 0)
-                    trimHandle(isLeft: false, isSelected: isSelected)
-                        .gesture(clipDragGesture(for: clip, mode: .trimRight))
+
+                    trimHandle(
+                        clipID: clip.id,
+                        isLeft: false,
+                        isSelected: isSelected || isDraggingThis,
+                        handleWidth: effectiveHandleWidth,
+                        capsuleHeight: capsuleHeight
+                    )
+                    .highPriorityGesture(clipDragGesture(for: modelClip, mode: .trimRight))
                 }
             }
         }
         .frame(width: w, height: capsuleHeight)
         .offset(x: x, y: (height - capsuleHeight) * 0.5)
-        .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-        .onTapGesture {
-            isLaneFocused = true
-            onSelect(clip.id)
+        .zIndex(isDraggingThis ? 10 : (isSelected ? 5 : 1))
+        .onHover { hovering in
+            if hovering {
+                hoveredClipID = clip.id
+            } else if hoveredClipID == clip.id {
+                hoveredClipID = nil
+            }
         }
-        .gesture(
-            clipDragGesture(for: clip, mode: .move),
-            including: trackState.isLocked ? .none : .all
-        )
         .contextMenu {
             if !trackState.isLocked {
                 Button("选中文字") {
@@ -271,28 +300,51 @@ public struct VideoTextTrackLaneView: View {
         .help("\(clip.summaryText) (\(String(format: "%.2fs", clip.timelineStartSeconds)) – \(String(format: "%.2fs", clip.timelineEndSeconds)))")
     }
 
-    private func trimHandle(isLeft: Bool, isSelected: Bool) -> some View {
-        ZStack {
+    private func trimHandle(
+        clipID: UUID,
+        isLeft: Bool,
+        isSelected: Bool,
+        handleWidth: CGFloat,
+        capsuleHeight: CGFloat
+    ) -> some View {
+        let key = "\(clipID.uuidString)-\(isLeft ? "L" : "R")"
+        let isHandleHovered = hoveredHandleKey == key
+        return ZStack {
             Color.white.opacity(0.001)
-            RoundedRectangle(cornerRadius: 1)
-                .fill(isSelected ? Color.textClipAmberAccent : Color.white.opacity(0.42))
-                .frame(width: 2.5, height: max(10, height - 18))
+            RoundedRectangle(cornerRadius: 1.2)
+                .fill(
+                    isHandleHovered || isSelected
+                        ? Color.textClipAmberAccent
+                        : Color.white.opacity(0.45)
+                )
+                .frame(width: isHandleHovered ? 3 : 2.2, height: max(10, capsuleHeight - 10))
                 .padding(isLeft ? .leading : .trailing, 2)
         }
-        .frame(width: Layout.handleWidth, height: max(20, height - 6))
+        .frame(width: handleWidth, height: capsuleHeight)
         .contentShape(Rectangle())
+        .onHover { hovering in
+            if hovering {
+                if hoveredHandleKey != key {
+                    hoveredHandleKey = key
+                    NSCursor.resizeLeftRight.push()
+                }
+            } else if hoveredHandleKey == key {
+                hoveredHandleKey = nil
+                NSCursor.pop()
+            }
+        }
+        .help(isLeft ? "拖动左边缘调整入点" : "拖动右边缘调整时长")
     }
 
     private func clipDragGesture(for clip: TextOverlayClip, mode: DragMode) -> some Gesture {
-        DragGesture(minimumDistance: 2, coordinateSpace: .local)
+        DragGesture(minimumDistance: mode == .move ? 2 : 1, coordinateSpace: .named(Layout.laneCoordinateSpace))
             .onChanged { value in
                 guard !trackState.isLocked else { return }
-                if activeDragClipID != clip.id {
+                if activeDragClipID != clip.id || dragMode != mode {
                     activeDragClipID = clip.id
                     dragStartClip = clip
                     dragMode = mode
                     onSelect(clip.id)
-                    isLaneFocused = true
                 }
                 guard let anchor = dragStartClip, let currentMode = dragMode else { return }
                 let (updated, snapped) = computeUpdatedClip(
@@ -300,6 +352,7 @@ public struct VideoTextTrackLaneView: View {
                     mode: currentMode,
                     translationX: value.translation.width
                 )
+                dragPreviewClip = updated
                 snapGuideSeconds = snapped
                 onUpdateClip(updated, false)
             }
@@ -315,6 +368,7 @@ public struct VideoTextTrackLaneView: View {
                 activeDragClipID = nil
                 dragStartClip = nil
                 dragMode = nil
+                dragPreviewClip = nil
                 snapGuideSeconds = nil
                 onUpdateClip(updated, true)
             }
@@ -329,19 +383,36 @@ public struct VideoTextTrackLaneView: View {
         var updated = anchor
         var snappedTime: Double?
 
+        // Snap targets: 0.0s, playhead, and other T1 clip start/end edges
+        var snapTargets: [Double] = [0.0, playheadSeconds]
+        for other in trackState.clips where other.id != anchor.id {
+            snapTargets.append(other.timelineStartSeconds)
+            snapTargets.append(other.timelineEndSeconds)
+        }
+
+        func nearestSnap(for value: Double) -> Double? {
+            var best: Double?
+            var bestDist = snapThresholdSeconds
+            for target in snapTargets {
+                let d = abs(value - target)
+                if d <= bestDist {
+                    bestDist = d
+                    best = target
+                }
+            }
+            return best
+        }
+
         switch mode {
         case .move:
             var newStart = max(0.0, anchor.timelineStartSeconds + deltaSeconds)
             let newEnd = newStart + anchor.durationSeconds
-            if abs(newStart - playheadSeconds) <= snapThresholdSeconds {
-                newStart = max(0.0, playheadSeconds)
+            if let snap = nearestSnap(for: newStart) {
+                newStart = max(0.0, snap)
                 snappedTime = newStart
-            } else if abs(newEnd - playheadSeconds) <= snapThresholdSeconds {
-                newStart = max(0.0, playheadSeconds - anchor.durationSeconds)
-                snappedTime = playheadSeconds
-            } else if abs(newStart) <= snapThresholdSeconds {
-                newStart = 0.0
-                snappedTime = 0.0
+            } else if let snap = nearestSnap(for: newEnd) {
+                newStart = max(0.0, snap - anchor.durationSeconds)
+                snappedTime = snap
             }
             updated.timelineStartSeconds = newStart
 
@@ -349,14 +420,9 @@ public struct VideoTextTrackLaneView: View {
             let fixedEnd = anchor.timelineEndSeconds
             let maxStart = fixedEnd - TextOverlayClip.minimumDurationSeconds
             var newStart = min(max(0.0, anchor.timelineStartSeconds + deltaSeconds), maxStart)
-            if abs(newStart - playheadSeconds) <= snapThresholdSeconds,
-               playheadSeconds >= 0,
-               playheadSeconds <= maxStart {
-                newStart = playheadSeconds
-                snappedTime = playheadSeconds
-            } else if abs(newStart) <= snapThresholdSeconds {
-                newStart = 0.0
-                snappedTime = 0.0
+            if let snap = nearestSnap(for: newStart), snap >= 0, snap <= maxStart {
+                newStart = snap
+                snappedTime = snap
             }
             updated.timelineStartSeconds = newStart
             updated.durationSeconds = max(TextOverlayClip.minimumDurationSeconds, fixedEnd - newStart)
@@ -364,10 +430,9 @@ public struct VideoTextTrackLaneView: View {
         case .trimRight:
             let minEnd = anchor.timelineStartSeconds + TextOverlayClip.minimumDurationSeconds
             var newEnd = max(minEnd, anchor.timelineEndSeconds + deltaSeconds)
-            if abs(newEnd - playheadSeconds) <= snapThresholdSeconds,
-               playheadSeconds >= minEnd {
-                newEnd = playheadSeconds
-                snappedTime = playheadSeconds
+            if let snap = nearestSnap(for: newEnd), snap >= minEnd {
+                newEnd = snap
+                snappedTime = snap
             }
             updated.durationSeconds = max(TextOverlayClip.minimumDurationSeconds, newEnd - anchor.timelineStartSeconds)
         }
