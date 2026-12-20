@@ -114,7 +114,7 @@ struct LANSyncSheet: View {
                     .foregroundColor(DevelopTheme.accent)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text("局域网双向同步 (Veyo LAN Sync v2)")
+                Text("局域网双向同步 (Veyo LAN Sync v3)")
                     .font(.system(size: 16, weight: .semibold))
                     .foregroundColor(DevelopTheme.labelPrimary)
                 Text("同 Wi-Fi 下自动发现 iPhone、Windows 与 Mac，支持字段级无冲突合并相册索引、星级调色与预设。")
@@ -163,9 +163,14 @@ struct LANSyncSheet: View {
                             .padding(.vertical, 2)
                             .background(platformColor(for: peer.platform).opacity(0.16), in: Capsule())
                     }
-                    Text("\(peer.projects.count) 个相册 · 已在线")
-                        .font(.system(size: 11))
-                        .foregroundColor(DevelopTheme.labelSecondary)
+                    HStack(spacing: 5) {
+                        Circle()
+                            .fill(peer.connectionState == .reconnecting ? Color.orange : Color.green)
+                            .frame(width: 6, height: 6)
+                        Text("\(peer.projects.count) 个相册 · \(peer.connectionState == .reconnecting ? "重连中…" : "已在线")")
+                            .font(.system(size: 11))
+                            .foregroundColor(peer.connectionState == .reconnecting ? .orange : DevelopTheme.labelSecondary)
+                    }
                 }
 
                 Spacer()

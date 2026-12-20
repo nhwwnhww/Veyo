@@ -2221,6 +2221,7 @@ final class AppState: ObservableObject {
                 let savedURLs = await self.lanSync.pullOriginalMediaFiles(
                     from: peer,
                     projectID: pack.projectID,
+                    albumSyncID: pack.effectiveAlbumSyncID,
                     filenames: report.unmatchedFilenames,
                     into: destDir
                 )
@@ -2495,6 +2496,7 @@ final class AppState: ObservableObject {
             let savedURLs = await self.lanSync.pullOriginalMediaFiles(
                 from: peer,
                 projectID: pack.projectID,
+                albumSyncID: pack.effectiveAlbumSyncID,
                 filenames: targetFilenames,
                 into: destDir
             )
@@ -2846,6 +2848,7 @@ final class AppState: ObservableObject {
             let savedURLs = await lanSync.pullOriginalMediaFiles(
                 from: peer,
                 projectID: pack.projectID,
+                albumSyncID: pack.effectiveAlbumSyncID,
                 filenames: report.unmatchedFilenames,
                 into: destDir
             )
