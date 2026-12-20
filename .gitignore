@@ -5,3 +5,12 @@ dist/
 *.xcodeproj/xcuserdata
 Veyo.xcodeproj/xcuserdata/
 Veyo.xcodeproj/project.xcworkspace/xcuserdata/
+
+# Local private API / OAuth secrets (never commit to public repo)
+Config/LocalSecrets.json
+**/LocalSecrets.json
+client_secret_*.json
+*.oauth.json
+.env
+.env.local
+
