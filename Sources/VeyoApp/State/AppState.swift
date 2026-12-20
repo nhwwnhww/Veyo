@@ -460,6 +460,17 @@ final class AppState: ObservableObject {
     @Published var presetIntensity: Double = 1.0
     private var presetBaselineSettings: EditSettings? = nil
 
+    // Smart Style Enhance V2 (Analyze -> Recommend Top-4 -> Adaptive Apply)
+    @Published var isSmartEnhancePresented: Bool = false
+    @Published var isAnalyzingSmartEnhance: Bool = false
+    @Published var smartEnhanceSession: SmartEnhanceSessionResult? = nil
+    @Published var smartEnhanceSelectedStyleID: String? = nil
+    @Published var smartEnhanceIntensity: Double = 0.90
+    @Published var smartEnhanceThumbnails: [String: CGImage] = [:]
+    private var smartEnhanceBaselineSettings: EditSettings? = nil
+    private var smartEnhanceTargetPhotoID: UUID? = nil
+    private var smartEnhanceTask: Task<Void, Never>? = nil
+
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
         didSet {
@@ -3390,6 +3401,9 @@ final class AppState: ObservableObject {
             }
             scheduleRender(immediatePreview: true)
         } else {
+            if isSmartEnhancePresented {
+                cancelSmartEnhance()
+            }
             isCropToolActive = false
             isToneCurveTATActive = false
             tatHoverNormalizedLuminance = nil
@@ -3469,6 +3483,9 @@ final class AppState: ObservableObject {
     }
 
     private func onActivePhotoChanged() {
+        if isSmartEnhancePresented {
+            cancelSmartEnhance()
+        }
         dragBaselineSettings = nil
         isDraggingSlider = false
         cancelRenders()
@@ -4316,18 +4333,227 @@ final class AppState: ObservableObject {
     }
 
     func applySmartEnhance() {
-        guard let photo = activePhoto else { return }
+        openSmartEnhanceSheet()
+    }
+
+    func openSmartEnhanceSheet() {
+        guard activeModule == .develop, let photo = activePhoto, !photo.isMissing else { return }
+        if isSmartEnhancePresented && smartEnhanceTargetPhotoID == photo.id {
+            return
+        }
+        if isSmartEnhancePresented {
+            cancelSmartEnhance()
+        }
+
+        isCropToolActive = false
+        isToneCurveTATActive = false
+        isPointColorEyedropperActive = false
+        isDetailLoupePickerActive = false
+        showBeforeAfter = false
+
         activePresetID = nil
         presetIntensity = 1.0
         presetBaselineSettings = nil
-        let updated = PresetLibrary.smartEnhance(base: photo.settings, histogram: histogram)
-        guard updated != photo.settings else { return }
-        photo.settings = updated
-        photo.recordHistory(label: "Smart Enhance", newSettings: updated)
-        objectWillChange.send()
-        scheduleRender(immediatePreview: true)
-        scheduleSidecarSave(for: photo)
-        showToast("已应用智能优化（高光保护）")
+
+        let baseline = photo.settings
+        let targetPhotoID = photo.id
+        smartEnhanceTask?.cancel()
+        smartEnhanceBaselineSettings = baseline
+        smartEnhanceTargetPhotoID = targetPhotoID
+        smartEnhanceSession = nil
+        smartEnhanceSelectedStyleID = nil
+        smartEnhanceThumbnails = [:]
+        smartEnhanceIntensity = 0.90
+        isAnalyzingSmartEnhance = true
+        isSmartEnhancePresented = true
+
+        smartEnhanceTask = Task { [weak self] in
+            guard let self else { return }
+            guard let pipeline = await self.ensureSourceLoaded(for: photo) else {
+                guard !Task.isCancelled, self.smartEnhanceTargetPhotoID == targetPhotoID else { return }
+                self.isAnalyzingSmartEnhance = false
+                self.isSmartEnhancePresented = false
+                self.showToast("无法加载原图进行智能分析")
+                return
+            }
+            guard !Task.isCancelled, self.smartEnhanceTargetPhotoID == targetPhotoID else { return }
+
+            let session: SmartEnhanceSessionResult? = await Task.detached(priority: .userInitiated) {
+                if Task.isCancelled { return nil }
+                guard let baseCI = try? pipeline.renderForDisplay(
+                    baseline,
+                    quality: .preview(maxPixelSize: 320),
+                    includeCrop: true,
+                    overlays: .init(),
+                    interactive: false
+                ) else {
+                    return nil
+                }
+                return SmartStyleEnhancer.analyzeAndRecommend(
+                    from: baseCI,
+                    baseSettings: baseline,
+                    ciContext: RenderContext.shared.histogramCIContext
+                )
+            }.value
+
+            guard !Task.isCancelled,
+                  self.isSmartEnhancePresented,
+                  self.activePhotoID == targetPhotoID,
+                  self.smartEnhanceTargetPhotoID == targetPhotoID else {
+                return
+            }
+
+            guard let session, !session.recommendations.isEmpty else {
+                self.isAnalyzingSmartEnhance = false
+                self.isSmartEnhancePresented = false
+                self.showToast("智能分析未能生成推荐方案")
+                return
+            }
+
+            self.smartEnhanceSession = session
+            self.smartEnhanceIntensity = session.defaultIntensity
+            self.isAnalyzingSmartEnhance = false
+            if let first = session.recommendations.first {
+                self.selectSmartEnhanceStyle(first.templateID)
+            }
+
+            let defaultIntensity = session.defaultIntensity
+            let recs = session.recommendations
+            let renderedThumbs: [String: CGImage] = await Task.detached(priority: .userInitiated) {
+                var map: [String: CGImage] = [:]
+                let ctx = RenderContext.shared.histogramCIContext
+                let cs = RenderContext.shared.displayColorSpace
+                for rec in recs {
+                    if Task.isCancelled { break }
+                    let blended = SmartStyleEnhancer.blend(
+                        recommendation: rec,
+                        onto: baseline,
+                        intensity: defaultIntensity
+                    )
+                    if let ci = try? pipeline.renderForDisplay(
+                        blended,
+                        quality: .preview(maxPixelSize: 280),
+                        includeCrop: true,
+                        overlays: .init(),
+                        interactive: false
+                    ),
+                    !ci.extent.isEmpty,
+                    !ci.extent.isInfinite,
+                    let cg = ctx.createCGImage(ci, from: ci.extent, format: .RGBA8, colorSpace: cs) {
+                        map[rec.templateID] = cg
+                    }
+                }
+                return map
+            }.value
+
+            guard !Task.isCancelled,
+                  self.isSmartEnhancePresented,
+                  self.activePhotoID == targetPhotoID,
+                  self.smartEnhanceTargetPhotoID == targetPhotoID else {
+                return
+            }
+            self.smartEnhanceThumbnails = renderedThumbs
+        }
+    }
+
+    func selectSmartEnhanceStyle(_ styleID: String) {
+        guard isSmartEnhancePresented,
+              let session = smartEnhanceSession,
+              session.recommendations.contains(where: { $0.templateID == styleID }) else {
+            return
+        }
+        smartEnhanceSelectedStyleID = styleID
+        applySmartEnhancePreview(immediate: true)
+    }
+
+    func updateSmartEnhanceIntensity(_ value: Double) {
+        let clamped = min(1.0, max(0.0, value))
+        guard abs(clamped - smartEnhanceIntensity) > 1e-4 else { return }
+        smartEnhanceIntensity = clamped
+        applySmartEnhancePreview(immediate: false)
+    }
+
+    private func applySmartEnhancePreview(immediate: Bool) {
+        guard let photo = activePhoto,
+              photo.id == smartEnhanceTargetPhotoID,
+              let baseline = smartEnhanceBaselineSettings,
+              let session = smartEnhanceSession,
+              let selectedID = smartEnhanceSelectedStyleID,
+              let rec = session.recommendations.first(where: { $0.templateID == selectedID }) else {
+            return
+        }
+        let blended = SmartStyleEnhancer.blend(
+            recommendation: rec,
+            onto: baseline,
+            intensity: smartEnhanceIntensity
+        )
+        guard photo.settings != blended else { return }
+        photo.settings = blended
+        if activeModule == .develop {
+            scheduleRender(immediatePreview: immediate)
+        }
+    }
+
+    func commitSmartEnhance() {
+        smartEnhanceTask?.cancel()
+        smartEnhanceTask = nil
+        defer {
+            isSmartEnhancePresented = false
+            isAnalyzingSmartEnhance = false
+            smartEnhanceSession = nil
+            smartEnhanceSelectedStyleID = nil
+            smartEnhanceThumbnails = [:]
+            smartEnhanceBaselineSettings = nil
+            smartEnhanceTargetPhotoID = nil
+        }
+        guard let photo = activePhoto,
+              photo.id == smartEnhanceTargetPhotoID,
+              let baseline = smartEnhanceBaselineSettings,
+              let session = smartEnhanceSession,
+              let selectedID = smartEnhanceSelectedStyleID,
+              let rec = session.recommendations.first(where: { $0.templateID == selectedID }) else {
+            return
+        }
+        let finalSettings = SmartStyleEnhancer.blend(
+            recommendation: rec,
+            onto: baseline,
+            intensity: smartEnhanceIntensity
+        )
+        photo.settings = finalSettings
+        if finalSettings != baseline {
+            photo.recordHistory(label: "智能风格：\(rec.name)", newSettings: finalSettings)
+            scheduleSidecarSave(for: photo)
+            objectWillChange.send()
+        }
+        if activeModule == .develop {
+            scheduleRender(immediatePreview: true)
+        }
+        let pct = Int((smartEnhanceIntensity * 100.0).rounded())
+        showToast("已应用「\(rec.name)」(\(pct)%)")
+    }
+
+    func cancelSmartEnhance() {
+        smartEnhanceTask?.cancel()
+        smartEnhanceTask = nil
+        let baseline = smartEnhanceBaselineSettings
+        let targetID = smartEnhanceTargetPhotoID
+        isSmartEnhancePresented = false
+        isAnalyzingSmartEnhance = false
+        smartEnhanceSession = nil
+        smartEnhanceSelectedStyleID = nil
+        smartEnhanceThumbnails = [:]
+        smartEnhanceBaselineSettings = nil
+        smartEnhanceTargetPhotoID = nil
+
+        if let baseline,
+           let targetID,
+           let photo = photos.first(where: { $0.id == targetID }),
+           photo.settings != baseline {
+            photo.settings = baseline
+            if activeModule == .develop && activePhotoID == targetID {
+                scheduleRender(immediatePreview: true)
+            }
+        }
     }
 
     func copySettings() {

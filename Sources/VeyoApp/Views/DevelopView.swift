@@ -390,7 +390,18 @@ struct DevelopView: View {
                         Spacer()
                     }
                 }
+
+                if appState.isSmartEnhancePresented && !appState.isFullscreenPreview {
+                    VStack {
+                        Spacer()
+                        SmartEnhanceSheetView(appState: appState)
+                            .padding(.horizontal, 16)
+                            .padding(.bottom, 14)
+                    }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
             }
+            .animation(.spring(response: 0.28, dampingFraction: 0.88), value: appState.isSmartEnhancePresented)
 
             if !appState.isFullscreenPreview {
                 DevelopCanvasToolbarView(appState: appState, photo: photo)
