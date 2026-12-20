@@ -1,6 +1,7 @@
 # Veyo Desktop 开发手册与 AI 协作规范（DEV_HANDOFF）
 
-> **当前版本状态：`v1.2.0`**  
+> **当前版本状态：`v1.3.0`**  
+> **v1.3.0 里程碑**：新增视频时间线转场系统与 Metal 悬停擦洗预览、独立 `T1` 文字轨、素材箱缩略图缩放滑块与多选批量入轨、Cloud Effects Vault（本地 `0600` OAuth Token 安全存储）、6 套现代胶片 Look Presets、端侧视频智能调色向导，以及局域网同步协议 v2 跨端互通。  
 > **运行目标**：Apple Silicon M2 Mac（macOS 14.0+，`arm64`，Swift 5 语言模式，`project.yml` 为工程唯一来源）。
 
 ## 1. 核心模块与架构红线
