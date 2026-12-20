@@ -178,7 +178,10 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var playingTimelineClipID: UUID?
     @Published var audioWaveformPeaks: [String: [Float]] = [:]
     @Published var lookPresets: [VideoLookPreset] = []
+    @Published var isAnalyzingSmartGrade: Bool = false
+    @Published var smartGradeAnalysis: VideoSmartGradeAnalysis?
     private var previewingLookPresetID: UUID?
+    private var smartGradeTask: Task<Void, Never>?
 
     private(set) var renderer: VideoMetalRenderer?
     private(set) var playerController: VideoPlayerController?
@@ -2347,6 +2350,109 @@ final class VideoWorkspaceState: ObservableObject {
         }
         syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
         onStatusToast?(toastLabel)
+    }
+
+    func analyzeActiveClipForSmartGrade() {
+        let clip = activeTimelineClip ?? playingTimelineClip
+        let source = clip.flatMap { sourceVideo(for: $0) } ?? activeVideo
+        guard let source, !source.isMissing else {
+            onStatusToast?("当前没有可分析的视频片段")
+            return
+        }
+
+        let targetClipID = clip?.id ?? source.id
+        let trimStart = clip?.trimStartSeconds ?? 0
+        let trimEnd = clip?.trimEndSeconds ?? source.metadata?.durationSeconds ?? 5.0
+        let baseGrade = clip?.grade ?? source.grade
+        let presetsSnapshot = lookPresets
+        let url = source.url
+
+        smartGradeTask?.cancel()
+        isAnalyzingSmartGrade = true
+
+        smartGradeTask = Task { [weak self] in
+            let analysis = await VideoSmartGradeAnalyzer.analyzeClip(
+                clipID: targetClipID,
+                url: url,
+                trimStartSeconds: trimStart,
+                trimEndSeconds: trimEnd,
+                baseGrade: baseGrade,
+                availablePresets: presetsSnapshot
+            )
+            guard let self, !Task.isCancelled else { return }
+            self.smartGradeAnalysis = analysis
+            self.isAnalyzingSmartGrade = false
+        }
+    }
+
+    func previewSmartGrade(_ grade: VideoGradeSettings, token: UUID) {
+        previewingLookPresetID = token
+        let lutURL = resolveLUTURL(for: grade)
+        renderer?.updateGrade(grade, lutURL: lutURL)
+    }
+
+    func applySmartGrade(_ grade: VideoGradeSettings, label: String) {
+        previewingLookPresetID = nil
+        let targetIDs: Set<UUID>
+        if developTab == .color && !selectedTimelineClipIDs.isEmpty {
+            targetIDs = selectedTimelineClipIDs
+        } else if let activeID = activeTimelineClip?.id {
+            targetIDs = [activeID]
+        } else {
+            guard let active = activeVideo else { return }
+            var updated = active.grade
+            updated.primary = grade.primary
+            updated.curves = grade.curves
+            updated.hsl = grade.hsl
+            active.grade = updated
+            prewarmAndApplyGrade(for: active)
+            onCatalogDirty?()
+            onStatusToast?("已应用智能方案：\(label)")
+            return
+        }
+
+        var clips = timeline.v1Clips
+        let matchedIndices = clips.indices.filter { targetIDs.contains(clips[$0].id) }
+        guard !matchedIndices.isEmpty else { return }
+
+        pushTimelineUndoSnapshot()
+        var updatedPlayingClip: TimelineClip?
+        var updatedInspectorClip: TimelineClip?
+
+        for idx in matchedIndices {
+            var updated = clips[idx].grade
+            updated.primary = grade.primary
+            updated.curves = grade.curves
+            updated.hsl = grade.hsl
+            clips[idx].grade = updated
+            if clips[idx].id == playingTimelineClipID {
+                updatedPlayingClip = clips[idx]
+            }
+            if clips[idx].id == activeTimelineClipID {
+                updatedInspectorClip = clips[idx]
+            }
+        }
+
+        timeline.v1Clips = clips
+        if let activeID = activeTimelineClipID,
+           let clip = clips.first(where: { $0.id == activeID }),
+           let source = sourceVideo(for: clip) {
+            source.grade = clip.grade
+        }
+
+        if let playing = updatedPlayingClip {
+            if activeOutputColorSpace != playing.grade.outputSpace {
+                activeOutputColorSpace = playing.grade.outputSpace
+            }
+            prewarmAndApplyGrade(playing.grade, forClipID: playing.id)
+        } else if let inspector = updatedInspectorClip, playingTimelineClipID == nil {
+            if activeOutputColorSpace != inspector.grade.outputSpace {
+                activeOutputColorSpace = inspector.grade.outputSpace
+            }
+            prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
+        }
+        syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
+        onStatusToast?("已应用智能方案：\(label)")
     }
 
     func saveCurrentGradeAsPreset(name: String) {
