@@ -493,9 +493,12 @@ final class AppState: ObservableObject {
     @Published var smartEnhanceSelectedStyleID: String? = nil
     @Published var smartEnhanceIntensity: Double = 0.90
     @Published var smartEnhanceThumbnails: [String: CGImage] = [:]
+    @Published var smartEnhanceSceneOverride: AutoEnhanceSceneOverride = .auto
+    private var smartEnhanceRawAnalysis: PhotoAnalysisProfile? = nil
     private var smartEnhanceBaselineSettings: EditSettings? = nil
     private var smartEnhanceTargetPhotoID: UUID? = nil
     private var smartEnhanceTask: Task<Void, Never>? = nil
+    private var smartEnhanceThumbTask: Task<Void, Never>? = nil
 
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
@@ -4394,14 +4397,21 @@ final class AppState: ObservableObject {
         let baseline = photo.settings
         let targetPhotoID = photo.id
         smartEnhanceTask?.cancel()
+        smartEnhanceThumbTask?.cancel()
+        smartEnhanceThumbTask = nil
         smartEnhanceBaselineSettings = baseline
         smartEnhanceTargetPhotoID = targetPhotoID
+        smartEnhanceRawAnalysis = nil
+        smartEnhanceSceneOverride = .auto
         smartEnhanceSession = nil
         smartEnhanceSelectedStyleID = nil
         smartEnhanceThumbnails = [:]
         smartEnhanceIntensity = 0.90
         isAnalyzingSmartEnhance = true
         isSmartEnhancePresented = true
+
+        let hasPortraitHint = baseline.masks.contains { $0.kind == .people }
+        let hasSkyHint = baseline.masks.contains { $0.kind == .sky }
 
         smartEnhanceTask = Task { [weak self] in
             guard let self else { return }
@@ -4428,7 +4438,9 @@ final class AppState: ObservableObject {
                 return SmartStyleEnhancer.analyzeAndRecommend(
                     from: baseCI,
                     baseSettings: baseline,
-                    ciContext: RenderContext.shared.histogramCIContext
+                    ciContext: RenderContext.shared.histogramCIContext,
+                    hasPortrait: hasPortraitHint,
+                    hasSky: hasSkyHint
                 )
             }.value
 
@@ -4446,6 +4458,7 @@ final class AppState: ObservableObject {
                 return
             }
 
+            self.smartEnhanceRawAnalysis = session.analysis
             self.smartEnhanceSession = session
             self.smartEnhanceIntensity = session.defaultIntensity
             self.isAnalyzingSmartEnhance = false
@@ -4453,8 +4466,67 @@ final class AppState: ObservableObject {
                 self.selectSmartEnhanceStyle(first.templateID)
             }
 
-            let defaultIntensity = session.defaultIntensity
-            let recs = session.recommendations
+            self.scheduleSmartEnhanceThumbnails(
+                for: session,
+                baseline: baseline,
+                targetPhotoID: targetPhotoID,
+                pipeline: pipeline
+            )
+        }
+    }
+
+    func overrideSmartEnhanceScene(_ mode: AutoEnhanceSceneOverride) {
+        guard isSmartEnhancePresented,
+              mode != smartEnhanceSceneOverride,
+              let rawAnalysis = smartEnhanceRawAnalysis,
+              let baseline = smartEnhanceBaselineSettings,
+              let targetPhotoID = smartEnhanceTargetPhotoID,
+              let photo = activePhoto,
+              photo.id == targetPhotoID else {
+            return
+        }
+
+        smartEnhanceSceneOverride = mode
+        let updatedSession = SmartStyleEnhancer.recomputeRecommendations(
+            from: rawAnalysis,
+            baseSettings: baseline,
+            override: mode
+        )
+        smartEnhanceSession = updatedSession
+        smartEnhanceThumbnails = [:]
+        if let first = updatedSession.recommendations.first {
+            selectSmartEnhanceStyle(first.templateID)
+        }
+
+        smartEnhanceThumbTask?.cancel()
+        smartEnhanceThumbTask = Task { [weak self] in
+            guard let self else { return }
+            guard let pipeline = await self.ensureSourceLoaded(for: photo) else { return }
+            guard !Task.isCancelled,
+                  self.isSmartEnhancePresented,
+                  self.activePhotoID == targetPhotoID,
+                  self.smartEnhanceTargetPhotoID == targetPhotoID else {
+                return
+            }
+            self.scheduleSmartEnhanceThumbnails(
+                for: updatedSession,
+                baseline: baseline,
+                targetPhotoID: targetPhotoID,
+                pipeline: pipeline
+            )
+        }
+    }
+
+    private func scheduleSmartEnhanceThumbnails(
+        for session: SmartEnhanceSessionResult,
+        baseline: EditSettings,
+        targetPhotoID: UUID,
+        pipeline: ImagePipeline
+    ) {
+        smartEnhanceThumbTask?.cancel()
+        let intensity = smartEnhanceIntensity
+        let recs = session.recommendations
+        smartEnhanceThumbTask = Task { [weak self] in
             let renderedThumbs: [String: CGImage] = await Task.detached(priority: .userInitiated) {
                 var map: [String: CGImage] = [:]
                 let ctx = RenderContext.shared.histogramCIContext
@@ -4464,7 +4536,7 @@ final class AppState: ObservableObject {
                     let blended = SmartStyleEnhancer.blend(
                         recommendation: rec,
                         onto: baseline,
-                        intensity: defaultIntensity
+                        intensity: intensity
                     )
                     if let ci = try? pipeline.renderForDisplay(
                         blended,
@@ -4482,7 +4554,8 @@ final class AppState: ObservableObject {
                 return map
             }.value
 
-            guard !Task.isCancelled,
+            guard let self,
+                  !Task.isCancelled,
                   self.isSmartEnhancePresented,
                   self.activePhotoID == targetPhotoID,
                   self.smartEnhanceTargetPhotoID == targetPhotoID else {
@@ -4533,12 +4606,16 @@ final class AppState: ObservableObject {
     func commitSmartEnhance() {
         smartEnhanceTask?.cancel()
         smartEnhanceTask = nil
+        smartEnhanceThumbTask?.cancel()
+        smartEnhanceThumbTask = nil
         defer {
             isSmartEnhancePresented = false
             isAnalyzingSmartEnhance = false
             smartEnhanceSession = nil
             smartEnhanceSelectedStyleID = nil
             smartEnhanceThumbnails = [:]
+            smartEnhanceSceneOverride = .auto
+            smartEnhanceRawAnalysis = nil
             smartEnhanceBaselineSettings = nil
             smartEnhanceTargetPhotoID = nil
         }
@@ -4571,6 +4648,8 @@ final class AppState: ObservableObject {
     func cancelSmartEnhance() {
         smartEnhanceTask?.cancel()
         smartEnhanceTask = nil
+        smartEnhanceThumbTask?.cancel()
+        smartEnhanceThumbTask = nil
         let baseline = smartEnhanceBaselineSettings
         let targetID = smartEnhanceTargetPhotoID
         isSmartEnhancePresented = false
@@ -4578,6 +4657,8 @@ final class AppState: ObservableObject {
         smartEnhanceSession = nil
         smartEnhanceSelectedStyleID = nil
         smartEnhanceThumbnails = [:]
+        smartEnhanceSceneOverride = .auto
+        smartEnhanceRawAnalysis = nil
         smartEnhanceBaselineSettings = nil
         smartEnhanceTargetPhotoID = nil
 
