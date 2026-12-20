@@ -284,6 +284,7 @@ private struct TransitionBinCard: View {
     let onApplyToActiveSeam: () -> Void
 
     @State private var isHovering = false
+    @State private var previewTriggerToken: Int = 0
 
     private var isCloudUndownloaded: Bool {
         if item.source == .cloud {
@@ -295,22 +296,20 @@ private struct TransitionBinCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             ZStack(alignment: .topTrailing) {
-                RoundedRectangle(cornerRadius: 4)
-                    .fill(
-                        LinearGradient(
-                            colors: item.source == .cloud
-                                ? [Color(red: 0.12, green: 0.25, blue: 0.34), Color(red: 0.08, green: 0.15, blue: 0.22)]
-                                : [Color(red: 0.17, green: 0.22, blue: 0.28), Color(red: 0.11, green: 0.13, blue: 0.17)],
-                            startPoint: .topLeading,
-                            endPoint: .bottomTrailing
-                        )
-                    )
-                    .overlay(
-                        Image(systemName: BuiltInTransitionsLibrary.symbolName(for: item.entry.id))
-                            .font(.system(size: 19, weight: .medium))
-                            .foregroundStyle(isCloudUndownloaded ? DevelopTheme.labelMuted : DevelopTheme.accent)
-                    )
-                    .frame(height: 50)
+                TransitionPreviewThumbnailView(
+                    effectID: item.entry.id,
+                    parameters: BuiltInTransitionsLibrary.defaultParameters(for: item.entry),
+                    symbolName: BuiltInTransitionsLibrary.symbolName(for: item.entry.id),
+                    isCloudUndownloaded: isCloudUndownloaded,
+                    cornerRadius: 4,
+                    triggerPlayToken: previewTriggerToken
+                )
+                .frame(height: 68)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 4)
+                        .stroke(DevelopTheme.border.opacity(0.65), lineWidth: 0.75)
+                        .allowsHitTesting(false)
+                )
 
                 statusBadge
                     .padding(4)
@@ -354,6 +353,8 @@ private struct TransitionBinCard: View {
         .onTapGesture(count: 1) {
             if isCloudUndownloaded {
                 onDownloadOrUpdate()
+            } else {
+                previewTriggerToken &+= 1
             }
         }
         .draggable(item.dragPayload) {

@@ -20,6 +20,7 @@
 		326FB2D80412A3D752E584DF /* ExportSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 01197ED784E74BC311F799E2 /* ExportSheetView.swift */; };
 		3768FEE15A049C525FC03F86 /* TopBarView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 521437B2B15A019C5B5C2326 /* TopBarView.swift */; };
 		40BD93B8FF4C6B3C8EAF8339 /* LANSyncSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 33BB3644619B14E7AD8B3827 /* LANSyncSheet.swift */; };
+		41A655B6A621AE07B90D95E1 /* TransitionPreviewThumbnailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D39DF3E1ABA4D00CFE193AFB /* TransitionPreviewThumbnailView.swift */; };
 		466D1469FBBFDAC739B8D2F1 /* VideoLookPresetsSectionView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */; };
 		4E976265DF8EC40B720B1034 /* SyncSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E839EF002655CB1ADA42C37 /* SyncSettingsSheet.swift */; };
 		4EEA582FDD11E4B868E38FE1 /* VideoWorkspaceState.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0BBE7503A28620EA91B2F495 /* VideoWorkspaceState.swift */; };
@@ -89,6 +90,7 @@
 		691355AE0C696128D9D51940 /* ResizableDivider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResizableDivider.swift; sourceTree = "<group>"; };
 		6A33677D91F4B95DB0B2B296 /* VolumeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeMonitor.swift; sourceTree = "<group>"; };
 		6A8A23F4E71EB548BCFE0C9E /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
+		6E41B4194D64C1F637C43D5B /* transition_preview_renderer */ = {isa = PBXFileReference; lastKnownFileType = folder; name = transition_preview_renderer; path = .; sourceTree = SOURCE_ROOT; };
 		717438C99FCE6CDF1D402E44 /* DevRestartService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevRestartService.swift; sourceTree = "<group>"; };
 		72062934AD97A86CEF11E030 /* DevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevelopView.swift; sourceTree = "<group>"; };
 		760D59FB70C8C5A17C5F7350 /* VideoWaveformView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoWaveformView.swift; sourceTree = "<group>"; };
@@ -97,7 +99,6 @@
 		81F953F1DB19E177F7F3B5A8 /* LibrarySharedComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySharedComponents.swift; sourceTree = "<group>"; };
 		8482FF984730537466CEE43A /* VideoTextTrackRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTextTrackRowView.swift; sourceTree = "<group>"; };
 		92294906E11CF2893EA0B85B /* VideoTextLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTextLibraryView.swift; sourceTree = "<group>"; };
-		94F3821D6E4BA26C6EEFD644 /* veyo */ = {isa = PBXFileReference; lastKnownFileType = folder; name = veyo; path = .; sourceTree = SOURCE_ROOT; };
 		9A56BA7597682C909D1A0B98 /* LANSyncManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LANSyncManager.swift; sourceTree = "<group>"; };
 		9D2AE9E9E2475B924E30349B /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		A1E05F3B2B52DDB69EAF7832 /* VideoCropOverlayView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoCropOverlayView.swift; sourceTree = "<group>"; };
@@ -113,6 +114,7 @@
 		CDADB14EA26183B67BCB2683 /* ProjectsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsHomeView.swift; sourceTree = "<group>"; };
 		CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardHandler.swift; sourceTree = "<group>"; };
 		D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDevelopView.swift; sourceTree = "<group>"; };
+		D39DF3E1ABA4D00CFE193AFB /* TransitionPreviewThumbnailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitionPreviewThumbnailView.swift; sourceTree = "<group>"; };
 		E0AA74878A0EF1BA2B19D7C6 /* SmartEnhanceSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartEnhanceSheetView.swift; sourceTree = "<group>"; };
 		E1F6D81E5C3F49BF7AEC2E5F /* VideoTimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTimelineView.swift; sourceTree = "<group>"; };
 		EDE4EF97B2234889FF7E1362 /* VideoMetalViewportView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMetalViewportView.swift; sourceTree = "<group>"; };
@@ -214,6 +216,7 @@
 		6C67E89756C141711BC31602 /* Video */ = {
 			isa = PBXGroup;
 			children = (
+				D39DF3E1ABA4D00CFE193AFB /* TransitionPreviewThumbnailView.swift */,
 				7DA19348BDED8781D27D33B8 /* VideoClipsStripView.swift */,
 				3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */,
 				20396CB41176FE273677C10A /* VideoColorWorkbenchView.swift */,
@@ -247,7 +250,7 @@
 		A46A74D645190A98AF9BC963 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
-				94F3821D6E4BA26C6EEFD644 /* veyo */,
+				6E41B4194D64C1F637C43D5B /* transition_preview_renderer */,
 			);
 			name = Packages;
 			sourceTree = "<group>";
@@ -397,6 +400,7 @@
 				D3698519FFD08F6C86DADFBB /* SmartEnhanceSheetView.swift in Sources */,
 				4E976265DF8EC40B720B1034 /* SyncSettingsSheet.swift in Sources */,
 				3768FEE15A049C525FC03F86 /* TopBarView.swift in Sources */,
+				41A655B6A621AE07B90D95E1 /* TransitionPreviewThumbnailView.swift in Sources */,
 				B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */,
 				FA06F6684A6CBB6790362234 /* VideoClipsStripView.swift in Sources */,
 				DAC2490609786E9F43D4B00A /* VideoColorPanelView.swift in Sources */,

@@ -53,6 +53,7 @@ public struct CloudEffectCatalogEntry: Codable, Equatable, Sendable, Identifiabl
     public let driveFileId: String?
     public let downloadURL: String?
     public let previewFileId: String?
+    public var previewFileName: String? = nil
     public let summary: String
     public let defaultDurationSec: Double
     public let parameters: [CloudEffectParameterSpec]
@@ -69,6 +70,7 @@ public struct CloudEffectCatalogEntry: Codable, Equatable, Sendable, Identifiabl
         driveFileId: String? = nil,
         downloadURL: String? = nil,
         previewFileId: String? = nil,
+        previewFileName: String? = nil,
         summary: String = "",
         defaultDurationSec: Double = 0.5,
         parameters: [CloudEffectParameterSpec] = []
@@ -84,6 +86,7 @@ public struct CloudEffectCatalogEntry: Codable, Equatable, Sendable, Identifiabl
         self.driveFileId = driveFileId
         self.downloadURL = downloadURL
         self.previewFileId = previewFileId
+        self.previewFileName = previewFileName
         self.summary = summary
         self.defaultDurationSec = defaultDurationSec
         self.parameters = parameters

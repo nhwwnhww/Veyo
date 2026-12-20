@@ -281,8 +281,29 @@ private struct CloudEffectCardView: View {
     let onDownloadOrUpdate: () -> Void
     let onRemoveCache: () -> Void
 
+    private var isUndownloaded: Bool {
+        if case .notDownloaded = state { return true }
+        return false
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if entry.kind == .transition {
+                TransitionPreviewThumbnailView(
+                    effectID: entry.id,
+                    parameters: BuiltInTransitionsLibrary.defaultParameters(for: entry),
+                    symbolName: BuiltInTransitionsLibrary.symbolName(for: entry.id),
+                    isCloudUndownloaded: isUndownloaded,
+                    cornerRadius: 6
+                )
+                .frame(height: 96)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 6)
+                        .stroke(DevelopTheme.surfaceSlate, lineWidth: 1)
+                        .allowsHitTesting(false)
+                )
+            }
+
             HStack(alignment: .top, spacing: 8) {
                 Image(systemName: iconName(for: entry.kind))
                     .font(.system(size: 15, weight: .semibold))
