@@ -219,6 +219,20 @@ struct TopBarView: View {
                     devRebuildButton
                 }
 
+                Button {
+                    appState.isCloudEffectsSheetPresented = true
+                } label: {
+                    Label("特效库", systemImage: "icloud.and.arrow.down")
+                        .font(.system(size: 11.5, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(DevelopTheme.surfaceSlate)
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .cornerRadius(5)
+                }
+                .buttonStyle(.plain)
+                .help("打开云端特效与转场库 (Google Drive)")
+
                 if appState.mediaMode == .photo || appState.activeModule == .library {
                     Button {
                         appState.importViaPanel()

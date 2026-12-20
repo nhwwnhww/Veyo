@@ -90,6 +90,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isLANSyncSheetPresented) {
             LANSyncSheet(appState: appState, lanSync: appState.lanSync)
         }
+        .sheet(isPresented: $appState.isCloudEffectsSheetPresented) {
+            CloudEffectsVaultSheet(manager: appState.cloudEffects)
+        }
         .onOpenURL { url in
             appState.handleOpenedURLs([url])
         }

@@ -441,6 +441,8 @@ final class AppState: ObservableObject {
     @Published var handoffCloneProgressText: String?
     @Published var isLANSyncSheetPresented: Bool = false
     let lanSync = LANSyncManager()
+    @Published var isCloudEffectsSheetPresented: Bool = false
+    let cloudEffects = CloudEffectsCacheManager()
     private var lanSyncChangeCancellable: AnyCancellable?
     private var lastOpenedHandoffSignature: (path: String, timestamp: CFAbsoluteTime)?
     private var handoffVolumeScanTask: Task<Void, Never>?

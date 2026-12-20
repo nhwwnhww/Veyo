@@ -315,6 +315,20 @@ struct ProjectsHomeView: View {
                 }
 
                 Button {
+                    appState.isCloudEffectsSheetPresented = true
+                } label: {
+                    Label("云端特效库", systemImage: "icloud.and.arrow.down")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(DevelopTheme.surfaceSlate)
+                        .cornerRadius(6)
+                }
+                .buttonStyle(.plain)
+                .help("打开 Google Drive 云端特效与转场库")
+
+                Button {
                     appState.isLANSyncSheetPresented = true
                 } label: {
                     HStack(spacing: 6) {
