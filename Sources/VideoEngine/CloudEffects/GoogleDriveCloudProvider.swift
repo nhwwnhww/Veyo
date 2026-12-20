@@ -40,8 +40,8 @@ public actor GoogleDriveCloudProvider: CloudAssetProvider {
         let refresh_token: String?
     }
 
-    private let keychainService = "com.weiweng.veyo.cloud-effects.gdrive"
-    private let keychainAccount = "oauth_token_v1"
+    private let legacyKeychainService = "com.weiweng.veyo.cloud-effects.gdrive"
+    private let legacyKeychainAccount = "oauth_token_v1"
     private var cachedToken: StoredToken?
 
     public init() {}
@@ -55,7 +55,7 @@ public actor GoogleDriveCloudProvider: CloudAssetProvider {
 
     public func signOut() async {
         cachedToken = nil
-        deleteTokenFromKeychain()
+        deleteStoredToken()
     }
 
     public func signIn() async throws {
@@ -443,21 +443,23 @@ public actor GoogleDriveCloudProvider: CloudAssetProvider {
         )
     }
 
-    // MARK: - Keychain Token Storage
+    // MARK: - Local Private Token Storage (App Support, 0600, Outside Git Repo)
+
+    private static func tokenFileURL() -> URL? {
+        let fm = FileManager.default
+        guard let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        return appSupport
+            .appendingPathComponent("Veyo", isDirectory: true)
+            .appendingPathComponent("CloudEffects", isDirectory: true)
+            .appendingPathComponent("gdrive_oauth_token.json")
+    }
 
     private func loadToken() -> StoredToken? {
         if let cachedToken { return cachedToken }
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &item)
-        guard status == errSecSuccess,
-              let data = item as? Data,
+        guard let url = Self.tokenFileURL(),
+              let data = try? Data(contentsOf: url),
               let decoded = try? JSONDecoder().decode(StoredToken.self, from: data) else {
             return nil
         }
@@ -467,22 +469,30 @@ public actor GoogleDriveCloudProvider: CloudAssetProvider {
 
     private func saveToken(_ token: StoredToken) {
         cachedToken = token
-        guard let data = try? JSONEncoder().encode(token) else { return }
-        deleteTokenFromKeychain()
-        let attrs: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
-            kSecValueData as String: data,
-        ]
-        SecItemAdd(attrs as CFDictionary, nil)
+        guard let url = Self.tokenFileURL(),
+              let data = try? JSONEncoder().encode(token) else {
+            return
+        }
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try? fm.createDirectory(
+            at: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        try? data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
-    private func deleteTokenFromKeychain() {
+    private func deleteStoredToken() {
+        if let url = Self.tokenFileURL() {
+            try? FileManager.default.removeItem(at: url)
+        }
+        // Clean up any legacy login Keychain item without prompting.
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: keychainService,
-            kSecAttrAccount as String: keychainAccount,
+            kSecAttrService as String: legacyKeychainService,
+            kSecAttrAccount as String: legacyKeychainAccount,
         ]
         SecItemDelete(query as CFDictionary)
     }
