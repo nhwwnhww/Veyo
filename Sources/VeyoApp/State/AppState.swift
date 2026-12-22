@@ -563,7 +563,12 @@ final class AppState: ObservableObject {
             }
         }
     }
-    @Published var liquifyTab: LiquifyPanelTab = .manual
+    @Published var liquifyTab: LiquifyPanelTab = .manual {
+        didSet {
+            guard liquifyTab != oldValue else { return }
+            handleLiquifyTabChanged(from: oldValue, to: liquifyTab)
+        }
+    }
     @Published var liquifyActiveTool: PhotoLiquifyToolKind = .push
     @Published var liquifyBrushRadius: Double = 0.10
     @Published var liquifyBrushStrength: Double = 0.55
@@ -6848,6 +6853,106 @@ final class AppState: ObservableObject {
             height: max(0.04, targetBody.boxHeight)
         )
         focusZoomOnNormalizedRect(normRect, targetFillFraction: 0.72)
+    }
+
+    /// Sync the selected person between AI 美颜 and AI 美体 tabs, and follow-focus the canvas
+    /// when the user is already in focused liquify zoom.
+    private func handleLiquifyTabChanged(from oldTab: LiquifyPanelTab, to newTab: LiquifyPanelTab) {
+        guard isLiquifyMode,
+              activeModule == .develop,
+              !isCropToolActive,
+              let liquify = activePhoto?.settings.liquify else {
+            return
+        }
+
+        let shouldFollowFocus = isLiquifyFocusZoomActive && zoomState.zoomScale > 1.05
+
+        switch (oldTab, newTab) {
+        case (.face, .body):
+            let activeFace = liquify.faceAdjustments.first(where: { $0.id == selectedLiquifyFaceID })
+                ?? liquify.faceAdjustments.first
+            if let face = activeFace,
+               let matchedBodyID = matchingLiquifyBodyID(for: face, in: liquify.bodyAdjustments) {
+                isUpdatingLiquifyFocusZoom = true
+                selectedLiquifyBodyID = matchedBodyID
+                isUpdatingLiquifyFocusZoom = false
+            }
+            if shouldFollowFocus && !liquify.bodyAdjustments.isEmpty {
+                focusZoomOnSelectedLiquifyBody()
+            }
+
+        case (.body, .face):
+            let activeBody = liquify.bodyAdjustments.first(where: { $0.id == selectedLiquifyBodyID })
+                ?? liquify.bodyAdjustments.first
+            if let body = activeBody,
+               let matchedFaceID = matchingLiquifyFaceID(for: body, in: liquify.faceAdjustments) {
+                isUpdatingLiquifyFocusZoom = true
+                selectedLiquifyFaceID = matchedFaceID
+                isUpdatingLiquifyFocusZoom = false
+            }
+            if shouldFollowFocus && !liquify.faceAdjustments.isEmpty {
+                focusZoomOnSelectedLiquifyFace()
+            }
+
+        default:
+            break
+        }
+    }
+
+    private func matchingLiquifyBodyID(
+        for face: PhotoLiquifyFaceAdjustment,
+        in bodies: [PhotoLiquifyBodyAdjustment]
+    ) -> UUID? {
+        var bestID: UUID? = nil
+        var bestScore: Double = .greatestFiniteMagnitude
+        for body in bodies {
+            guard let score = liquifyFaceBodyMatchScore(face: face, body: body) else { continue }
+            if score < bestScore {
+                bestScore = score
+                bestID = body.id
+            }
+        }
+        return bestID
+    }
+
+    private func matchingLiquifyFaceID(
+        for body: PhotoLiquifyBodyAdjustment,
+        in faces: [PhotoLiquifyFaceAdjustment]
+    ) -> UUID? {
+        var bestID: UUID? = nil
+        var bestScore: Double = .greatestFiniteMagnitude
+        for face in faces {
+            guard let score = liquifyFaceBodyMatchScore(face: face, body: body) else { continue }
+            if score < bestScore {
+                bestScore = score
+                bestID = face.id
+            }
+        }
+        return bestID
+    }
+
+    private func liquifyFaceBodyMatchScore(
+        face: PhotoLiquifyFaceAdjustment,
+        body: PhotoLiquifyBodyAdjustment
+    ) -> Double? {
+        let dx = face.faceCenter.x - body.headCenter.x
+        let dy = face.faceCenter.y - body.headCenter.y
+        let dist = hypot(dx, dy)
+
+        let refRadius = max(face.faceRadius, body.headRadius, 0.03)
+        let padX = max(body.boxWidth * 0.15, refRadius * 0.8)
+        let padY = max(body.boxHeight * 0.12, refRadius * 1.2)
+        let inUpperBodyBounds =
+            face.faceCenter.x >= (body.boxX - padX) &&
+            face.faceCenter.x <= (body.boxX + body.boxWidth + padX) &&
+            face.faceCenter.y >= (body.boxY - padY) &&
+            face.faceCenter.y <= (body.boxY + body.boxHeight * 0.55 + padY)
+
+        let maxAllowedDist = max(0.18, refRadius * 4.5)
+        guard dist <= maxAllowedDist || inUpperBodyBounds else {
+            return nil
+        }
+        return inUpperBodyBounds ? dist * 0.75 : dist
     }
 
     private func focusZoomOnNormalizedRect(_ normRect: CGRect, targetFillFraction: CGFloat) {
