@@ -119,10 +119,12 @@ public struct PhotoSceneAnalyzer: Sendable {
 
     /// Analyzes a `CIImage` by rendering a downsampled preview (`maxSide <= 512`) and running Vision + optical analysis.
     /// Pass `faceCount` if faces were already detected to avoid running an extra face detection request.
+    /// Set `includeForegroundMask = false` for a fast preliminary pass (skips neural foreground segmentation).
     public func analyze(
         ciImage: CIImage,
         ciContext: CIContext = RenderContext.shared.histogramCIContext,
-        faceCount: Int? = nil
+        faceCount: Int? = nil,
+        includeForegroundMask: Bool = true
     ) -> PhotoSceneAnalysisResult? {
         let extent = ciImage.extent
         guard extent.width >= 16, extent.height >= 16 else { return nil }
@@ -138,14 +140,20 @@ public struct PhotoSceneAnalyzer: Sendable {
         guard let cgImage = ciContext.createCGImage(workingImage, from: workingImage.extent) else {
             return nil
         }
-        return analyze(cgImage: cgImage, faceCount: faceCount)
+        return analyze(
+            cgImage: cgImage,
+            faceCount: faceCount,
+            includeForegroundMask: includeForegroundMask
+        )
     }
 
     /// Analyzes a `CGImage` directly for honest scene tags, optical cue badges, and multi-zone sharpness metrics.
     /// If `faceCount` is `nil`, performs a lightweight `VNDetectFaceRectanglesRequest` on the same Vision handler.
+    /// Set `includeForegroundMask = false` for a fast preliminary pass (ideal for background import pre-tagging).
     public func analyze(
         cgImage: CGImage,
-        faceCount: Int? = nil
+        faceCount: Int? = nil,
+        includeForegroundMask: Bool = true
     ) -> PhotoSceneAnalysisResult {
         let metrics = computeLandscapeMetrics(in: cgImage)
         let handler = VNImageRequestHandler(cgImage: cgImage, options: [:])
@@ -194,7 +202,8 @@ public struct PhotoSceneAnalyzer: Sendable {
             observations: observations,
             metrics: metrics,
             faceCount: 0,
-            handler: handler
+            handler: handler,
+            includeForegroundMask: includeForegroundMask
         )
         return PhotoSceneAnalysisResult(
             sceneTag: tag,
@@ -228,15 +237,19 @@ public struct PhotoSceneAnalyzer: Sendable {
         }
     }
 
-    private func detectForegroundSubject(using handler: VNImageRequestHandler) -> ForegroundSubjectSummary {
+    private func detectForegroundSubject(
+        using handler: VNImageRequestHandler,
+        includeForegroundMask: Bool = true
+    ) -> ForegroundSubjectSummary {
         var instanceCount = 0
         var coverage = 0.0
         var spanW = 0.0
         var spanH = 0.0
 
-        let fgReq = VNGenerateForegroundInstanceMaskRequest()
-        if (try? handler.perform([fgReq])) != nil,
-           let obs = fgReq.results?.first {
+        if includeForegroundMask {
+            let fgReq = VNGenerateForegroundInstanceMaskRequest()
+            if (try? handler.perform([fgReq])) != nil,
+               let obs = fgReq.results?.first {
             instanceCount = obs.allInstances.count
             if instanceCount > 0 {
                 let maskBuffer = obs.instanceMask
@@ -280,6 +293,7 @@ public struct PhotoSceneAnalyzer: Sendable {
                     }
                 }
             }
+            }
         }
 
         var maxArea = 0.0
@@ -312,7 +326,8 @@ public struct PhotoSceneAnalyzer: Sendable {
         observations: [VNClassificationObservation],
         metrics: LandscapeQualityMetrics,
         faceCount: Int,
-        handler: VNImageRequestHandler?
+        handler: VNImageRequestHandler?,
+        includeForegroundMask: Bool = true
     ) -> (tag: PhotoSceneTag, cues: [String]) {
         var cues: [String] = []
         if metrics.bokehContrast >= 20 && metrics.centerSharpnessScore >= 52 {
@@ -331,7 +346,9 @@ public struct PhotoSceneAnalyzer: Sendable {
             return (.portrait, Array(cues.prefix(2)))
         }
 
-        let foreground = handler.map { detectForegroundSubject(using: $0) }
+        let foreground = handler.map {
+            detectForegroundSubject(using: $0, includeForegroundMask: includeForegroundMask)
+        }
 
         func maxScore(matching keywords: [String]) -> Float {
             var best: Float = 0
