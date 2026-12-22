@@ -9,6 +9,7 @@ enum VideoDevelopEditBinTab: String, CaseIterable, Identifiable {
     case media
     case transitions
     case text
+    case templates
 
     var id: String { rawValue }
 
@@ -17,6 +18,7 @@ enum VideoDevelopEditBinTab: String, CaseIterable, Identifiable {
         case .media: "素材"
         case .transitions: "转场"
         case .text: "文字"
+        case .templates: "模板"
         }
     }
 }
@@ -1078,6 +1080,88 @@ final class VideoWorkspaceState: ObservableObject {
         guard !ordered.isEmpty else { return }
         appendVideosToTimeline(ordered)
         onStatusToast?("已按顺序加入 \(ordered.count) 段素材到 V1")
+    }
+
+    /// One-click Smart Template timeline assembly (mirrors Veyo Mobile's Smart Templates workflow).
+    /// Maps candidate videos across template slots, trims to each slot's target duration,
+    /// attaches built-in transitions (`cross_dissolve` / `dip_to_black`), and applies audio mute preference.
+    func applySmartTemplate(
+        _ template: VeyoSmartTemplate,
+        videos sourceVideos: [VideoItem],
+        replaceExistingTimeline: Bool = true
+    ) {
+        let available = sourceVideos.filter { !$0.isMissing }
+        guard !available.isEmpty, !template.slots.isEmpty else {
+            onStatusToast?("请先导入至少 1 段可用视频素材")
+            return
+        }
+
+        pushTimelineUndoSnapshot()
+
+        var assembled: [TimelineClip] = []
+        assembled.reserveCapacity(template.slots.count)
+
+        for (slotIndex, slot) in template.slots.enumerated() {
+            let video = available[slotIndex % available.count]
+            let actualDuration = video.metadata?.durationSeconds ?? max(slot.durationSeconds, 5.0)
+            let safeActual = (actualDuration.isFinite && actualDuration > TimelineClip.minimumDurationSeconds) ? actualDuration : 5.0
+            let targetDur = min(safeActual, max(TimelineClip.minimumDurationSeconds, slot.durationSeconds))
+            // Trim from gentle center-biased offset when source clip is significantly longer than the slot
+            let trimStart: Double = safeActual > targetDur * 1.6 ? min((safeActual - targetDur) * 0.25, 2.0) : 0
+            let trimEnd = min(safeActual, trimStart + targetDur)
+
+            var outgoingTransition: TimelineTransition? = nil
+            if slotIndex + 1 < template.slots.count,
+               let effectID = slot.transitionToNext.builtInEffectID,
+               let entry = BuiltInTransitionsLibrary.entry(for: effectID) {
+                var trans = BuiltInTransitionsLibrary.makeTransition(from: entry, source: .builtIn)
+                trans.durationSeconds = min(max(TimelineTransition.minDurationSeconds, slot.transitionDurationSeconds), TimelineTransition.maxDurationSeconds)
+                outgoingTransition = trans
+            }
+
+            assembled.append(
+                TimelineClip(
+                    sourceVideoID: video.id,
+                    trimStartSeconds: trimStart,
+                    trimEndSeconds: max(trimStart + TimelineClip.minimumDurationSeconds, trimEnd),
+                    grade: video.grade,
+                    hasAudio: video.metadata?.hasAudio ?? true,
+                    isAudioMuted: template.muteOriginalAudio,
+                    outgoingTransition: outgoingTransition
+                )
+            )
+        }
+
+        if replaceExistingTimeline {
+            timeline.v1Clips = assembled
+            timeline.isAudioTrackMuted = template.muteOriginalAudio
+        } else {
+            var existing = timeline.v1Clips
+            existing.append(contentsOf: assembled)
+            timeline.v1Clips = existing
+        }
+
+        if let firstClip = assembled.first {
+            activeTimelineClipID = firstClip.id
+            playingTimelineClipID = firstClip.id
+            selectedTimelineClipIDs = Set(assembled.map(\.id))
+            selectedAudioClipIDs = []
+            selectedTransitionClipID = nil
+            selectedTextClipID = nil
+            if let firstSource = sourceVideo(for: firstClip) {
+                activeVideoID = firstSource.id
+                activeOutputColorSpace = firstClip.grade.outputSpace
+            }
+        }
+
+        syncTransitionLiveStateToPlayer()
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: !replaceExistingTimeline, forceReload: true)
+            if replaceExistingTimeline {
+                playerController?.seek(toSeconds: 0, exact: true)
+            }
+        }
+        onStatusToast?("已套用模板「\(template.title)」：共 \(assembled.count) 镜")
     }
 
     func moveTimelineClip(id: UUID, toIndex destination: Int) {

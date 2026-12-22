@@ -32,6 +32,7 @@
 		6E9B780B7E991F74E3FAA44F /* EditEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 1BBE2C5547C0DCE187916B57 /* EditEngine */; };
 		6EC6E4C76CCDAA466A8B5078 /* HandoffImportSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3A7554881B13D367EE89B960 /* HandoffImportSheet.swift */; };
 		748C5041C30C8D970B7C6E0D /* CropOverlayView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B03D2DB3F72AC996817063B9 /* CropOverlayView.swift */; };
+		757CE2A2058F58C4D0292992 /* VideoSmartTemplatesBinView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4515CF87E195FA6F81E8DA3 /* VideoSmartTemplatesBinView.swift */; };
 		775C78C69978455B964CD162 /* PhotoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DFCC19B427C8424A4EA88E6 /* PhotoItem.swift */; };
 		7777BD15A34C4CAF335BC9C4 /* DevRestartService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 717438C99FCE6CDF1D402E44 /* DevRestartService.swift */; };
 		7899F5DD321DCF3B2F90E24E /* VideoTextOverlayCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37D27E473D41704A58BDAA3A /* VideoTextOverlayCanvasView.swift */; };
@@ -115,6 +116,7 @@
 		B5E5C047C946A4CA0D0EB82D /* VideoTextInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTextInspectorView.swift; sourceTree = "<group>"; };
 		BB42682612BDF7F0615D1508 /* MetalSurfaceHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalSurfaceHost.swift; sourceTree = "<group>"; };
 		C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLookPresetsSectionView.swift; sourceTree = "<group>"; };
+		C4515CF87E195FA6F81E8DA3 /* VideoSmartTemplatesBinView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSmartTemplatesBinView.swift; sourceTree = "<group>"; };
 		C4FEA35D63FD01244FCB2FB8 /* Veyo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veyo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CDADB14EA26183B67BCB2683 /* ProjectsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsHomeView.swift; sourceTree = "<group>"; };
 		CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardHandler.swift; sourceTree = "<group>"; };
@@ -236,6 +238,7 @@
 				C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */,
 				F138F138D5430E7F530BC58C /* VideoMediaBinView.swift */,
 				EDE4EF97B2234889FF7E1362 /* VideoMetalViewportView.swift */,
+				C4515CF87E195FA6F81E8DA3 /* VideoSmartTemplatesBinView.swift */,
 				E1F6D81E5C3F49BF7AEC2E5F /* VideoTimelineView.swift */,
 				12F459B5D1F6A9F2AF6691C6 /* VideoTransitionInspectorView.swift */,
 				3ED05DD733217036D1D87130 /* VideoTransitionsBinView.swift */,
@@ -426,6 +429,7 @@
 				466D1469FBBFDAC739B8D2F1 /* VideoLookPresetsSectionView.swift in Sources */,
 				6C401594F13B282365D8DFB8 /* VideoMediaBinView.swift in Sources */,
 				5B5ACBCAFCEC4E3102FC80FB /* VideoMetalViewportView.swift in Sources */,
+				757CE2A2058F58C4D0292992 /* VideoSmartTemplatesBinView.swift in Sources */,
 				EA9AB26CB94BF0BC4EE8B4D8 /* VideoTextInspectorView.swift in Sources */,
 				8D24560ACF38EAD5FEE21074 /* VideoTextLibraryView.swift in Sources */,
 				7899F5DD321DCF3B2F90E24E /* VideoTextOverlayCanvasView.swift in Sources */,

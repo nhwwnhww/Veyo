@@ -43,6 +43,8 @@ struct VideoMediaBinView: View {
                 VideoTextLibraryView { preset in
                     workspace.addTextPreset(preset)
                 }
+            case .templates:
+                VideoSmartTemplatesBinView(workspace: workspace)
             }
         }
         .background(DevelopTheme.panelBackground)
@@ -92,6 +94,7 @@ struct VideoMediaBinView: View {
         case .media: "film.stack"
         case .transitions: "sparkles"
         case .text: "character.textbox"
+        case .templates: "wand.and.stars"
         }
     }
 
