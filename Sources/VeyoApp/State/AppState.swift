@@ -549,6 +549,7 @@ final class AppState: ObservableObject {
                 } else {
                     liquifyActiveStrokeBaseline = nil
                     liquifyActiveStrokeIndex = nil
+                    isLiquifyFocusZoomActive = false
                     scheduleDetailLoupeRender(immediate: true)
                 }
                 refreshDisplayOverlay()
@@ -561,14 +562,44 @@ final class AppState: ObservableObject {
     @Published var liquifyBrushStrength: Double = 0.55
     @Published var liquifyDetectedFaces: [PhotoLiquifyDetectedFace] = []
     @Published var liquifyDetectedBodies: [PhotoLiquifyDetectedBody] = []
-    @Published var selectedLiquifyFaceID: UUID? = nil
-    @Published var selectedLiquifyBodyID: UUID? = nil
+    @Published var selectedLiquifyFaceID: UUID? = nil {
+        didSet {
+            guard selectedLiquifyFaceID != oldValue,
+                  selectedLiquifyFaceID != nil,
+                  !isUpdatingLiquifyFocusZoom,
+                  isLiquifyFocusZoomActive,
+                  isLiquifyMode,
+                  activeModule == .develop,
+                  !isCropToolActive,
+                  zoomState.zoomScale > 1.05 else {
+                return
+            }
+            focusZoomOnSelectedLiquifyFace()
+        }
+    }
+    @Published var selectedLiquifyBodyID: UUID? = nil {
+        didSet {
+            guard selectedLiquifyBodyID != oldValue,
+                  selectedLiquifyBodyID != nil,
+                  !isUpdatingLiquifyFocusZoom,
+                  isLiquifyFocusZoomActive,
+                  isLiquifyMode,
+                  activeModule == .develop,
+                  !isCropToolActive,
+                  zoomState.zoomScale > 1.05 else {
+                return
+            }
+            focusZoomOnSelectedLiquifyBody()
+        }
+    }
     @Published var isDetectingLiquifyAnchors: Bool = false
     @Published var liquifyStrokeRedoStack: [PhotoLiquifyStroke] = []
     private var liquifyDetectedPhotoID: UUID? = nil
     private var liquifyAnchorTask: Task<Void, Never>? = nil
     private var liquifyActiveStrokeBaseline: EditSettings? = nil
     private var liquifyActiveStrokeIndex: Int? = nil
+    private var isLiquifyFocusZoomActive: Bool = false
+    private var isUpdatingLiquifyFocusZoom: Bool = false
 
     // MARK: - Video Music Library & Google Drive Public Catalog
     @Published var isMusicLibrarySheetPresented: Bool = false
@@ -1012,6 +1043,7 @@ final class AppState: ObservableObject {
         fullRenderTask = nil
         panRefineTask?.cancel()
         panRefineTask = nil
+        isLiquifyFocusZoomActive = false
         zoomState.isPinchingZoom = false
         zoomState.updateViewport { zoom in
             if zoom.zoomScale != 1.0 {
@@ -6768,6 +6800,8 @@ final class AppState: ObservableObject {
         guard activeModule == .develop, !isCropToolActive, let photo = activePhoto else { return }
         let faces = photo.settings.liquify.faceAdjustments
         guard !faces.isEmpty else { return }
+        isUpdatingLiquifyFocusZoom = true
+        defer { isUpdatingLiquifyFocusZoom = false }
         let targetFace: PhotoLiquifyFaceAdjustment
         if let id = selectedLiquifyFaceID, let found = faces.first(where: { $0.id == id }) {
             targetFace = found
@@ -6775,6 +6809,7 @@ final class AppState: ObservableObject {
             targetFace = faces[0]
             selectedLiquifyFaceID = targetFace.id
         }
+        isLiquifyFocusZoomActive = true
         let normRect = CGRect(
             x: targetFace.boxX,
             y: targetFace.boxY,
@@ -6789,6 +6824,8 @@ final class AppState: ObservableObject {
         guard activeModule == .develop, !isCropToolActive, let photo = activePhoto else { return }
         let bodies = photo.settings.liquify.bodyAdjustments
         guard !bodies.isEmpty else { return }
+        isUpdatingLiquifyFocusZoom = true
+        defer { isUpdatingLiquifyFocusZoom = false }
         let targetBody: PhotoLiquifyBodyAdjustment
         if let id = selectedLiquifyBodyID, let found = bodies.first(where: { $0.id == id }) {
             targetBody = found
@@ -6796,6 +6833,7 @@ final class AppState: ObservableObject {
             targetBody = bodies[0]
             selectedLiquifyBodyID = targetBody.id
         }
+        isLiquifyFocusZoomActive = true
         let normRect = CGRect(
             x: targetBody.boxX,
             y: targetBody.boxY,
