@@ -27,6 +27,7 @@ final class MusicLibraryManager: ObservableObject {
 
     @Published var statusMessage: String?
     @Published var errorMessage: String?
+    @Published var localLibraryBytes: Int64 = 0
     @Published var cloudCacheBytes: Int64 = 0
 
     // Live audition state
@@ -111,6 +112,7 @@ final class MusicLibraryManager: ObservableObject {
         if let data = try? encoder.encode(index) {
             try? data.write(to: indexFileURL, options: .atomic)
         }
+        recalculateCacheSize()
     }
 
     // MARK: - Local File Import & Video Audio Extraction
@@ -440,10 +442,14 @@ final class MusicLibraryManager: ObservableObject {
     }
 
     func recalculateCacheSize() {
+        localLibraryBytes = directorySizeBytes(at: tracksDirectoryURL)
+        cloudCacheBytes = directorySizeBytes(at: cloudCacheDirectoryURL)
+    }
+
+    private func directorySizeBytes(at directoryURL: URL) -> Int64 {
         let fm = FileManager.default
-        guard let enumerator = fm.enumerator(at: cloudCacheDirectoryURL, includingPropertiesForKeys: [.fileSizeKey]) else {
-            cloudCacheBytes = 0
-            return
+        guard let enumerator = fm.enumerator(at: directoryURL, includingPropertiesForKeys: [.fileSizeKey]) else {
+            return 0
         }
         var total: Int64 = 0
         for case let fileURL as URL in enumerator {
@@ -452,7 +458,7 @@ final class MusicLibraryManager: ObservableObject {
                 total += Int64(size)
             }
         }
-        cloudCacheBytes = total
+        return total
     }
 
     func clearCloudCache() {
@@ -465,6 +471,46 @@ final class MusicLibraryManager: ObservableObject {
         }
         recalculateCacheSize()
         statusMessage = "已清理云端音频缓存"
+    }
+
+    /// Safely deletes local library items (and orphaned audio files in `Tracks/`) that are NOT referenced
+    /// by the current video timeline's extra audio tracks (`A2+`).
+    @discardableResult
+    func cleanupUnusedItems(inUseFileURLs: Set<URL>) -> (removedCount: Int, freedBytes: Int64) {
+        stopPreview()
+        let standardizedInUse = Set(inUseFileURLs.map { $0.standardizedFileURL.path })
+        let beforeBytes = directorySizeBytes(at: tracksDirectoryURL)
+        let fm = FileManager.default
+        var removedCount = 0
+
+        let unused = items.filter { !standardizedInUse.contains(localFileURL(for: $0).standardizedFileURL.path) }
+        for item in unused {
+            try? fm.trashItem(at: localFileURL(for: item), resultingItemURL: nil)
+            removedCount += 1
+        }
+        items.removeAll { !standardizedInUse.contains(localFileURL(for: $0).standardizedFileURL.path) }
+
+        // Sweep any orphaned audio files in Tracks/ not in library index or active timeline
+        let indexedPaths = Set(items.map { localFileURL(for: $0).standardizedFileURL.path })
+        if let files = try? fm.contentsOfDirectory(at: tracksDirectoryURL, includingPropertiesForKeys: nil) {
+            for file in files {
+                let path = file.standardizedFileURL.path
+                if !indexedPaths.contains(path) && !standardizedInUse.contains(path) {
+                    try? fm.trashItem(at: file, resultingItemURL: nil)
+                    removedCount += 1
+                }
+            }
+        }
+
+        saveIndex()
+        let afterBytes = directorySizeBytes(at: tracksDirectoryURL)
+        let freed = max(0, beforeBytes - afterBytes)
+        if removedCount > 0 {
+            statusMessage = "已清理 \(removedCount) 个未引用曲目，释放 \(WorkspaceMusicFormatters.fileSizeText(freed))"
+        } else {
+            statusMessage = "没有可清理的未引用曲目"
+        }
+        return (removedCount, freed)
     }
 
     // MARK: - Live Audition Player

@@ -298,6 +298,34 @@ public enum FaceIdentityMatcher {
         }
         return matched
     }
+
+    /// Counts how many analyzed photos contain a face closely matching a given reference face.
+    /// Useful for previewing how many photos will match before registering a new person profile.
+    public static func countSimilarFaces(
+        to referenceFace: DetectedFaceFocusResult,
+        in results: [PhotoFocusAnalysisResult],
+        threshold: Float = defaultMatchThreshold
+    ) -> Int {
+        guard let refData = referenceFace.featurePrintData,
+              let refObs = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: refData) else {
+            return 0
+        }
+        var matches = 0
+        for result in results {
+            for face in result.faces {
+                guard let candData = face.featurePrintData,
+                      let candObs = try? NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: candData) else {
+                    continue
+                }
+                var dist: Float = .greatestFiniteMagnitude
+                if (try? refObs.computeDistance(&dist, to: candObs)) != nil, dist < threshold {
+                    matches += 1
+                    break // count at most once per photo
+                }
+            }
+        }
+        return matches
+    }
 }
 
 // MARK: - Culling Decision & Photo Focus Analysis Result

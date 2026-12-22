@@ -650,7 +650,12 @@ struct SmartPhotoFilterSheet: View {
     }
 
     private func registerPersonPanel(for face: DetectedFaceFocusResult) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let similarCount = FaceIdentityMatcher.countSimilarFaces(
+            to: face,
+            in: Array(appState.smartFilterResults.values)
+        )
+
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 if let data = face.cropJPEGData, let nsImg = NSImage(data: data) {
                     Image(nsImage: nsImg)
@@ -660,9 +665,21 @@ struct SmartPhotoFilterSheet: View {
                         .clipShape(Circle())
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("端侧人物注册")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundColor(DevelopTheme.labelPrimary)
+                    HStack(spacing: 6) {
+                        Text("端侧人物注册")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .foregroundColor(DevelopTheme.labelPrimary)
+                        if similarCount > 0 {
+                            Text("当前相册约 \(similarCount) 张相似人脸")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundColor(DevelopTheme.accent)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(DevelopTheme.accent.opacity(0.16))
+                                .clipShape(Capsule())
+                                .monospacedDigit()
+                        }
+                    }
                     Text("仅保存在本机，用于按人物快速筛片")
                         .font(.system(size: 10))
                         .foregroundColor(DevelopTheme.labelSecondary)

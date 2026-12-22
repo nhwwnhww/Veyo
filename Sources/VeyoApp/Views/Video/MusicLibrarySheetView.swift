@@ -30,6 +30,7 @@ struct MusicLibrarySheetView: View {
 
     @State private var selectedCloudCategory: String = "全部"
     @State private var timelineToast: String?
+    @State private var isCleanupUnusedConfirmPresented: Bool = false
 
     init(appState: AppState, musicLibrary: MusicLibraryManager) {
         self.appState = appState
@@ -57,6 +58,15 @@ struct MusicLibrarySheetView: View {
         .background(DevelopTheme.panelBackground)
         .onDisappear {
             musicLibrary.stopPreview()
+        }
+        .alert("清理未引用曲目？", isPresented: $isCleanupUnusedConfirmPresented) {
+            Button("取消", role: .cancel) {}
+            Button("确认清理", role: .destructive) {
+                let inUse = Set(workspace.timeline.allExtraAudioClips.map { $0.sourceURL.standardizedFileURL })
+                musicLibrary.cleanupUnusedItems(inUseFileURLs: inUse)
+            }
+        } message: {
+            Text("将移除本地音乐库中未被当前时间轴（A2+）引用的曲目及孤立音频文件，已加入当前时间轴的音轨会保留。")
         }
     }
 
@@ -767,12 +777,20 @@ struct MusicLibrarySheetView: View {
                         .lineLimit(1)
                 }
             } else {
-                Text("本地曲库 \(musicLibrary.items.count) 首")
+                Text("本地曲库 \(musicLibrary.items.count) 首 · \(WorkspaceMusicFormatters.fileSizeText(musicLibrary.localLibraryBytes))")
                     .font(.system(size: 11.5))
                     .foregroundStyle(DevelopTheme.labelMuted)
             }
 
             Spacer()
+
+            Button("清理未引用曲目") {
+                isCleanupUnusedConfirmPresented = true
+            }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .disabled(musicLibrary.items.isEmpty && musicLibrary.localLibraryBytes == 0)
+            .help("清理未被当前时间轴引用的本地曲目与孤立音频文件")
 
             Text("云端缓存：\(WorkspaceMusicFormatters.fileSizeText(musicLibrary.cloudCacheBytes))")
                 .font(.system(size: 11.5, design: .monospaced))
