@@ -6483,9 +6483,9 @@ final class AppState: ObservableObject {
 
     private func saveRegisteredPersons() {
         let snapshot = registeredPersons
+        guard let url = Self.registeredPersonsFileURL else { return }
         Task.detached(priority: .utility) {
-            guard let url = Self.registeredPersonsFileURL,
-                  let data = try? JSONEncoder().encode(snapshot) else {
+            guard let data = try? JSONEncoder().encode(snapshot) else {
                 return
             }
             try? data.write(to: url, options: .atomic)
@@ -6613,7 +6613,6 @@ final class AppState: ObservableObject {
         selectedPhotoIDs = Set(passedIDs)
         if let first = passedIDs.first {
             activePhotoID = first
-            selectionAnchorPhotoID = first
         }
         objectWillChange.send()
         showToast("已选中 \(passedIDs.count) 张通过智能选片的照片")
@@ -6653,7 +6652,6 @@ final class AppState: ObservableObject {
         isSmartFilterSheetPresented = false
         guard let photo = photos.first(where: { $0.id == photoID }) else { return }
         selectedPhotoIDs = [photo.id]
-        selectionAnchorPhotoID = photo.id
         activePhotoID = photo.id
         setModule(.develop)
     }
