@@ -315,9 +315,9 @@ struct ProjectsHomeView: View {
                 }
 
                 Button {
-                    appState.isCloudEffectsSheetPresented = true
+                    appState.openAssetHub(tab: .effects)
                 } label: {
-                    Label("云端特效库", systemImage: "icloud.and.arrow.down")
+                    Label("资源中心", systemImage: "square.stack.3d.up")
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(DevelopTheme.labelPrimary)
                         .padding(.horizontal, 12)
@@ -326,7 +326,7 @@ struct ProjectsHomeView: View {
                         .cornerRadius(6)
                 }
                 .buttonStyle(.plain)
-                .help("打开 Google Drive 云端特效与转场库")
+                .help("打开统一资源中心（音乐库 / 云端特效与 LUTs / 预设库）")
 
                 Button {
                     appState.isLANSyncSheetPresented = true

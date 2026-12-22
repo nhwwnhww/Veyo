@@ -220,9 +220,9 @@ struct TopBarView: View {
                 }
 
                 Button {
-                    appState.isCloudEffectsSheetPresented = true
+                    appState.openAssetHub(tab: .effects)
                 } label: {
-                    Label("特效库", systemImage: "icloud.and.arrow.down")
+                    Label("资源中心", systemImage: "square.stack.3d.up")
                         .font(.system(size: 11.5, weight: .medium))
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
@@ -231,7 +231,7 @@ struct TopBarView: View {
                         .cornerRadius(5)
                 }
                 .buttonStyle(.plain)
-                .help("打开云端特效与转场库 (Google Drive)")
+                .help("打开统一资源中心（音乐库 / 云端特效与 LUTs / 预设库）")
 
                 if appState.mediaMode == .photo || appState.activeModule == .library {
                     Button {

@@ -204,6 +204,7 @@ public struct HandoffPhotoGrade: Codable, Equatable, Sendable {
     public var colorMixer: HandoffColorMixer?
     public var pointColor: HandoffPointColor?
     public var maskCount: Int
+    public var liquify: PhotoLiquifySettings? = nil
 }
 
 public struct HandoffVideoGrade: Codable, Equatable, Sendable {
@@ -540,6 +541,13 @@ public enum VeyoHandoffMapper {
             result.pointColorSwatches = []
         }
 
+        // Non-destructive Liquify (manual strokes + AI Face/Body anchors)
+        if let liquify = mobile.liquify {
+            result.liquify = liquify
+        } else {
+            result.liquify = .default
+        }
+
         return result
     }
 
@@ -719,7 +727,8 @@ public enum VeyoHandoffMapper {
             toneCurve: curve,
             colorMixer: mixer,
             pointColor: pointColor,
-            maskCount: 0
+            maskCount: 0,
+            liquify: s.liquify.isDefault ? nil : s.liquify
         )
     }
 

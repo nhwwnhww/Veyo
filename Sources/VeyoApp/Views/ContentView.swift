@@ -100,6 +100,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isCloudEffectsSheetPresented) {
             CloudEffectsVaultSheet(manager: appState.cloudEffects)
         }
+        .sheet(isPresented: $appState.isAssetHubSheetPresented) {
+            AssetHubSheetView(appState: appState, initialTab: appState.assetHubInitialTab)
+        }
         .sheet(isPresented: $appState.isSmartFilterSheetPresented) {
             SmartPhotoFilterSheet(appState: appState)
         }

@@ -4,6 +4,7 @@ import VideoEngine
 
 struct CloudEffectsVaultSheet: View {
     @ObservedObject var manager: CloudEffectsCacheManager
+    var embeddedInHub: Bool = false
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedCategory: String = "全部"
@@ -40,8 +41,10 @@ struct CloudEffectsVaultSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            headerBar
-            Divider().background(DevelopTheme.surfaceSlate)
+            if !embeddedInHub {
+                headerBar
+                Divider().background(DevelopTheme.surfaceSlate)
+            }
             connectionBanner
             Divider().background(DevelopTheme.surfaceSlate)
             filterBar
@@ -71,7 +74,14 @@ struct CloudEffectsVaultSheet: View {
             Divider().background(DevelopTheme.surfaceSlate)
             footerBar
         }
-        .frame(width: 820, height: 600)
+        .frame(
+            minWidth: embeddedInHub ? nil : 820,
+            idealWidth: embeddedInHub ? nil : 820,
+            maxWidth: embeddedInHub ? .infinity : 820,
+            minHeight: embeddedInHub ? nil : 600,
+            idealHeight: embeddedInHub ? nil : 600,
+            maxHeight: embeddedInHub ? .infinity : 600
+        )
         .background(DevelopTheme.canvasBackground)
     }
 

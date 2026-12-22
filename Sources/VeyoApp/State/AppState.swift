@@ -448,7 +448,14 @@ final class AppState: ObservableObject {
     @Published var isLANSyncSheetPresented: Bool = false
     let lanSync = LANSyncManager()
     @Published var isCloudEffectsSheetPresented: Bool = false
+    @Published var isAssetHubSheetPresented: Bool = false
+    @Published var assetHubInitialTab: AssetHubTab = .music
     let cloudEffects = CloudEffectsCacheManager()
+
+    func openAssetHub(tab: AssetHubTab = .music) {
+        assetHubInitialTab = tab
+        isAssetHubSheetPresented = true
+    }
     private var lanSyncChangeCancellable: AnyCancellable?
     private var lastOpenedHandoffSignature: (path: String, timestamp: CFAbsoluteTime)?
     private var handoffVolumeScanTask: Task<Void, Never>?

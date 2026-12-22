@@ -16,6 +16,7 @@ struct MusicLibrarySheetView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var musicLibrary: MusicLibraryManager
     @ObservedObject var workspace: VideoWorkspaceState
+    let embeddedInHub: Bool
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedTab: LibraryTab = .local
@@ -32,10 +33,11 @@ struct MusicLibrarySheetView: View {
     @State private var timelineToast: String?
     @State private var isCleanupUnusedConfirmPresented: Bool = false
 
-    init(appState: AppState, musicLibrary: MusicLibraryManager) {
+    init(appState: AppState, musicLibrary: MusicLibraryManager, embeddedInHub: Bool = false) {
         self.appState = appState
         self.musicLibrary = musicLibrary
         self.workspace = appState.videoWorkspace
+        self.embeddedInHub = embeddedInHub
     }
 
     var body: some View {
@@ -54,7 +56,14 @@ struct MusicLibrarySheetView: View {
             Divider().background(DevelopTheme.divider)
             footerBar
         }
-        .frame(minWidth: 900, idealWidth: 960, minHeight: 620, idealHeight: 680)
+        .frame(
+            minWidth: embeddedInHub ? nil : 900,
+            idealWidth: embeddedInHub ? nil : 960,
+            maxWidth: .infinity,
+            minHeight: embeddedInHub ? nil : 620,
+            idealHeight: embeddedInHub ? nil : 680,
+            maxHeight: .infinity
+        )
         .background(DevelopTheme.panelBackground)
         .onDisappear {
             musicLibrary.stopPreview()
@@ -74,13 +83,15 @@ struct MusicLibrarySheetView: View {
 
     private var headerBar: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 8) {
-                Image(systemName: "music.note.list")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(DevelopTheme.accent)
-                Text("音乐库")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(DevelopTheme.labelPrimary)
+            if !embeddedInHub {
+                HStack(spacing: 8) {
+                    Image(systemName: "music.note.list")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DevelopTheme.accent)
+                    Text("音乐库")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(DevelopTheme.labelPrimary)
+                }
             }
 
             Picker("", selection: $selectedTab) {
@@ -119,15 +130,17 @@ struct MusicLibrarySheetView: View {
             .overlay(RoundedRectangle(cornerRadius: 6).stroke(DevelopTheme.border, lineWidth: 1))
             .cornerRadius(6)
 
-            Button("完成") {
-                musicLibrary.stopPreview()
-                dismiss()
+            if !embeddedInHub {
+                Button("完成") {
+                    musicLibrary.stopPreview()
+                    dismiss()
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, embeddedInHub ? 9 : 12)
         .background(Color(white: 0.12))
     }
 

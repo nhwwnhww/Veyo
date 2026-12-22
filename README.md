@@ -29,8 +29,8 @@
   - **左侧素材箱升级**（缩略图缩放滑块、1–4 列自适应网格与多选批量入轨）
   - **现代胶片风格 Look Presets**（6 套新胶片、强度混合、保留曝光/白平衡、悬停实时预览）
   - **端侧视频智能调色向导**（关键帧 CST + Vision 分析、手动 8 场景纠偏、一级平衡与胶片风格双层解耦、按住对比原片）
-- **云端特效库（Cloud Effects Vault）**：支持 Google Drive 云端特效目录拉取与 LRU 本地缓存，采用 `0600` 权限本地 Application Support 文件安全存储 OAuth Token（避免 ad-hoc 签名重复触发钥匙串弹窗）。
-- **三端局域网双向同步（`_veyo-sync._tcp`）**：升级至 **局域网同步协议 v2/v3**，实现与 iOS Veyo Mobile、Windows Veyo 跨端互通、常驻静默同步、字段级无冲突合并与自动相册对齐（保留 Bonjour 自动发现、`.veyopack` 接力包、自定义预设同步、零拷贝 Link 与原片/2048px 预览传输）。
+- **统一资源中心（Asset Hub）**：顶部栏与相册主页一站式整合 **音乐库**、**云端特效与 LUTs 库（Cloud Effects Vault）** 与 **照片/视频预设库**（支持 Google Drive 云端特效目录拉取与 LRU 本地缓存，采用 `0600` 权限本地 Application Support 文件安全存储 OAuth Token，避免 ad-hoc 签名重复触发钥匙串弹窗）。
+- **三端局域网双向同步（`_veyo-sync._tcp`）**：升级至 **局域网同步协议 v2/v3**，实现与 iOS Veyo Mobile、Windows Veyo 跨端互通、常驻静默同步、字段级无冲突合并与自动相册对齐（保留 Bonjour 自动发现、`.veyopack` 接力包——含非破坏性液化 `liquify` 参数跨端同步、自定义预设同步、零拷贝 Link 与原片/2048px 预览传输）。
 - **长期探索与备用方向**：详见本地文档 [`FUTURE_IDEAS.md`](FUTURE_IDEAS.md)（含佳能无线监看/联机拍摄等低优先级备用方案）。
 
 ---
