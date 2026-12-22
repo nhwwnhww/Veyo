@@ -6760,6 +6760,88 @@ final class AppState: ObservableObject {
         return max(12.0, CGFloat(liquifyBrushRadius) * 2.0 * min(rect.width, rect.height))
     }
 
+    /// Zoom and center the Develop canvas onto the currently selected AI face so the user can
+    /// inspect and fine-tune facial features up close (especially useful in multi-person group photos).
+    func focusZoomOnSelectedLiquifyFace() {
+        guard activeModule == .develop, !isCropToolActive, let photo = activePhoto else { return }
+        let faces = photo.settings.liquify.faceAdjustments
+        guard !faces.isEmpty else { return }
+        let targetFace: PhotoLiquifyFaceAdjustment
+        if let id = selectedLiquifyFaceID, let found = faces.first(where: { $0.id == id }) {
+            targetFace = found
+        } else {
+            targetFace = faces[0]
+            selectedLiquifyFaceID = targetFace.id
+        }
+        let normRect = CGRect(
+            x: targetFace.boxX,
+            y: targetFace.boxY,
+            width: max(0.02, targetFace.boxWidth),
+            height: max(0.02, targetFace.boxHeight)
+        )
+        focusZoomOnNormalizedRect(normRect, targetFillFraction: 0.34)
+    }
+
+    /// Zoom and center the Develop canvas onto the currently selected AI body anchor.
+    func focusZoomOnSelectedLiquifyBody() {
+        guard activeModule == .develop, !isCropToolActive, let photo = activePhoto else { return }
+        let bodies = photo.settings.liquify.bodyAdjustments
+        guard !bodies.isEmpty else { return }
+        let targetBody: PhotoLiquifyBodyAdjustment
+        if let id = selectedLiquifyBodyID, let found = bodies.first(where: { $0.id == id }) {
+            targetBody = found
+        } else {
+            targetBody = bodies[0]
+            selectedLiquifyBodyID = targetBody.id
+        }
+        let normRect = CGRect(
+            x: targetBody.boxX,
+            y: targetBody.boxY,
+            width: max(0.04, targetBody.boxWidth),
+            height: max(0.04, targetBody.boxHeight)
+        )
+        focusZoomOnNormalizedRect(normRect, targetFillFraction: 0.72)
+    }
+
+    private func focusZoomOnNormalizedRect(_ normRect: CGRect, targetFillFraction: CGFloat) {
+        let imgSize = currentCanvasCIImage?.extent.size ?? renderedImageSize
+        let canvasSize = canvasPointSize
+        guard imgSize.width > 1, imgSize.height > 1, canvasSize.width > 1, canvasSize.height > 1 else {
+            return
+        }
+        let padding: CGFloat = isFullscreenPreview ? 8 : 20
+        let fitted = developFittedRect(imageSize: imgSize, in: canvasSize, padding: padding)
+        let subjectW = max(1, fitted.width * normRect.width)
+        let subjectH = max(1, fitted.height * normRect.height)
+        let scaleForW = (canvasSize.width * targetFillFraction) / subjectW
+        let scaleForH = (canvasSize.height * targetFillFraction) / subjectH
+        let targetScale = max(1.5, min(8.0, min(scaleForW, scaleForH)))
+
+        let center = CGPoint(
+            x: min(max(normRect.midX, 0.0), 1.0),
+            y: min(max(normRect.midY, 0.0), 1.0)
+        )
+        let rawPan = ViewportCropMath.panOffset(
+            forNormalizedCenter: center,
+            fittedSize: fitted.size,
+            zoomScale: targetScale
+        )
+        let displaySize = CGSize(
+            width: fitted.width * targetScale,
+            height: fitted.height * targetScale
+        )
+        let clampedPan = developClampedPan(rawPan, displaySize: displaySize, canvasSize: canvasSize)
+
+        zoomState.isPinchingZoom = false
+        zoomState.isZoomedTo100 = false
+        zoomState.updateViewport { zoom in
+            zoom.zoomScale = targetScale
+            zoom.panOffset = clampedPan
+            zoom.dragStartPan = clampedPan
+        }
+        scheduleFullQualityRefine(immediate: true)
+    }
+
     private func normalizedLiquifyPoint(forCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> PhotoLiquifyPoint? {
         guard let rect = liquifyDisplayRect(in: canvasSize), rect.width > 1, rect.height > 1 else {
             return nil

@@ -134,7 +134,25 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
     private let gridSize: Int
 
     public init(gridSize: Int = 224) {
-        self.gridSize = max(64, min(gridSize, 320))
+        self.gridSize = max(64, min(gridSize, 512))
+    }
+
+    /// Choose a high-enough UV warp grid resolution so even small faces in wide group photos
+    /// receive crisp, undamped sub-feature warps (eyes, nose wings, jawline) without excessive cost.
+    private func resolvedGridSize(for settings: PhotoLiquifySettings) -> Int {
+        var effective = gridSize
+        let activeFaces = settings.faceAdjustments.filter { !$0.isDefault }
+        if !activeFaces.isEmpty {
+            let minFaceDim = activeFaces.map { min($0.boxWidth, $0.boxHeight) }.min() ?? 0.25
+            if minFaceDim < 0.12 {
+                effective = max(effective, 512)
+            } else if minFaceDim < 0.22 {
+                effective = max(effective, 384)
+            } else {
+                effective = max(effective, 320)
+            }
+        }
+        return max(64, min(effective, 512))
     }
 
     public func apply(
@@ -148,13 +166,14 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
             return inputImage
         }
 
+        let effectiveGridSize = resolvedGridSize(for: settings)
         let needsPersonMask = settings.protectBackground || settings.bodyAdjustments.contains { $0.hasLegs && $0.elongateLegs > 0.01 }
         let resolvedMask: [Float]?
         if needsPersonMask {
-            if let provided = personMask, provided.count == gridSize * gridSize {
+            if let provided = personMask, provided.count == effectiveGridSize * effectiveGridSize {
                 resolvedMask = provided
             } else {
-                resolvedMask = PhotoLiquifyPersonMaskGenerator().generateMask(from: inputImage, gridSize: gridSize)
+                resolvedMask = PhotoLiquifyPersonMaskGenerator().generateMask(from: inputImage, gridSize: effectiveGridSize)
             }
         } else {
             resolvedMask = nil
@@ -164,7 +183,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
         let (fieldData, gridW, gridH) = buildWarpField(
             settings: settings,
             aspectRatio: aspect,
-            personMask: resolvedMask
+            personMask: resolvedMask,
+            gridSize: effectiveGridSize
         )
 
         let args: [String: Any] = [
@@ -189,10 +209,11 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
     private func buildWarpField(
         settings: PhotoLiquifySettings,
         aspectRatio: Double,
-        personMask: [Float]?
+        personMask: [Float]?,
+        gridSize effectiveGridSize: Int
     ) -> (Data, Int, Int) {
-        let gW = gridSize
-        let gH = gridSize
+        let gW = effectiveGridSize
+        let gH = effectiveGridSize
         let count = gW * gH
 
         // Aspect scaling so brush circles are geometrically round in pixel space
@@ -589,7 +610,7 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
         let cV = face.faceCenter.y
         let fR = max(0.015, face.faceRadius)
 
-        // 1. Small Face (subtle head-to-shoulder proportion refinement)
+        // 1. Small Face (head-to-shoulder proportion refinement, visible from slider 10+ yet clean at 100)
         if face.smallFace > 0.01 {
             let curve = aestheticCurve(face.smallFace)
             applyRadialStamp(
@@ -599,8 +620,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
                 gH: gH,
                 centerU: cU,
                 centerV: cV,
-                radius: fR * 1.18,
-                strength: curve * 0.24,
+                radius: fR * 1.20,
+                strength: curve * 0.56,
                 isPinch: true,
                 scaleX: scaleX,
                 scaleY: scaleY
@@ -610,8 +631,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
         // 2. Slim Face (anatomical lower-cheek & masseter contour inward, preserving cheekbones/ears)
         if face.slimFace > 0.01 {
             let curve = aestheticCurve(face.slimFace)
-            let cheekRadius = max(0.015, fR * 0.58)
-            let midRadius = max(0.013, fR * 0.48)
+            let cheekRadius = max(0.012, fR * 0.62)
+            let midRadius = max(0.010, fR * 0.52)
             let pairs: [(PhotoLiquifyPoint, PhotoLiquifyPoint)] = [
                 (face.leftCheek, face.leftJaw),
                 (face.rightCheek, face.rightJaw)
@@ -626,8 +647,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
                     gH: gH,
                     centerU: ku,
                     centerV: kv,
-                    deltaU: (cU - ku) * 0.088 * curve,
-                    deltaV: (cV - kv) * 0.088 * curve * 0.18,
+                    deltaU: (cU - ku) * 0.21 * curve,
+                    deltaV: (cV - kv) * 0.21 * curve * 0.20,
                     radius: cheekRadius,
                     strength: 1.0,
                     scaleX: scaleX,
@@ -643,8 +664,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
                     gH: gH,
                     centerU: mu,
                     centerV: mv,
-                    deltaU: (cU - mu) * 0.055 * curve,
-                    deltaV: (cV - mv) * 0.055 * curve * 0.16,
+                    deltaU: (cU - mu) * 0.135 * curve,
+                    deltaV: (cV - mv) * 0.135 * curve * 0.18,
                     radius: midRadius,
                     strength: 1.0,
                     scaleX: scaleX,
@@ -656,8 +677,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
         // 3. Jawline / V-Chin (refined jaw-angle taper + gentle chin lift without sharp cone chin)
         if face.jawline > 0.01 {
             let curve = aestheticCurve(face.jawline)
-            let jawRadius = max(0.014, fR * 0.50)
-            let pullFactor = 0.082 * curve
+            let jawRadius = max(0.011, fR * 0.54)
+            let pullFactor = 0.195 * curve
             for jaw in [face.leftJaw, face.rightJaw] {
                 let ju = jaw.x
                 let jv = jaw.y
@@ -685,19 +706,19 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
                 gH: gH,
                 centerU: chU,
                 centerV: chV,
-                deltaU: (cU - chU) * 0.024 * curve,
-                deltaV: (cV - chV) * 0.030 * curve,
-                radius: max(0.012, fR * 0.40),
+                deltaU: (cU - chU) * 0.062 * curve,
+                deltaV: (cV - chV) * 0.075 * curve,
+                radius: max(0.010, fR * 0.44),
                 strength: 1.0,
                 scaleX: scaleX,
                 scaleY: scaleY
             )
         }
 
-        // 4. Enlarge Eyes (aesthetic subtle +3%...+11% brightening without warping eyebrows/bridge)
+        // 4. Enlarge Eyes (clearly visible brightening from 10+, anatomically smooth up to 100)
         if face.eyeEnlarge > 0.01 {
             let curve = aestheticCurve(face.eyeEnlarge)
-            let eR = max(0.008, face.eyeRadius * 1.38)
+            let eR = max(0.009, face.eyeRadius * 1.48)
             for eye in [face.leftEye, face.rightEye] {
                 applyRadialStamp(
                     field: &field,
@@ -707,7 +728,7 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
                     centerU: eye.x,
                     centerV: eye.y,
                     radius: eR,
-                    strength: curve * 0.34,
+                    strength: curve * 0.86,
                     isPinch: false,
                     scaleX: scaleX,
                     scaleY: scaleY
@@ -720,8 +741,8 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
             let curve = aestheticCurve(face.slimNose)
             let nCenterU = face.noseCenter.x
             let nCenterV = face.noseCenter.y
-            let nR = max(0.008, fR * 0.19)
-            let pull = 0.125 * curve
+            let nR = max(0.009, fR * 0.24)
+            let pull = 0.26 * curve
             for wing in [face.leftNose, face.rightNose] {
                 let wu = wing.x
                 let wv = wing.y

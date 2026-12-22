@@ -21,6 +21,9 @@ struct LiquifySection: View {
     let onRedoStroke: () -> Void
     let onClearStrokes: () -> Void
     let onResetAll: () -> Void
+    let onFocusSelectedFace: () -> Void
+    let onFocusSelectedBody: () -> Void
+    let onResetCanvasZoom: () -> Void
     let onEditingChanged: (Bool) -> Void
 
     private var selectedFaceIndex: Int? {
@@ -377,6 +380,52 @@ struct LiquifySection: View {
                 }
 
                 if let idx = selectedFaceIndex {
+                    HStack(spacing: 6) {
+                        Button {
+                            onFocusSelectedFace()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "scope")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("聚焦到画布微调")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(DevelopTheme.accent)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(DevelopTheme.accent.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(DevelopTheme.accent.opacity(0.45), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("快速放大并居中定位到当前选中的人脸，方便精细微调")
+
+                        Button {
+                            onResetCanvasZoom()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text("全景")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(DevelopTheme.wellBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(DevelopTheme.border.opacity(0.75), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("还原画布至全景视图 (Fit)")
+                    }
+
                     let binding = $liquify.faceAdjustments[idx]
                     ParameterSlider(title: "瘦脸", value: binding.slimFace, range: 0...100, defaultValue: 0, step: 1, decimals: 0, onEditingChanged: onEditingChanged)
                     ParameterSlider(title: "瘦下颌", value: binding.jawline, range: 0...100, defaultValue: 0, step: 1, decimals: 0, onEditingChanged: onEditingChanged)
@@ -449,6 +498,52 @@ struct LiquifySection: View {
                 }
 
                 if let idx = selectedBodyIndex {
+                    HStack(spacing: 6) {
+                        Button {
+                            onFocusSelectedBody()
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "scope")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                Text("聚焦到画布微调")
+                                    .font(.system(size: 10.5, weight: .semibold))
+                            }
+                            .foregroundStyle(Color.cyan)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 5)
+                            .background(Color.cyan.opacity(0.14))
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(Color.cyan.opacity(0.45), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("快速放大并居中定位到当前选中的人物")
+
+                        Button {
+                            onResetCanvasZoom()
+                        } label: {
+                            HStack(spacing: 3) {
+                                Image(systemName: "arrow.down.right.and.arrow.up.left")
+                                    .font(.system(size: 9.5, weight: .medium))
+                                Text("全景")
+                                    .font(.system(size: 10.5, weight: .medium))
+                            }
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 5)
+                            .background(DevelopTheme.wellBackground)
+                            .clipShape(RoundedRectangle(cornerRadius: 4))
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .stroke(DevelopTheme.border.opacity(0.75), lineWidth: 0.75)
+                            )
+                        }
+                        .buttonStyle(.plain)
+                        .help("还原画布至全景视图 (Fit)")
+                    }
+
                     let binding = $liquify.bodyAdjustments[idx]
                     ParameterSlider(title: "收腰", value: binding.slimWaist, range: 0...100, defaultValue: 0, step: 1, decimals: 0, onEditingChanged: onEditingChanged)
                     ParameterSlider(title: "小头", value: binding.smallHead, range: 0...100, defaultValue: 0, step: 1, decimals: 0, onEditingChanged: onEditingChanged)

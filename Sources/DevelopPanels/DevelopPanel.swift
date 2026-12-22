@@ -57,6 +57,9 @@ public struct DevelopPanel: View {
     private let onRedoLiquifyStroke: (() -> Void)?
     private let onClearLiquifyStrokes: (() -> Void)?
     private let onResetLiquifyAll: (() -> Void)?
+    private let onFocusLiquifyFace: (() -> Void)?
+    private let onFocusLiquifyBody: (() -> Void)?
+    private let onResetCanvasZoom: (() -> Void)?
     private let availableLensProfiles: [LensProfile]
     private let activeLensProfileSummary: String
     private let supportsBuiltInRAWProfile: Bool
@@ -143,6 +146,9 @@ public struct DevelopPanel: View {
         onRedoLiquifyStroke: (() -> Void)? = nil,
         onClearLiquifyStrokes: (() -> Void)? = nil,
         onResetLiquifyAll: (() -> Void)? = nil,
+        onFocusLiquifyFace: (() -> Void)? = nil,
+        onFocusLiquifyBody: (() -> Void)? = nil,
+        onResetCanvasZoom: (() -> Void)? = nil,
         availableLensProfiles: [LensProfile] = [],
         activeLensProfileSummary: String = "Auto",
         supportsBuiltInRAWProfile: Bool = false,
@@ -207,6 +213,9 @@ public struct DevelopPanel: View {
         self.onRedoLiquifyStroke = onRedoLiquifyStroke
         self.onClearLiquifyStrokes = onClearLiquifyStrokes
         self.onResetLiquifyAll = onResetLiquifyAll
+        self.onFocusLiquifyFace = onFocusLiquifyFace
+        self.onFocusLiquifyBody = onFocusLiquifyBody
+        self.onResetCanvasZoom = onResetCanvasZoom
         self.availableLensProfiles = availableLensProfiles
         self.activeLensProfileSummary = activeLensProfileSummary
         self.supportsBuiltInRAWProfile = supportsBuiltInRAWProfile
@@ -290,6 +299,9 @@ public struct DevelopPanel: View {
                             onRedoStroke: { onRedoLiquifyStroke?() },
                             onClearStrokes: { onClearLiquifyStrokes?() },
                             onResetAll: { onResetLiquifyAll?() },
+                            onFocusSelectedFace: { onFocusLiquifyFace?() },
+                            onFocusSelectedBody: { onFocusLiquifyBody?() },
+                            onResetCanvasZoom: { onResetCanvasZoom?() },
                             onEditingChanged: onEditingChanged
                         )
                     } else {
