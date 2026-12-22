@@ -151,6 +151,13 @@ struct DevelopView: View {
                                     appState: appState,
                                     canvasSize: canvasSize
                                 )
+                            } else if appState.isLiquifyMode && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                LiquifyCanvasOverlay(
+                                    appState: appState,
+                                    photo: photo,
+                                    zoomState: appState.zoomState,
+                                    canvasSize: canvasSize
+                                )
                             }
 
                             if appState.isCropToolActive && !appState.showBeforeAfter {
@@ -394,6 +401,20 @@ struct DevelopView: View {
                                 .background(Color.black.opacity(0.76))
                                 .cornerRadius(5)
                                 .allowsHitTesting(false)
+                            } else if appState.isLiquifyMode && !appState.isCropToolActive && !appState.showBeforeAfter {
+                                HStack(spacing: 6) {
+                                    Image(systemName: "wand.and.rays")
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundColor(DevelopTheme.accent)
+                                    Text(liquifyHudLabel)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .foregroundColor(.white)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(Color.black.opacity(0.76))
+                                .cornerRadius(5)
+                                .allowsHitTesting(false)
                             }
 
                             if appState.isRendering {
@@ -425,6 +446,17 @@ struct DevelopView: View {
             if !appState.isFullscreenPreview {
                 DevelopCanvasToolbarView(appState: appState, photo: photo)
             }
+        }
+    }
+
+    private var liquifyHudLabel: String {
+        switch appState.liquifyTab {
+        case .manual:
+            return "液化（\(appState.liquifyActiveTool.title)）— 在画面上拖拽 • [ / ] 调大小 • Esc 退出"
+        case .face:
+            return "AI 美颜 — 点击画布选框切换人脸 • Esc 退出"
+        case .body:
+            return "AI 美体 — 点击画布选框切换人物 • Esc 退出"
         }
     }
 
@@ -579,6 +611,22 @@ private struct DevelopPanelHost: View {
             onMasksMutated: { label in
                 appState.commitMaskDiscreteChange(label: label)
             },
+            isLiquifyMode: $appState.isLiquifyMode,
+            liquifyTab: $appState.liquifyTab,
+            liquifyActiveTool: $appState.liquifyActiveTool,
+            liquifyBrushRadius: $appState.liquifyBrushRadius,
+            liquifyBrushStrength: $appState.liquifyBrushStrength,
+            selectedLiquifyFaceID: $appState.selectedLiquifyFaceID,
+            selectedLiquifyBodyID: $appState.selectedLiquifyBodyID,
+            liquifyDetectedFaces: appState.liquifyDetectedFaces,
+            liquifyDetectedBodies: appState.liquifyDetectedBodies,
+            isDetectingLiquifyAnchors: appState.isDetectingLiquifyAnchors,
+            canUndoLiquifyStroke: !photo.settings.liquify.strokes.isEmpty,
+            canRedoLiquifyStroke: !appState.liquifyStrokeRedoStack.isEmpty,
+            onUndoLiquifyStroke: { appState.undoLiquifyStroke() },
+            onRedoLiquifyStroke: { appState.redoLiquifyStroke() },
+            onClearLiquifyStrokes: { appState.clearLiquifyStrokes() },
+            onResetLiquifyAll: { appState.resetLiquifyAll() },
             availableLensProfiles: appState.lensProfiles,
             activeLensProfileSummary: appState.activeLensProfileSummary(for: photo),
             supportsBuiltInRAWProfile: photo.source?.usesAppleCIRAW ?? false,
@@ -619,9 +667,6 @@ private struct DevelopPanelHost: View {
             isNativeRAW: photo.source?.mode == .nativeRAW,
             onSmartEnhance: {
                 appState.applySmartEnhance()
-            },
-            onOpenLiquify: {
-                appState.openLiquifyStudio()
             },
             onPanDetailLoupe: { delta in
                 appState.panDetailLoupe(deltaPoints: delta)
@@ -1379,6 +1424,153 @@ private struct MaskBrushCanvasOverlay: View {
                 }
                 .position(loc)
                 .allowsHitTesting(false)
+            }
+        }
+        .frame(width: canvasSize.width, height: canvasSize.height)
+    }
+}
+
+private struct LiquifyCanvasOverlay: View {
+    @ObservedObject var appState: AppState
+    @ObservedObject var photo: PhotoItem
+    @ObservedObject var zoomState: ZoomController
+    let canvasSize: CGSize
+
+    @State private var hoverLocation: CGPoint? = nil
+    @State private var isPainting: Bool = false
+
+    var body: some View {
+        let displayRect = appState.liquifyDisplayRect(in: canvasSize) ?? .zero
+        let diameter = appState.liquifyBrushDiameterInCanvasPoints(canvasSize: canvasSize)
+
+        ZStack(alignment: .topLeading) {
+            // Manual brush painting layer (active only on manual tab)
+            if appState.liquifyTab == .manual {
+                Color.clear
+                    .frame(width: canvasSize.width, height: canvasSize.height)
+                    .contentShape(Rectangle())
+                    .onContinuousHover(coordinateSpace: .local) { phase in
+                        switch phase {
+                        case .active(let location):
+                            hoverLocation = location
+                        case .ended:
+                            if !isPainting {
+                                hoverLocation = nil
+                            }
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 0)
+                            .onChanged { gesture in
+                                hoverLocation = gesture.location
+                                if !isPainting {
+                                    isPainting = appState.beginLiquifyStroke(
+                                        atCanvasPoint: gesture.startLocation,
+                                        canvasSize: canvasSize
+                                    )
+                                }
+                                if isPainting {
+                                    appState.continueLiquifyStroke(
+                                        toCanvasPoint: gesture.location,
+                                        canvasSize: canvasSize
+                                    )
+                                }
+                            }
+                            .onEnded { _ in
+                                if isPainting {
+                                    isPainting = false
+                                    appState.endLiquifyStroke()
+                                }
+                            }
+                    )
+                    .onDisappear {
+                        if isPainting {
+                            isPainting = false
+                            appState.endLiquifyStroke()
+                        }
+                        hoverLocation = nil
+                    }
+
+                if let loc = hoverLocation {
+                    ZStack {
+                        Circle()
+                            .stroke(Color.white.opacity(0.88), lineWidth: 1.3)
+                            .frame(width: diameter, height: diameter)
+                            .shadow(color: .black.opacity(0.75), radius: 1.5)
+                        Circle()
+                            .stroke(DevelopTheme.accent.opacity(0.92), style: StrokeStyle(lineWidth: 1.0, dash: [4, 3]))
+                            .frame(width: max(8, diameter - 4), height: max(8, diameter - 4))
+                        Circle()
+                            .fill(DevelopTheme.accent)
+                            .frame(width: 4, height: 4)
+                    }
+                    .position(loc)
+                    .allowsHitTesting(false)
+                }
+            }
+
+            // Clickable Face Bounding Boxes (AI Face tab)
+            if appState.liquifyTab == .face, displayRect.width > 1, displayRect.height > 1 {
+                ForEach(Array(photo.settings.liquify.faceAdjustments.enumerated()), id: \.element.id) { idx, face in
+                    let isSelected = (appState.selectedLiquifyFaceID ?? photo.settings.liquify.faceAdjustments.first?.id) == face.id
+                    let boxW = CGFloat(face.boxWidth) * displayRect.width
+                    let boxH = CGFloat(face.boxHeight) * displayRect.height
+                    let boxX = displayRect.minX + CGFloat(face.boxX) * displayRect.width
+                    let boxY = displayRect.minY + CGFloat(face.boxY) * displayRect.height
+
+                    Button {
+                        appState.selectedLiquifyFaceID = face.id
+                    } label: {
+                        ZStack(alignment: .topLeading) {
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(isSelected ? DevelopTheme.accent : Color.white.opacity(0.65), lineWidth: isSelected ? 2.0 : 1.1)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? DevelopTheme.accent.opacity(0.08) : Color.clear))
+                            Text("人脸 \(idx + 1)")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? DevelopTheme.accentForeground : .white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(isSelected ? DevelopTheme.accent : Color.black.opacity(0.65))
+                                .clipShape(Capsule())
+                                .offset(x: 4, y: -16)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: max(18, boxW), height: max(18, boxH))
+                    .position(x: boxX + boxW * 0.5, y: boxY + boxH * 0.5)
+                }
+            }
+
+            // Clickable Body Bounding Boxes (AI Body tab)
+            if appState.liquifyTab == .body, displayRect.width > 1, displayRect.height > 1 {
+                ForEach(Array(photo.settings.liquify.bodyAdjustments.enumerated()), id: \.element.id) { idx, bodyAdj in
+                    let isSelected = (appState.selectedLiquifyBodyID ?? photo.settings.liquify.bodyAdjustments.first?.id) == bodyAdj.id
+                    let boxW = CGFloat(bodyAdj.boxWidth) * displayRect.width
+                    let boxH = CGFloat(bodyAdj.boxHeight) * displayRect.height
+                    let boxX = displayRect.minX + CGFloat(bodyAdj.boxX) * displayRect.width
+                    let boxY = displayRect.minY + CGFloat(bodyAdj.boxY) * displayRect.height
+
+                    Button {
+                        appState.selectedLiquifyBodyID = bodyAdj.id
+                    } label: {
+                        ZStack(alignment: .topLeading) {
+                            RoundedRectangle(cornerRadius: 8)
+                                .stroke(isSelected ? Color.cyan : Color.white.opacity(0.5), style: StrokeStyle(lineWidth: isSelected ? 2.0 : 1.1, dash: [6, 4]))
+                                .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Color.cyan.opacity(0.06) : Color.clear))
+                            Text("人物 \(idx + 1)")
+                                .font(.system(size: 9.5, weight: .semibold))
+                                .foregroundStyle(isSelected ? DevelopTheme.accentForeground : .white)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 1.5)
+                                .background(isSelected ? Color.cyan : Color.black.opacity(0.65))
+                                .clipShape(Capsule())
+                                .offset(x: 4, y: -16)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .frame(width: max(24, boxW), height: max(24, boxH))
+                    .position(x: boxX + boxW * 0.5, y: boxY + boxH * 0.5)
+                }
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)

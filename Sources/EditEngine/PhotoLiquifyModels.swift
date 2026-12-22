@@ -361,3 +361,11 @@ public struct PhotoLiquifySettings: Codable, Hashable, Sendable {
         isEnabled = true
     }
 }
+
+public enum LiquifyPanelTab: String, CaseIterable, Identifiable, Sendable {
+    case manual = "手动液化"
+    case face = "AI 美颜"
+    case body = "AI 美体"
+
+    public var id: String { rawValue }
+}

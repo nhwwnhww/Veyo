@@ -103,9 +103,6 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isSmartFilterSheetPresented) {
             SmartPhotoFilterSheet(appState: appState)
         }
-        .sheet(isPresented: $appState.isLiquifyStudioPresented) {
-            LiquifyStudioSheet(appState: appState)
-        }
         .sheet(isPresented: $appState.isMusicLibrarySheetPresented) {
             MusicLibrarySheetView(appState: appState, musicLibrary: appState.musicLibrary)
         }

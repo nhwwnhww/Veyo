@@ -178,6 +178,7 @@ final class AppState: ObservableObject {
             if oldValue != isCropToolActive {
                 if isCropToolActive {
                     if isMaskingMode { isMaskingMode = false }
+                    if isLiquifyMode { isLiquifyMode = false }
                     isToneCurveTATActive = false
                     tatHoverNormalizedLuminance = nil
                     isDetailLoupePickerActive = false
@@ -264,6 +265,7 @@ final class AppState: ObservableObject {
             if oldValue != isMaskingMode {
                 if isMaskingMode {
                     if isCropToolActive { isCropToolActive = false }
+                    if isLiquifyMode { isLiquifyMode = false }
                     isToneCurveTATActive = false
                     tatHoverNormalizedLuminance = nil
                     isDetailLoupePickerActive = false
@@ -310,6 +312,7 @@ final class AppState: ObservableObject {
                 isCropToolActive = false
                 isToneCurveTATActive = false
                 isMaskingMode = false
+                isLiquifyMode = false
                 isWhiteBalanceEyedropperActive = false
                 isPointColorEyedropperActive = false
                 showBeforeAfter = false
@@ -325,7 +328,7 @@ final class AppState: ObservableObject {
         }
     }
     var isDetailLoupeVisible: Bool {
-        activeModule == .develop && !isMaskingMode && isDetailSectionExpanded && isDetailLoupeExpanded
+        activeModule == .develop && !isMaskingMode && !isLiquifyMode && isDetailSectionExpanded && isDetailLoupeExpanded
     }
     @Published var activeToneCurveMode: ToneCurveMode = .rgb {
         didSet {
@@ -340,6 +343,7 @@ final class AppState: ObservableObject {
                 if isToneCurveTATActive {
                     isCropToolActive = false
                     isMaskingMode = false
+                    isLiquifyMode = false
                     isDetailLoupePickerActive = false
                     isWhiteBalanceEyedropperActive = false
                     isPointColorEyedropperActive = false
@@ -377,6 +381,7 @@ final class AppState: ObservableObject {
                 if isWhiteBalanceEyedropperActive {
                     isCropToolActive = false
                     isMaskingMode = false
+                    isLiquifyMode = false
                     isToneCurveTATActive = false
                     isDetailLoupePickerActive = false
                     isPointColorEyedropperActive = false
@@ -396,6 +401,7 @@ final class AppState: ObservableObject {
                 if isPointColorEyedropperActive {
                     isCropToolActive = false
                     isMaskingMode = false
+                    isLiquifyMode = false
                     isToneCurveTATActive = false
                     isDetailLoupePickerActive = false
                     isWhiteBalanceEyedropperActive = false
@@ -523,8 +529,46 @@ final class AppState: ObservableObject {
     private var smartFilterTask: Task<Void, Never>? = nil
     private var hasLoadedRegisteredPersons: Bool = false
 
-    // MARK: - GPU Metal Non-Destructive Liquify Studio
-    @Published var isLiquifyStudioPresented: Bool = false
+    // MARK: - Inline GPU Metal Non-Destructive Liquify
+    @Published var isLiquifyMode: Bool = false {
+        didSet {
+            if oldValue != isLiquifyMode {
+                if isLiquifyMode {
+                    if isCropToolActive { isCropToolActive = false }
+                    if isMaskingMode { isMaskingMode = false }
+                    isToneCurveTATActive = false
+                    tatHoverNormalizedLuminance = nil
+                    isDetailLoupePickerActive = false
+                    isWhiteBalanceEyedropperActive = false
+                    whiteBalanceHoverSample = nil
+                    isPointColorEyedropperActive = false
+                    pointColorHoverSample = nil
+                    showBeforeAfter = false
+                    if areSidebarsHidden { areSidebarsHidden = false }
+                    detectLiquifyAnchorsIfNeeded()
+                } else {
+                    liquifyActiveStrokeBaseline = nil
+                    liquifyActiveStrokeIndex = nil
+                    scheduleDetailLoupeRender(immediate: true)
+                }
+                refreshDisplayOverlay()
+            }
+        }
+    }
+    @Published var liquifyTab: LiquifyPanelTab = .manual
+    @Published var liquifyActiveTool: PhotoLiquifyToolKind = .push
+    @Published var liquifyBrushRadius: Double = 0.10
+    @Published var liquifyBrushStrength: Double = 0.55
+    @Published var liquifyDetectedFaces: [PhotoLiquifyDetectedFace] = []
+    @Published var liquifyDetectedBodies: [PhotoLiquifyDetectedBody] = []
+    @Published var selectedLiquifyFaceID: UUID? = nil
+    @Published var selectedLiquifyBodyID: UUID? = nil
+    @Published var isDetectingLiquifyAnchors: Bool = false
+    @Published var liquifyStrokeRedoStack: [PhotoLiquifyStroke] = []
+    private var liquifyDetectedPhotoID: UUID? = nil
+    private var liquifyAnchorTask: Task<Void, Never>? = nil
+    private var liquifyActiveStrokeBaseline: EditSettings? = nil
+    private var liquifyActiveStrokeIndex: Int? = nil
 
     // MARK: - Video Music Library & Google Drive Public Catalog
     @Published var isMusicLibrarySheetPresented: Bool = false
@@ -633,6 +677,7 @@ final class AppState: ObservableObject {
               !showBeforeAfter,
               !isCropToolActive,
               !isMaskingMode,
+              !isLiquifyMode,
               (visualizePointColorRange || isOptionPreviewingPointColorRange),
               let photo = activePhoto,
               !photo.settings.pointColorSwatches.isEmpty else {
@@ -1299,6 +1344,18 @@ final class AppState: ObservableObject {
         hoveredMaskID = nil
         showMaskOverlay = false
         isMaskingMode = false
+        isLiquifyMode = false
+        liquifyAnchorTask?.cancel()
+        liquifyAnchorTask = nil
+        liquifyDetectedPhotoID = nil
+        liquifyDetectedFaces = []
+        liquifyDetectedBodies = []
+        selectedLiquifyFaceID = nil
+        selectedLiquifyBodyID = nil
+        isDetectingLiquifyAnchors = false
+        liquifyStrokeRedoStack = []
+        liquifyActiveStrokeBaseline = nil
+        liquifyActiveStrokeIndex = nil
         maskBrushSettings.isActive = false
         isMaskBoxSelectActive = false
         activeBrushStroke = nil
@@ -3801,6 +3858,7 @@ final class AppState: ObservableObject {
                 cancelSmartEnhance()
             }
             isCropToolActive = false
+            isLiquifyMode = false
             isToneCurveTATActive = false
             tatHoverNormalizedLuminance = nil
             isToneCurveEditorFocused = false
@@ -3911,6 +3969,20 @@ final class AppState: ObservableObject {
         isMaskBoxSelectActive = false
         activeBrushStroke = nil
         selectedMaskID = activePhoto?.settings.masks.first?.id
+        liquifyAnchorTask?.cancel()
+        liquifyAnchorTask = nil
+        liquifyDetectedPhotoID = nil
+        liquifyDetectedFaces = []
+        liquifyDetectedBodies = []
+        selectedLiquifyFaceID = activePhoto?.settings.liquify.faceAdjustments.first?.id
+        selectedLiquifyBodyID = activePhoto?.settings.liquify.bodyAdjustments.first?.id
+        isDetectingLiquifyAnchors = false
+        liquifyStrokeRedoStack = []
+        liquifyActiveStrokeBaseline = nil
+        liquifyActiveStrokeIndex = nil
+        if isLiquifyMode && activeModule == .develop {
+            detectLiquifyAnchorsIfNeeded()
+        }
         activePresetID = nil
         presetIntensity = 1.0
         presetBaselineSettings = nil
@@ -6662,33 +6734,249 @@ final class AppState: ObservableObject {
         isMusicLibrarySheetPresented = true
     }
 
-    // MARK: - GPU Metal Non-Destructive Liquify Studio
+    // MARK: - Inline GPU Metal Non-Destructive Liquify
 
-    func openLiquifyStudio() {
-        guard activeModule == .develop, let photo = activePhoto, !photo.isMissing else { return }
-        isCropToolActive = false
-        isWhiteBalanceEyedropperActive = false
-        whiteBalanceHoverSample = nil
-        isPointColorEyedropperActive = false
-        pointColorHoverSample = nil
-        isDetailLoupePickerActive = false
-        showBeforeAfter = false
-        isLiquifyStudioPresented = true
+    func liquifyDisplayRect(in canvasSize: CGSize) -> CGRect? {
+        let imgSize = currentCanvasCIImage?.extent.size ?? renderedImageSize
+        guard imgSize.width > 1, imgSize.height > 1, canvasSize.width > 1, canvasSize.height > 1 else {
+            return nil
+        }
+        let padding: CGFloat = isFullscreenPreview ? 8 : 20
+        let fitted = developFittedRect(imageSize: imgSize, in: canvasSize, padding: padding)
+        let effectiveScale: CGFloat = isCropToolActive ? 1.0 : max(1.0, zoomState.zoomScale)
+        let displaySize = CGSize(width: fitted.width * effectiveScale, height: fitted.height * effectiveScale)
+        let activePan: CGSize = effectiveScale > 1.005
+            ? developClampedPan(zoomState.panOffset, displaySize: displaySize, canvasSize: canvasSize)
+            : .zero
+        let originX = canvasSize.width * 0.5 + activePan.width - displaySize.width * 0.5
+        let originY = canvasSize.height * 0.5 + activePan.height - displaySize.height * 0.5
+        return CGRect(x: originX, y: originY, width: displaySize.width, height: displaySize.height)
     }
 
-    func applyLiquifySettings(_ liquify: PhotoLiquifySettings) {
-        guard let photo = activePhoto else { return }
+    func liquifyBrushDiameterInCanvasPoints(canvasSize: CGSize) -> CGFloat {
+        guard let rect = liquifyDisplayRect(in: canvasSize) else {
+            return max(12.0, CGFloat(liquifyBrushRadius) * 2.0 * 400.0)
+        }
+        return max(12.0, CGFloat(liquifyBrushRadius) * 2.0 * min(rect.width, rect.height))
+    }
+
+    private func normalizedLiquifyPoint(forCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> PhotoLiquifyPoint? {
+        guard let rect = liquifyDisplayRect(in: canvasSize), rect.width > 1, rect.height > 1 else {
+            return nil
+        }
+        let nx = Double((localPt.x - rect.minX) / rect.width)
+        let ny = Double((localPt.y - rect.minY) / rect.height)
+        guard nx >= -0.04 && nx <= 1.04 && ny >= -0.04 && ny <= 1.04 else {
+            return nil
+        }
+        return PhotoLiquifyPoint(x: nx, y: ny)
+    }
+
+    @discardableResult
+    func beginLiquifyStroke(atCanvasPoint localPt: CGPoint, canvasSize: CGSize) -> Bool {
+        guard activeModule == .develop,
+              isLiquifyMode,
+              liquifyTab == .manual,
+              !isCropToolActive,
+              !showBeforeAfter,
+              let photo = activePhoto,
+              !photo.isMissing,
+              let pt = normalizedLiquifyPoint(forCanvasPoint: localPt, canvasSize: canvasSize) else {
+            return false
+        }
+
+        liquifyActiveStrokeBaseline = photo.settings
         var updated = photo.settings
-        guard updated.liquify != liquify else { return }
-        updated.liquify = liquify
+        updated.liquify.isEnabled = true
+        let stroke = PhotoLiquifyStroke(
+            tool: liquifyActiveTool,
+            points: [pt],
+            radius: liquifyBrushRadius,
+            strength: liquifyBrushStrength
+        )
+        updated.liquify.strokes.append(stroke)
+        liquifyActiveStrokeIndex = updated.liquify.strokes.count - 1
+        liquifyStrokeRedoStack.removeAll()
+        isDraggingSlider = true
         photo.settings = updated
-        photo.recordHistory(label: liquify.isDefault ? "重置液化" : "液化调整", newSettings: updated)
-        scheduleSidecarSave(for: photo)
-        objectWillChange.send()
-        if activeModule == .develop {
+        scheduleRender(immediatePreview: false)
+        return true
+    }
+
+    func continueLiquifyStroke(toCanvasPoint localPt: CGPoint, canvasSize: CGSize) {
+        guard let strokeIdx = liquifyActiveStrokeIndex,
+              let photo = activePhoto,
+              photo.settings.liquify.strokes.indices.contains(strokeIdx),
+              let pt = normalizedLiquifyPoint(forCanvasPoint: localPt, canvasSize: canvasSize) else {
+            return
+        }
+        if let last = photo.settings.liquify.strokes[strokeIdx].points.last {
+            let dx = pt.x - last.x
+            let dy = pt.y - last.y
+            if hypot(dx, dy) < 0.0025 { return }
+        }
+        var updated = photo.settings
+        updated.liquify.strokes[strokeIdx].points.append(pt)
+        photo.settings = updated
+        scheduleRender(immediatePreview: false)
+    }
+
+    func endLiquifyStroke() {
+        isDraggingSlider = false
+        defer {
+            liquifyActiveStrokeBaseline = nil
+            liquifyActiveStrokeIndex = nil
+        }
+        guard let photo = activePhoto else { return }
+        if let strokeIdx = liquifyActiveStrokeIndex,
+           photo.settings.liquify.strokes.indices.contains(strokeIdx) {
+            let stroke = photo.settings.liquify.strokes[strokeIdx]
+            if stroke.tool == .push && stroke.points.count < 2 {
+                photo.settings.liquify.strokes.remove(at: strokeIdx)
+                scheduleRender(immediatePreview: true)
+                return
+            }
+        }
+        let baseline = liquifyActiveStrokeBaseline ?? photo.history[photo.historyIndex].settings
+        if photo.settings != baseline {
+            photo.recordHistory(label: "液化：\(liquifyActiveTool.title)", newSettings: photo.settings)
+            scheduleSidecarSave(for: photo)
+            objectWillChange.send()
+        }
+        scheduleRender(immediatePreview: true)
+    }
+
+    func undoLiquifyStroke() {
+        guard let photo = activePhoto, !photo.settings.liquify.strokes.isEmpty else { return }
+        var updated = photo.settings
+        if let removed = updated.liquify.strokes.popLast() {
+            liquifyStrokeRedoStack.append(removed)
+            photo.settings = updated
+            photo.recordHistory(label: "撤销液化笔画", newSettings: updated)
+            scheduleSidecarSave(for: photo)
+            objectWillChange.send()
             scheduleRender(immediatePreview: true)
         }
-        showToast(liquify.isDefault ? "已重置液化" : "已应用非破坏性液化")
+    }
+
+    func redoLiquifyStroke() {
+        guard let photo = activePhoto, let next = liquifyStrokeRedoStack.popLast() else { return }
+        var updated = photo.settings
+        updated.liquify.isEnabled = true
+        updated.liquify.strokes.append(next)
+        photo.settings = updated
+        photo.recordHistory(label: "重做液化笔画", newSettings: updated)
+        scheduleSidecarSave(for: photo)
+        objectWillChange.send()
+        scheduleRender(immediatePreview: true)
+    }
+
+    func clearLiquifyStrokes() {
+        guard let photo = activePhoto, !photo.settings.liquify.strokes.isEmpty else { return }
+        var updated = photo.settings
+        updated.liquify.strokes.removeAll()
+        liquifyStrokeRedoStack.removeAll()
+        photo.settings = updated
+        photo.recordHistory(label: "清空液化画笔", newSettings: updated)
+        scheduleSidecarSave(for: photo)
+        objectWillChange.send()
+        scheduleRender(immediatePreview: true)
+    }
+
+    func resetLiquifyAll() {
+        guard let photo = activePhoto else { return }
+        var updated = photo.settings
+        updated.liquify.reset()
+        liquifyStrokeRedoStack.removeAll()
+        guard updated != photo.settings else { return }
+        photo.settings = updated
+        photo.recordHistory(label: "重置液化", newSettings: updated)
+        scheduleSidecarSave(for: photo)
+        objectWillChange.send()
+        scheduleRender(immediatePreview: true)
+        showToast("已重置液化")
+    }
+
+    func detectLiquifyAnchorsIfNeeded() {
+        guard activeModule == .develop, isLiquifyMode, let photo = activePhoto, !photo.isMissing else { return }
+        if liquifyDetectedPhotoID == photo.id && !isDetectingLiquifyAnchors {
+            return
+        }
+        let targetPhotoID = photo.id
+        let existingFaces = photo.settings.liquify.faceAdjustments
+        let existingBodies = photo.settings.liquify.bodyAdjustments
+        liquifyAnchorTask?.cancel()
+        isDetectingLiquifyAnchors = true
+
+        liquifyAnchorTask = Task { [weak self] in
+            guard let self else { return }
+            guard let pipeline = await self.ensureSourceLoaded(for: photo) else {
+                if self.activePhotoID == targetPhotoID {
+                    self.isDetectingLiquifyAnchors = false
+                }
+                return
+            }
+            guard !Task.isCancelled, self.activePhotoID == targetPhotoID else { return }
+
+            var baseSettings = photo.settings
+            baseSettings.liquify = .default
+
+            let detection: ([PhotoLiquifyDetectedFace], [PhotoLiquifyDetectedBody])? = await Task.detached(priority: .userInitiated) {
+                if Task.isCancelled { return nil }
+                guard let ci = try? pipeline.renderForDisplay(
+                    baseSettings,
+                    quality: .preview(maxPixelSize: 1600),
+                    includeCrop: true,
+                    overlays: .init(),
+                    interactive: false
+                ),
+                      let cg = RenderContext.shared.makeCGImage(ci) else {
+                    return nil
+                }
+                if Task.isCancelled { return nil }
+                let mask = PhotoLiquifyPersonMaskGenerator().generateMask(from: cg, gridSize: 224)
+                let faces = PhotoLiquifyFaceAnchorDetector().detectFaces(
+                    in: cg,
+                    existingAdjustments: existingFaces
+                )
+                let bodies = PhotoLiquifyBodyAnchorDetector().detectBodies(
+                    in: cg,
+                    personMask: mask,
+                    maskGridSize: 224,
+                    existingAdjustments: existingBodies
+                )
+                return (faces, bodies)
+            }.value
+
+            guard !Task.isCancelled,
+                  self.activePhotoID == targetPhotoID,
+                  let currentPhoto = self.activePhoto else { return }
+
+            self.isDetectingLiquifyAnchors = false
+            self.liquifyDetectedPhotoID = targetPhotoID
+
+            guard let (faces, bodies) = detection else { return }
+            self.liquifyDetectedFaces = faces
+            self.liquifyDetectedBodies = bodies
+
+            var updated = currentPhoto.settings
+            updated.liquify.faceAdjustments = faces.map(\.adjustment)
+            updated.liquify.bodyAdjustments = bodies.map(\.adjustment)
+            currentPhoto.settings = updated
+
+            if let selF = self.selectedLiquifyFaceID,
+               !updated.liquify.faceAdjustments.contains(where: { $0.id == selF }) {
+                self.selectedLiquifyFaceID = updated.liquify.faceAdjustments.first?.id
+            } else if self.selectedLiquifyFaceID == nil {
+                self.selectedLiquifyFaceID = updated.liquify.faceAdjustments.first?.id
+            }
+            if let selB = self.selectedLiquifyBodyID,
+               !updated.liquify.bodyAdjustments.contains(where: { $0.id == selB }) {
+                self.selectedLiquifyBodyID = updated.liquify.bodyAdjustments.first?.id
+            } else if self.selectedLiquifyBodyID == nil {
+                self.selectedLiquifyBodyID = updated.liquify.bodyAdjustments.first?.id
+            }
+        }
     }
 
     // MARK: - 1:1 Detail Loupe

@@ -106,7 +106,6 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 appState.isCloudEffectsSheetPresented ||
                 appState.isSmartEnhancePresented ||
                 appState.isSmartFilterSheetPresented ||
-                appState.isLiquifyStudioPresented ||
                 appState.isMusicLibrarySheetPresented ||
                 appState.isShowingProjectsHome {
                 return false
@@ -474,6 +473,10 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     appState.isDetailLoupePickerActive = false
                     return true
                 }
+                if appState.isLiquifyMode {
+                    appState.isLiquifyMode = false
+                    return true
+                }
                 if appState.isToneCurveEditorFocused {
                     appState.isToneCurveEditorFocused = false
                     return true
@@ -585,6 +588,18 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
             case "z":
                 if appState.activeModule == .develop && !appState.isCropToolActive {
                     appState.toggleFitOr100()
+                    return true
+                }
+                return false
+            case "[":
+                if appState.activeModule == .develop && appState.isLiquifyMode {
+                    appState.liquifyBrushRadius = max(0.02, appState.liquifyBrushRadius - 0.015)
+                    return true
+                }
+                return false
+            case "]":
+                if appState.activeModule == .develop && appState.isLiquifyMode {
+                    appState.liquifyBrushRadius = min(0.30, appState.liquifyBrushRadius + 0.015)
                     return true
                 }
                 return false

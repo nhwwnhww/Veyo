@@ -49,7 +49,6 @@
 		AB827352B33112EFCBB7BFFF /* MusicLibrarySheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 60B65DCDBF1C47AEBF05C94E /* MusicLibrarySheetView.swift */; };
 		B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B471885CA96314C0C57E7027 /* VeyoApp.swift */; };
 		B336E24EE9EF763916A0D7D1 /* VideoLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3512C7340FC9F787B5AE21C /* VideoLibraryView.swift */; };
-		B6E6785584D8C7970A6161F8 /* LiquifyStudioSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = D265D0B357422241A169206E /* LiquifyStudioSheet.swift */; };
 		BBFDD6763DC0BEA19EBF4EF7 /* WorkspaceSetupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF4DDE0D0B90085402B0980F /* WorkspaceSetupSheet.swift */; };
 		C407EC1719827490133494F4 /* VideoTextTrackRowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8482FF984730537466CEE43A /* VideoTextTrackRowView.swift */; };
 		C4D642C86003CA10077F3FD2 /* VideoColorWorkbenchView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 20396CB41176FE273677C10A /* VideoColorWorkbenchView.swift */; };
@@ -120,7 +119,6 @@
 		CDADB14EA26183B67BCB2683 /* ProjectsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsHomeView.swift; sourceTree = "<group>"; };
 		CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardHandler.swift; sourceTree = "<group>"; };
 		D1A31958C60C6FA1EA093619 /* VideoDevelopView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoDevelopView.swift; sourceTree = "<group>"; };
-		D265D0B357422241A169206E /* LiquifyStudioSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LiquifyStudioSheet.swift; sourceTree = "<group>"; };
 		D39DF3E1ABA4D00CFE193AFB /* TransitionPreviewThumbnailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TransitionPreviewThumbnailView.swift; sourceTree = "<group>"; };
 		E0AA74878A0EF1BA2B19D7C6 /* SmartEnhanceSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartEnhanceSheetView.swift; sourceTree = "<group>"; };
 		E1F6D81E5C3F49BF7AEC2E5F /* VideoTimelineView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTimelineView.swift; sourceTree = "<group>"; };
@@ -180,7 +178,6 @@
 				CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */,
 				33BB3644619B14E7AD8B3827 /* LANSyncSheet.swift */,
 				51BC0A37C7AA21F004DFA146 /* LibraryView.swift */,
-				D265D0B357422241A169206E /* LiquifyStudioSheet.swift */,
 				4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */,
 				CDADB14EA26183B67BCB2683 /* ProjectsHomeView.swift */,
 				E0AA74878A0EF1BA2B19D7C6 /* SmartEnhanceSheetView.swift */,
@@ -403,7 +400,6 @@
 				40BD93B8FF4C6B3C8EAF8339 /* LANSyncSheet.swift in Sources */,
 				A2EFF44B4A2A370AB4EB08CF /* LibrarySharedComponents.swift in Sources */,
 				1E8E7FE10B2266178297F27F /* LibraryView.swift in Sources */,
-				B6E6785584D8C7970A6161F8 /* LiquifyStudioSheet.swift in Sources */,
 				319EC3F8144D48DDFBFF3732 /* MediaStripChrome.swift in Sources */,
 				8EAA66E5DAC5772E5BBB1903 /* MetalCanvasView.swift in Sources */,
 				52B6D5983A3A0FE3A144E9D8 /* MetalSurfaceHost.swift in Sources */,

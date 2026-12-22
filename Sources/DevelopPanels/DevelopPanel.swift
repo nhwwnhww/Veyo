@@ -41,6 +41,22 @@ public struct DevelopPanel: View {
     private let isGeneratingMask: Bool
     private let onCreateMask: ((MaskKind) -> Void)?
     private let onMasksMutated: ((String) -> Void)?
+    @Binding private var isLiquifyMode: Bool
+    @Binding private var liquifyTab: LiquifyPanelTab
+    @Binding private var liquifyActiveTool: PhotoLiquifyToolKind
+    @Binding private var liquifyBrushRadius: Double
+    @Binding private var liquifyBrushStrength: Double
+    @Binding private var selectedLiquifyFaceID: UUID?
+    @Binding private var selectedLiquifyBodyID: UUID?
+    private let liquifyDetectedFaces: [PhotoLiquifyDetectedFace]
+    private let liquifyDetectedBodies: [PhotoLiquifyDetectedBody]
+    private let isDetectingLiquifyAnchors: Bool
+    private let canUndoLiquifyStroke: Bool
+    private let canRedoLiquifyStroke: Bool
+    private let onUndoLiquifyStroke: (() -> Void)?
+    private let onRedoLiquifyStroke: (() -> Void)?
+    private let onClearLiquifyStrokes: (() -> Void)?
+    private let onResetLiquifyAll: (() -> Void)?
     private let availableLensProfiles: [LensProfile]
     private let activeLensProfileSummary: String
     private let supportsBuiltInRAWProfile: Bool
@@ -68,7 +84,6 @@ public struct DevelopPanel: View {
     private let cameraEXIF: DevelopCameraEXIF?
     private let isNativeRAW: Bool
     private let onSmartEnhance: (() -> Void)?
-    private let onOpenLiquify: (() -> Void)?
     private let onPanDetailLoupe: (CGSize) -> Void
     private let onRecenterDetailLoupe: () -> Void
     private let onEditingChanged: (Bool) -> Void
@@ -112,6 +127,22 @@ public struct DevelopPanel: View {
         isGeneratingMask: Bool = false,
         onCreateMask: ((MaskKind) -> Void)? = nil,
         onMasksMutated: ((String) -> Void)? = nil,
+        isLiquifyMode: Binding<Bool> = .constant(false),
+        liquifyTab: Binding<LiquifyPanelTab> = .constant(.manual),
+        liquifyActiveTool: Binding<PhotoLiquifyToolKind> = .constant(.push),
+        liquifyBrushRadius: Binding<Double> = .constant(0.10),
+        liquifyBrushStrength: Binding<Double> = .constant(0.55),
+        selectedLiquifyFaceID: Binding<UUID?> = .constant(nil),
+        selectedLiquifyBodyID: Binding<UUID?> = .constant(nil),
+        liquifyDetectedFaces: [PhotoLiquifyDetectedFace] = [],
+        liquifyDetectedBodies: [PhotoLiquifyDetectedBody] = [],
+        isDetectingLiquifyAnchors: Bool = false,
+        canUndoLiquifyStroke: Bool = false,
+        canRedoLiquifyStroke: Bool = false,
+        onUndoLiquifyStroke: (() -> Void)? = nil,
+        onRedoLiquifyStroke: (() -> Void)? = nil,
+        onClearLiquifyStrokes: (() -> Void)? = nil,
+        onResetLiquifyAll: (() -> Void)? = nil,
         availableLensProfiles: [LensProfile] = [],
         activeLensProfileSummary: String = "Auto",
         supportsBuiltInRAWProfile: Bool = false,
@@ -139,7 +170,6 @@ public struct DevelopPanel: View {
         cameraEXIF: DevelopCameraEXIF? = nil,
         isNativeRAW: Bool = false,
         onSmartEnhance: (() -> Void)? = nil,
-        onOpenLiquify: (() -> Void)? = nil,
         onPanDetailLoupe: @escaping (CGSize) -> Void = { _ in },
         onRecenterDetailLoupe: @escaping () -> Void = {},
         onEditingChanged: @escaping (Bool) -> Void
@@ -161,6 +191,22 @@ public struct DevelopPanel: View {
         self.isGeneratingMask = isGeneratingMask
         self.onCreateMask = onCreateMask
         self.onMasksMutated = onMasksMutated
+        self._isLiquifyMode = isLiquifyMode
+        self._liquifyTab = liquifyTab
+        self._liquifyActiveTool = liquifyActiveTool
+        self._liquifyBrushRadius = liquifyBrushRadius
+        self._liquifyBrushStrength = liquifyBrushStrength
+        self._selectedLiquifyFaceID = selectedLiquifyFaceID
+        self._selectedLiquifyBodyID = selectedLiquifyBodyID
+        self.liquifyDetectedFaces = liquifyDetectedFaces
+        self.liquifyDetectedBodies = liquifyDetectedBodies
+        self.isDetectingLiquifyAnchors = isDetectingLiquifyAnchors
+        self.canUndoLiquifyStroke = canUndoLiquifyStroke
+        self.canRedoLiquifyStroke = canRedoLiquifyStroke
+        self.onUndoLiquifyStroke = onUndoLiquifyStroke
+        self.onRedoLiquifyStroke = onRedoLiquifyStroke
+        self.onClearLiquifyStrokes = onClearLiquifyStrokes
+        self.onResetLiquifyAll = onResetLiquifyAll
         self.availableLensProfiles = availableLensProfiles
         self.activeLensProfileSummary = activeLensProfileSummary
         self.supportsBuiltInRAWProfile = supportsBuiltInRAWProfile
@@ -188,7 +234,6 @@ public struct DevelopPanel: View {
         self.cameraEXIF = cameraEXIF
         self.isNativeRAW = isNativeRAW
         self.onSmartEnhance = onSmartEnhance
-        self.onOpenLiquify = onOpenLiquify
         self.onPanDetailLoupe = onPanDetailLoupe
         self.onRecenterDetailLoupe = onRecenterDetailLoupe
         self.onEditingChanged = onEditingChanged
@@ -225,6 +270,26 @@ public struct DevelopPanel: View {
                             onMasksMutated: { label in
                                 onMasksMutated?(label)
                             },
+                            onEditingChanged: onEditingChanged
+                        )
+                    } else if isLiquifyMode {
+                        LiquifySection(
+                            liquify: $settings.liquify,
+                            activeTab: $liquifyTab,
+                            activeTool: $liquifyActiveTool,
+                            brushRadius: $liquifyBrushRadius,
+                            brushStrength: $liquifyBrushStrength,
+                            selectedFaceID: $selectedLiquifyFaceID,
+                            selectedBodyID: $selectedLiquifyBodyID,
+                            detectedFaces: liquifyDetectedFaces,
+                            detectedBodies: liquifyDetectedBodies,
+                            isDetectingAnchors: isDetectingLiquifyAnchors,
+                            canUndoStroke: canUndoLiquifyStroke,
+                            canRedoStroke: canRedoLiquifyStroke,
+                            onUndoStroke: { onUndoLiquifyStroke?() },
+                            onRedoStroke: { onRedoLiquifyStroke?() },
+                            onClearStrokes: { onClearLiquifyStrokes?() },
+                            onResetAll: { onResetLiquifyAll?() },
                             onEditingChanged: onEditingChanged
                         )
                     } else {
@@ -429,7 +494,7 @@ public struct DevelopPanel: View {
 
             toolStripButton(
                 systemImage: "slider.horizontal.3",
-                active: !isMaskingMode && !isCropToolActive,
+                active: !isMaskingMode && !isCropToolActive && !isLiquifyMode,
                 hasIndicator: false,
                 badgeText: nil,
                 help: "编辑面板 (Edit)"
@@ -437,6 +502,7 @@ public struct DevelopPanel: View {
                 withAnimation(.easeInOut(duration: 0.14)) {
                     isCropToolActive = false
                     isMaskingMode = false
+                    isLiquifyMode = false
                 }
             }
 
@@ -452,6 +518,7 @@ public struct DevelopPanel: View {
                         isCropToolActive = false
                     } else {
                         isMaskingMode = false
+                        isLiquifyMode = false
                         isCropToolActive = true
                     }
                 }
@@ -469,20 +536,27 @@ public struct DevelopPanel: View {
                         isMaskingMode = false
                     } else {
                         isCropToolActive = false
+                        isLiquifyMode = false
                         isMaskingMode = true
                     }
                 }
             }
 
-            if let onOpenLiquify {
-                toolStripButton(
-                    systemImage: "wand.and.rays",
-                    active: false,
-                    hasIndicator: !settings.liquify.isDefault,
-                    badgeText: nil,
-                    help: "非破坏性 GPU 液化（手动推拉 / AI 美颜 / AI 美体）"
-                ) {
-                    onOpenLiquify()
+            toolStripButton(
+                systemImage: "wand.and.rays",
+                active: isLiquifyMode,
+                hasIndicator: !settings.liquify.isDefault,
+                badgeText: nil,
+                help: "非破坏性 GPU 液化（手动推拉 / AI 美颜 / AI 美体）"
+            ) {
+                withAnimation(.easeInOut(duration: 0.14)) {
+                    if isLiquifyMode {
+                        isLiquifyMode = false
+                    } else {
+                        isCropToolActive = false
+                        isMaskingMode = false
+                        isLiquifyMode = true
+                    }
                 }
             }
 
