@@ -100,6 +100,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isSmartFilterSheetPresented) {
             SmartPhotoFilterSheet(appState: appState)
         }
+        .sheet(isPresented: $appState.isLiquifyStudioPresented) {
+            LiquifyStudioSheet(appState: appState)
+        }
         .onOpenURL { url in
             appState.handleOpenedURLs([url])
         }

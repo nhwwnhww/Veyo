@@ -768,6 +768,22 @@ private struct DevelopCanvasToolbarView: View {
             }
             .buttonStyle(.plain)
 
+            // Non-destructive GPU Liquify Studio button
+            Button {
+                appState.openLiquifyStudio()
+            } label: {
+                let hasLiquify = !photo.settings.liquify.isDefault
+                Label("液化", systemImage: "wand.and.rays")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(hasLiquify ? DevelopTheme.accentForeground : DevelopTheme.labelSecondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(hasLiquify ? DevelopTheme.accent : DevelopTheme.surfaceSlate)
+                    .cornerRadius(4)
+            }
+            .buttonStyle(.plain)
+            .help("打开非破坏性 GPU 液化工作台（手动推拉 / AI 美颜 / AI 美体）")
+
             Divider()
                 .frame(height: 14)
                 .background(Color(white: 0.25))

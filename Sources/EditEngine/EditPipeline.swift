@@ -173,7 +173,11 @@ public final class EditPipeline: @unchecked Sendable {
     /// Final, cropped, display-ready image.
     public func render(_ settings: EditSettings, quality: RenderQuality) throws -> CIImage {
         let uncropped = try renderUncropped(settings, quality: quality)
-        return Self.applyCropRect(uncropped, crop: settings.crop)
+        var cropped = Self.normalizedCroppedImage(Self.applyCropRect(uncropped, crop: settings.crop))
+        if !settings.liquify.isDefault {
+            cropped = PhotoLiquifyProcessor().apply(to: cropped, settings: settings.liquify)
+        }
+        return cropped
     }
 
     /// Zero-copy GPU display image with optional crop, Rubylith mask overlay, clipping warnings,
@@ -203,6 +207,9 @@ public final class EditPipeline: @unchecked Sendable {
             image = Self.applyCropRect(image, crop: settings.crop)
         }
         image = Self.normalizedCroppedImage(image)
+        if includeCrop, !settings.liquify.isDefault {
+            image = PhotoLiquifyProcessor().apply(to: image, settings: settings.liquify)
+        }
         let targetExtent = image.extent
         if overlays.showHighlightClipping || overlays.showShadowClipping {
             image = ClippingOverlayRenderer.apply(

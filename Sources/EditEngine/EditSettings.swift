@@ -957,6 +957,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
     public var bloomAmount: Double = 0.0
     public var crop: CropSettings = .none
     public var masks: [MaskLayer] = []
+    public var liquify: PhotoLiquifySettings = .default
 
     public init() {}
 
@@ -1020,6 +1021,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         case vignetteAmount, grainAmount, bloomAmount
         case crop
         case masks
+        case liquify
     }
 
     public init(from decoder: Decoder) throws {
@@ -1065,6 +1067,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         self.bloomAmount = min(100.0, max(0.0, try c.decodeIfPresent(Double.self, forKey: .bloomAmount) ?? 0.0))
         self.crop = try c.decodeIfPresent(CropSettings.self, forKey: .crop) ?? .none
         self.masks = try c.decodeIfPresent([MaskLayer].self, forKey: .masks) ?? []
+        self.liquify = try c.decodeIfPresent(PhotoLiquifySettings.self, forKey: .liquify) ?? .default
     }
 }
 

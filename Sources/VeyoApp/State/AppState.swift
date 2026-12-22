@@ -523,6 +523,9 @@ final class AppState: ObservableObject {
     private var smartFilterTask: Task<Void, Never>? = nil
     private var hasLoadedRegisteredPersons: Bool = false
 
+    // MARK: - GPU Metal Non-Destructive Liquify Studio
+    @Published var isLiquifyStudioPresented: Bool = false
+
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
         didSet {
@@ -6649,6 +6652,35 @@ final class AppState: ObservableObject {
         selectionAnchorPhotoID = photo.id
         activePhotoID = photo.id
         setModule(.develop)
+    }
+
+    // MARK: - GPU Metal Non-Destructive Liquify Studio
+
+    func openLiquifyStudio() {
+        guard activeModule == .develop, let photo = activePhoto, !photo.isMissing else { return }
+        isCropToolActive = false
+        isWhiteBalanceEyedropperActive = false
+        whiteBalanceHoverSample = nil
+        isPointColorEyedropperActive = false
+        pointColorHoverSample = nil
+        isDetailLoupePickerActive = false
+        showBeforeAfter = false
+        isLiquifyStudioPresented = true
+    }
+
+    func applyLiquifySettings(_ liquify: PhotoLiquifySettings) {
+        guard let photo = activePhoto else { return }
+        var updated = photo.settings
+        guard updated.liquify != liquify else { return }
+        updated.liquify = liquify
+        photo.settings = updated
+        photo.recordHistory(label: liquify.isDefault ? "重置液化" : "液化调整", newSettings: updated)
+        scheduleSidecarSave(for: photo)
+        objectWillChange.send()
+        if activeModule == .develop {
+            scheduleRender(immediatePreview: true)
+        }
+        showToast(liquify.isDefault ? "已重置液化" : "已应用非破坏性液化")
     }
 
     // MARK: - 1:1 Detail Loupe
