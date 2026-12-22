@@ -116,18 +116,39 @@ struct SmartEnhanceSheetView: View {
                                     Capsule()
                                         .stroke(DevelopTheme.accent.opacity(0.45), lineWidth: 0.75)
                                 )
-                            } else if appState.smartEnhanceSceneOverride == .general {
+                            } else {
                                 HStack(spacing: 4) {
-                                    Image(systemName: "photo")
+                                    Image(systemName: analysis.sceneTag.iconName)
                                         .font(.system(size: 9.5, weight: .semibold))
-                                    Text("通用 / 风景")
+                                    Text(analysis.sceneTag.label)
                                         .font(.system(size: 10.5, weight: .semibold))
                                 }
                                 .foregroundColor(DevelopTheme.labelPrimary)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 2.5)
-                                .background(Color.white.opacity(0.10))
+                                .background(Color.white.opacity(0.11))
                                 .clipShape(Capsule())
+                                .overlay(
+                                    Capsule()
+                                        .stroke(Color.white.opacity(0.16), lineWidth: 0.75)
+                                )
+                            }
+
+                            let visibleCues = analysis.opticalCues.filter { cue in
+                                !(cue == "多人同框" && analysis.portraitContext.framing == .group)
+                            }
+                            ForEach(visibleCues, id: \.self) { cue in
+                                Text(cue)
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundColor(DevelopTheme.labelSecondary)
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 2)
+                                    .background(Color.white.opacity(0.07))
+                                    .clipShape(Capsule())
+                                    .overlay(
+                                        Capsule()
+                                            .stroke(Color.white.opacity(0.12), lineWidth: 0.75)
+                                    )
                             }
 
                             if appState.smartEnhanceSceneOverride != .auto {

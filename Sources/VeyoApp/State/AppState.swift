@@ -503,6 +503,11 @@ final class AppState: ObservableObject {
     private var smartEnhanceTask: Task<Void, Never>? = nil
     private var smartEnhanceThumbTask: Task<Void, Never>? = nil
 
+    // MARK: - On-Device Scene Tag & Optical Cue Cache
+    @Published var sceneAnalysisCache: [UUID: PhotoSceneAnalysisResult] = [:]
+    private var sceneAnalysisTask: Task<Void, Never>? = nil
+    private var sceneAnalysisInFlightPhotoID: UUID? = nil
+
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
         didSet {
@@ -1244,6 +1249,10 @@ final class AppState: ObservableObject {
         publishCanvasCIImage(nil)
         navigatorPreviewImage = nil
         histogram = nil
+        sceneAnalysisTask?.cancel()
+        sceneAnalysisTask = nil
+        sceneAnalysisInFlightPhotoID = nil
+        sceneAnalysisCache.removeAll()
         isCropToolActive = false
         isWhiteBalanceEyedropperActive = false
         whiteBalanceHoverSample = nil
@@ -6279,6 +6288,10 @@ final class AppState: ObservableObject {
                                 photoID: request.photo.id,
                                 generation: request.generation
                             )
+                            self.scheduleSceneAnalysisIfNeeded(
+                                for: request.photo.id,
+                                from: ciImage
+                            )
                         }
                     }
                 } else if let errorMessage = renderOutcome.1, !self.hasRenderedCanvas {
@@ -6305,6 +6318,32 @@ final class AppState: ObservableObject {
             scheduleFullQualityRefine(immediate: false, delayMilliseconds: 250, forGeneration: request.generation)
         } else if !isCropToolActive {
             scheduleLookaheadPrefetch(around: request.photo.id)
+        }
+    }
+
+    // MARK: - On-Device Scene & Optical Cue Analysis
+
+    func scheduleSceneAnalysisIfNeeded(for photoID: UUID, from ciImage: CIImage) {
+        guard sceneAnalysisCache[photoID] == nil,
+              sceneAnalysisInFlightPhotoID != photoID else {
+            return
+        }
+        sceneAnalysisTask?.cancel()
+        sceneAnalysisInFlightPhotoID = photoID
+        sceneAnalysisTask = Task { [weak self] in
+            let result: PhotoSceneAnalysisResult? = await Task.detached(priority: .utility) {
+                if Task.isCancelled { return nil }
+                return PhotoSceneAnalyzer().analyze(
+                    ciImage: ciImage,
+                    ciContext: RenderContext.shared.histogramCIContext
+                )
+            }.value
+            guard let self else { return }
+            if self.sceneAnalysisInFlightPhotoID == photoID {
+                self.sceneAnalysisInFlightPhotoID = nil
+            }
+            guard !Task.isCancelled, let result else { return }
+            self.sceneAnalysisCache[photoID] = result
         }
     }
 

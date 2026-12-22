@@ -54,6 +54,9 @@ public struct PhotoAnalysisProfile: Codable, Equatable, Hashable, Sendable {
     public let portraitContext: PortraitContext
     public let hasSky: Bool
 
+    public let sceneTag: PhotoSceneTag
+    public let opticalCues: [String]
+
     public let detectedKey: PhotoKeyProfile
     public let diagnosisText: String
 }
@@ -165,11 +168,25 @@ public enum SmartStyleEnhancer {
             effectivePortrait = .none
         }
 
+        let sceneResult = PhotoSceneAnalyzer().analyze(
+            ciImage: ciImage,
+            ciContext: ciContext,
+            faceCount: effectivePortrait.hasPortrait ? max(1, effectivePortrait.faceCount) : 0
+        )
+        let resolvedSceneTag: PhotoSceneTag = sceneResult?.sceneTag ?? (
+            effectivePortrait.hasPortrait
+                ? (effectivePortrait.faceCount >= 2 ? .groupPortrait : .portrait)
+                : .scene
+        )
+        let resolvedOpticalCues: [String] = sceneResult?.opticalCues ?? []
+
         guard let analysis = analyze(
             ciImage: ciImage,
             ciContext: ciContext,
             portraitContext: effectivePortrait,
-            hasSky: hasSky
+            hasSky: hasSky,
+            sceneTag: resolvedSceneTag,
+            opticalCues: resolvedOpticalCues
         ) else {
             let fallback = SmartStyleRecommendation(
                 templateID: naturalStyleID,
@@ -189,6 +206,8 @@ public enum SmartStyleEnhancer {
                 hasPortrait: effectivePortrait.hasPortrait,
                 portraitContext: effectivePortrait,
                 hasSky: hasSky,
+                sceneTag: resolvedSceneTag,
+                opticalCues: resolvedOpticalCues,
                 detectedKey: .balanced, diagnosisText: "影调均衡"
             )
             return SmartEnhanceSessionResult(
@@ -247,6 +266,8 @@ public enum SmartStyleEnhancer {
                 hasPortrait: true,
                 portraitContext: portrait,
                 hasSky: analysis.hasSky,
+                sceneTag: .portrait,
+                opticalCues: analysis.opticalCues.filter { $0 != "多人同框" },
                 detectedKey: analysis.detectedKey,
                 diagnosisText: "已手动切换为：\(override.displayTitle)"
             )
@@ -260,6 +281,7 @@ public enum SmartStyleEnhancer {
                 faceMeanLuma: existing.faceMeanLuma,
                 faceWarmth: existing.faceWarmth
             )
+            let groupCues = Array((["多人同框"] + analysis.opticalCues.filter { $0 != "多人同框" }).prefix(2))
             effectiveAnalysis = PhotoAnalysisProfile(
                 p05: analysis.p05, p25: analysis.p25, p50: analysis.p50, p75: analysis.p75, p95: analysis.p95,
                 spread: analysis.spread,
@@ -272,11 +294,16 @@ public enum SmartStyleEnhancer {
                 hasPortrait: true,
                 portraitContext: portrait,
                 hasSky: analysis.hasSky,
+                sceneTag: .groupPortrait,
+                opticalCues: groupCues,
                 detectedKey: analysis.detectedKey,
                 diagnosisText: "已手动切换为：\(override.displayTitle)"
             )
 
         case .general:
+            let generalTag: PhotoSceneTag = (analysis.sceneTag == .portrait || analysis.sceneTag == .groupPortrait)
+                ? .scene
+                : analysis.sceneTag
             effectiveAnalysis = PhotoAnalysisProfile(
                 p05: analysis.p05, p25: analysis.p25, p50: analysis.p50, p75: analysis.p75, p95: analysis.p95,
                 spread: analysis.spread,
@@ -289,6 +316,8 @@ public enum SmartStyleEnhancer {
                 hasPortrait: false,
                 portraitContext: .none,
                 hasSky: analysis.hasSky,
+                sceneTag: generalTag,
+                opticalCues: analysis.opticalCues.filter { $0 != "多人同框" },
                 detectedKey: analysis.detectedKey,
                 diagnosisText: "已手动切换为：\(override.displayTitle)"
             )
@@ -400,7 +429,9 @@ public enum SmartStyleEnhancer {
         ciImage: CIImage,
         ciContext: CIContext,
         portraitContext: PortraitContext,
-        hasSky: Bool
+        hasSky: Bool,
+        sceneTag: PhotoSceneTag,
+        opticalCues: [String]
     ) -> PhotoAnalysisProfile? {
         let extent = ciImage.extent
         guard !extent.isNull, !extent.isInfinite, extent.width >= 2, extent.height >= 2 else {
@@ -566,6 +597,8 @@ public enum SmartStyleEnhancer {
             hasPortrait: portraitContext.hasPortrait,
             portraitContext: portraitContext,
             hasSky: hasSky,
+            sceneTag: sceneTag,
+            opticalCues: opticalCues,
             detectedKey: detectedKey, diagnosisText: diagnosisText
         )
     }

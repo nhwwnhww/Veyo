@@ -1827,6 +1827,38 @@ private struct DevelopLeftSidebar: View {
     @ViewBuilder
     private var metadataContent: some View {
         VStack(alignment: .leading, spacing: 5) {
+            if let sceneInfo = appState.sceneAnalysisCache[photo.id] {
+                HStack(alignment: .center, spacing: 5) {
+                    Text("Scene")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(white: 0.55))
+                        .frame(width: 72, alignment: .leading)
+                    HStack(spacing: 4) {
+                        HStack(spacing: 3) {
+                            Image(systemName: sceneInfo.sceneTag.iconName)
+                                .font(.system(size: 9, weight: .semibold))
+                            Text(sceneInfo.sceneTag.label)
+                                .font(.system(size: 9.5, weight: .semibold))
+                        }
+                        .foregroundColor(Color(white: 0.92))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(Color.white.opacity(0.11))
+                        .clipShape(Capsule())
+
+                        ForEach(sceneInfo.opticalCues, id: \.self) { cue in
+                            Text(cue)
+                                .font(.system(size: 9, weight: .medium))
+                                .foregroundColor(Color(white: 0.72))
+                                .padding(.horizontal, 5.5)
+                                .padding(.vertical, 2)
+                                .background(Color.white.opacity(0.06))
+                                .clipShape(Capsule())
+                        }
+                    }
+                }
+                .padding(.bottom, 2)
+            }
             metadataRow("File", photo.filename)
             if let meta = photo.metadata {
                 if let camera = meta.displayCameraName {
