@@ -97,6 +97,9 @@ struct ContentView: View {
         .sheet(isPresented: $appState.isCloudEffectsSheetPresented) {
             CloudEffectsVaultSheet(manager: appState.cloudEffects)
         }
+        .sheet(isPresented: $appState.isSmartFilterSheetPresented) {
+            SmartPhotoFilterSheet(appState: appState)
+        }
         .onOpenURL { url in
             appState.handleOpenedURLs([url])
         }

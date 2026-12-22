@@ -25,6 +25,7 @@ struct LibraryFilterBar: View {
     let sizeIconSystemName: String
     let onDeleteSelected: () -> Void
     let onRelinkMissing: (() -> Void)?
+    var onOpenSmartFilter: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 10) {
@@ -128,6 +129,21 @@ struct LibraryFilterBar: View {
             }
 
             if totalCount > 0 {
+                if let onOpenSmartFilter {
+                    Button(action: onOpenSmartFilter) {
+                        Label("智能选片", systemImage: "scope")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundColor(DevelopTheme.accentForeground)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background(DevelopTheme.accent)
+                            .clipShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .fixedSize()
+                    .help("打开智能选片：1:1 人脸合焦检视、闭眼检测、路人忽略与人物注册")
+                }
+
                 Text("\(filteredCount) of \(totalCount) shown · \(selectedCount) selected")
                     .font(.system(size: 11))
                     .foregroundColor(Color(white: 0.58))

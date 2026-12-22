@@ -105,6 +105,7 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 appState.isLANSyncSheetPresented ||
                 appState.isCloudEffectsSheetPresented ||
                 appState.isSmartEnhancePresented ||
+                appState.isSmartFilterSheetPresented ||
                 appState.isShowingProjectsHome {
                 return false
             }

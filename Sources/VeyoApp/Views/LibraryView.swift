@@ -26,7 +26,8 @@ struct LibraryView: View {
                 itemNounPlural: "Photos",
                 sizeIconSystemName: "photo",
                 onDeleteSelected: { appState.requestDeleteSelectedPhotos() },
-                onRelinkMissing: { appState.presentBatchRelinkPanel(forMode: .photo) }
+                onRelinkMissing: { appState.presentBatchRelinkPanel(forMode: .photo) },
+                onOpenSmartFilter: { appState.openSmartFilterSheet() }
             )
             Divider().background(Color(white: 0.1))
 

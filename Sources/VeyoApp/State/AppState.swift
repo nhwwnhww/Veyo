@@ -512,6 +512,17 @@ final class AppState: ObservableObject {
     private var scenePretagQueuedIDs: Set<UUID> = []
     private var scenePretagTask: Task<Void, Never>? = nil
 
+    // MARK: - Smart Photo Filter (On-Device Focus Culling & Face Registration)
+    @Published var isSmartFilterSheetPresented: Bool = false
+    @Published var smartFilterOptions: PhotoFilterOptions = PhotoFilterOptions()
+    @Published var smartFilterResults: [UUID: PhotoFocusAnalysisResult] = [:]
+    @Published var isRunningSmartFilter: Bool = false
+    @Published var smartFilterProgressCompleted: Int = 0
+    @Published var smartFilterProgressTotal: Int = 0
+    @Published var registeredPersons: [RegisteredPersonProfile] = []
+    private var smartFilterTask: Task<Void, Never>? = nil
+    private var hasLoadedRegisteredPersons: Bool = false
+
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
         didSet {
@@ -1262,6 +1273,12 @@ final class AppState: ObservableObject {
         scenePretagQueuedIDs.removeAll()
         refinedScenePhotoIDs.removeAll()
         sceneAnalysisCache.removeAll()
+        smartFilterTask?.cancel()
+        smartFilterTask = nil
+        isRunningSmartFilter = false
+        smartFilterProgressCompleted = 0
+        smartFilterProgressTotal = 0
+        smartFilterResults.removeAll()
         isCropToolActive = false
         isWhiteBalanceEyedropperActive = false
         whiteBalanceHoverSample = nil
@@ -6433,6 +6450,205 @@ final class AppState: ObservableObject {
             self.refinedScenePhotoIDs.insert(photoID)
             self.sceneAnalysisCache[photoID] = result
         }
+    }
+
+    // MARK: - Smart Photo Filter (Focus Culling & Registered Persons)
+
+    private static var registeredPersonsFileURL: URL? {
+        guard let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
+            return nil
+        }
+        let dir = base.appendingPathComponent("Veyo", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("registered_persons.json")
+    }
+
+    private func loadRegisteredPersonsIfNeeded() {
+        guard !hasLoadedRegisteredPersons else { return }
+        hasLoadedRegisteredPersons = true
+        guard let url = Self.registeredPersonsFileURL,
+              let data = try? Data(contentsOf: url),
+              let decoded = try? JSONDecoder().decode([RegisteredPersonProfile].self, from: data) else {
+            return
+        }
+        registeredPersons = decoded
+    }
+
+    private func saveRegisteredPersons() {
+        let snapshot = registeredPersons
+        Task.detached(priority: .utility) {
+            guard let url = Self.registeredPersonsFileURL,
+                  let data = try? JSONEncoder().encode(snapshot) else {
+                return
+            }
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    func openSmartFilterSheet() {
+        guard !photos.isEmpty else {
+            showToast("当前相册暂无可筛选的照片")
+            return
+        }
+        loadRegisteredPersonsIfNeeded()
+        isSmartFilterSheetPresented = true
+    }
+
+    func startSmartFilterScan(forceRescan: Bool = false) {
+        let targets = photos.filter { !$0.isMissing }
+        guard !targets.isEmpty else { return }
+
+        loadRegisteredPersonsIfNeeded()
+        smartFilterTask?.cancel()
+        if forceRescan {
+            smartFilterResults.removeAll()
+        }
+
+        let pending: [(id: UUID, url: URL, fallbackThumb: CGImage?)] = targets.compactMap { photo in
+            if !forceRescan, smartFilterResults[photo.id] != nil {
+                return nil
+            }
+            return (photo.id, photo.url, photo.thumbnail)
+        }
+
+        guard !pending.isEmpty else {
+            isRunningSmartFilter = false
+            smartFilterProgressCompleted = targets.count
+            smartFilterProgressTotal = targets.count
+            return
+        }
+
+        isRunningSmartFilter = true
+        smartFilterProgressTotal = targets.count
+        smartFilterProgressCompleted = targets.count - pending.count
+
+        smartFilterTask = Task { [weak self] in
+            guard let self else { return }
+            let engine = PhotoFocusCullingEngine()
+
+            await withTaskGroup(of: PhotoFocusAnalysisResult?.self) { group in
+                var iterator = pending.makeIterator()
+                let maxConcurrent = 3
+
+                func enqueueNext() {
+                    guard !Task.isCancelled, let item = iterator.next() else { return }
+                    group.addTask(priority: .userInitiated) {
+                        if Task.isCancelled { return nil }
+                        let cgImage = await ThumbnailService.thumbnail(for: item.url, maxPixelSize: 1400)
+                            ?? item.fallbackThumb
+                        guard let cgImage, !Task.isCancelled else { return nil }
+                        return engine.analyze(cgImage: cgImage, assetID: item.id)
+                    }
+                }
+
+                for _ in 0..<maxConcurrent {
+                    enqueueNext()
+                }
+
+                for await result in group {
+                    if Task.isCancelled { break }
+                    if let result {
+                        self.smartFilterResults[result.assetID] = result
+                        self.sceneAnalysisCache[result.assetID] = result.sceneAnalysisResult
+                        self.refinedScenePhotoIDs.insert(result.assetID)
+                    }
+                    self.smartFilterProgressCompleted = min(
+                        self.smartFilterProgressTotal,
+                        self.smartFilterProgressCompleted + 1
+                    )
+                    enqueueNext()
+                }
+            }
+
+            if !Task.isCancelled {
+                self.isRunningSmartFilter = false
+                self.smartFilterTask = nil
+            }
+        }
+    }
+
+    func cancelSmartFilterScan() {
+        smartFilterTask?.cancel()
+        smartFilterTask = nil
+        isRunningSmartFilter = false
+    }
+
+    func registerPerson(name: String, fromFace face: DetectedFaceFocusResult) {
+        guard let fpData = face.featurePrintData else { return }
+        let avatarData = face.cropJPEGData ?? Data()
+        if let idx = registeredPersons.firstIndex(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+            if !registeredPersons[idx].featurePrints.contains(fpData) {
+                registeredPersons[idx].featurePrints.append(fpData)
+            }
+            if !avatarData.isEmpty && registeredPersons[idx].avatarJPEGData.isEmpty {
+                registeredPersons[idx].avatarJPEGData = avatarData
+            }
+            showToast("已为「\(name)」补充人脸样本")
+        } else {
+            let profile = RegisteredPersonProfile(
+                name: name,
+                avatarJPEGData: avatarData,
+                featurePrints: [fpData]
+            )
+            registeredPersons.append(profile)
+            showToast("已注册人物「\(name)」")
+        }
+        saveRegisteredPersons()
+    }
+
+    func deleteRegisteredPerson(id: UUID) {
+        registeredPersons.removeAll { $0.id == id }
+        saveRegisteredPersons()
+    }
+
+    func applySmartFilterSelection(passedIDs: [UUID]) {
+        guard !passedIDs.isEmpty else { return }
+        selectedPhotoIDs = Set(passedIDs)
+        if let first = passedIDs.first {
+            activePhotoID = first
+            selectionAnchorPhotoID = first
+        }
+        objectWillChange.send()
+        showToast("已选中 \(passedIDs.count) 张通过智能选片的照片")
+    }
+
+    func applySmartFilterRatings(
+        passedIDs: [UUID],
+        failedIDs: [UUID],
+        passRating: Int?,
+        markFlags: Bool
+    ) {
+        let passedSet = Set(passedIDs)
+        let failedSet = Set(failedIDs)
+        for photo in photos {
+            if passedSet.contains(photo.id) {
+                if let passRating {
+                    photo.rating = max(0, min(5, passRating))
+                }
+                if markFlags {
+                    photo.flag = .pick
+                }
+                scheduleSidecarSave(for: photo)
+            } else if failedSet.contains(photo.id), markFlags {
+                photo.flag = .reject
+                scheduleSidecarSave(for: photo)
+            }
+        }
+        objectWillChange.send()
+        if let passRating {
+            showToast("已为 \(passedIDs.count) 张通过照片标记 \(passRating)★")
+        } else if markFlags {
+            showToast("已标旗通过 \(passedIDs.count) 张 · 标弃淘汰 \(failedIDs.count) 张")
+        }
+    }
+
+    func openPhotoInDevelopFromSmartFilter(photoID: UUID) {
+        isSmartFilterSheetPresented = false
+        guard let photo = photos.first(where: { $0.id == photoID }) else { return }
+        selectedPhotoIDs = [photo.id]
+        selectionAnchorPhotoID = photo.id
+        activePhotoID = photo.id
+        setModule(.develop)
     }
 
     // MARK: - 1:1 Detail Loupe
