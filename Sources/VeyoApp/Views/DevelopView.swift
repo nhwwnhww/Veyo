@@ -110,6 +110,7 @@ struct DevelopView: View {
                                 fitted: fitted,
                                 canvasSize: canvasSize,
                                 isCropToolActive: appState.isCropToolActive,
+                                isLiquifyMode: appState.isLiquifyMode,
                                 isFullscreenPreview: appState.isFullscreenPreview,
                                 clampedPan: clampedPan,
                                 onCanvasInteraction: {
@@ -872,6 +873,7 @@ private struct DevelopMetalCanvasContainer: View {
     let fitted: CGRect
     let canvasSize: CGSize
     let isCropToolActive: Bool
+    let isLiquifyMode: Bool
     let isFullscreenPreview: Bool
     let clampedPan: (CGSize, CGSize, CGSize) -> CGSize
     let onCanvasInteraction: () -> Void
@@ -928,7 +930,7 @@ private struct DevelopMetalCanvasContainer: View {
                 )
                 .onTapGesture {
                     onCanvasInteraction()
-                    guard !isCropToolActive else { return }
+                    guard !isCropToolActive, !isLiquifyMode else { return }
                     if zoomState.zoomScale > 1.01 {
                         onResetZoom()
                     } else {
@@ -1513,6 +1515,7 @@ private struct LiquifyCanvasOverlay: View {
             }
 
             // Clickable Face Bounding Boxes (AI Face tab)
+            // Selected box lets drag-pan pass straight through to the canvas underneath; unselected boxes stay clickable.
             if appState.liquifyTab == .face, displayRect.width > 1, displayRect.height > 1 {
                 ForEach(Array(photo.settings.liquify.faceAdjustments.enumerated()), id: \.element.id) { idx, face in
                     let isSelected = (appState.selectedLiquifyFaceID ?? photo.settings.liquify.faceAdjustments.first?.id) == face.id
@@ -1521,25 +1524,26 @@ private struct LiquifyCanvasOverlay: View {
                     let boxX = displayRect.minX + CGFloat(face.boxX) * displayRect.width
                     let boxY = displayRect.minY + CGFloat(face.boxY) * displayRect.height
 
-                    Button {
-                        appState.selectedLiquifyFaceID = face.id
-                    } label: {
-                        ZStack(alignment: .topLeading) {
-                            RoundedRectangle(cornerRadius: 6)
-                                .stroke(isSelected ? DevelopTheme.accent : Color.white.opacity(0.65), lineWidth: isSelected ? 2.0 : 1.1)
-                                .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? DevelopTheme.accent.opacity(0.08) : Color.clear))
-                            Text("人脸 \(idx + 1)")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(isSelected ? DevelopTheme.accentForeground : .white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(isSelected ? DevelopTheme.accent : Color.black.opacity(0.65))
-                                .clipShape(Capsule())
-                                .offset(x: 4, y: -16)
-                        }
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 6)
+                            .stroke(isSelected ? DevelopTheme.accent : Color.white.opacity(0.65), lineWidth: isSelected ? 2.0 : 1.1)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(isSelected ? DevelopTheme.accent.opacity(0.06) : Color.clear))
+                            .allowsHitTesting(false)
+                        Text("人脸 \(idx + 1)")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(isSelected ? DevelopTheme.accentForeground : .white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(isSelected ? DevelopTheme.accent : Color.black.opacity(0.65))
+                            .clipShape(Capsule())
+                            .offset(x: 4, y: -16)
                     }
-                    .buttonStyle(.plain)
                     .frame(width: max(18, boxW), height: max(18, boxH))
+                    .contentShape(Rectangle())
+                    .allowsHitTesting(!isSelected)
+                    .onTapGesture {
+                        appState.selectedLiquifyFaceID = face.id
+                    }
                     .position(x: boxX + boxW * 0.5, y: boxY + boxH * 0.5)
                 }
             }
@@ -1553,30 +1557,32 @@ private struct LiquifyCanvasOverlay: View {
                     let boxX = displayRect.minX + CGFloat(bodyAdj.boxX) * displayRect.width
                     let boxY = displayRect.minY + CGFloat(bodyAdj.boxY) * displayRect.height
 
-                    Button {
-                        appState.selectedLiquifyBodyID = bodyAdj.id
-                    } label: {
-                        ZStack(alignment: .topLeading) {
-                            RoundedRectangle(cornerRadius: 8)
-                                .stroke(isSelected ? Color.cyan : Color.white.opacity(0.5), style: StrokeStyle(lineWidth: isSelected ? 2.0 : 1.1, dash: [6, 4]))
-                                .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Color.cyan.opacity(0.06) : Color.clear))
-                            Text("人物 \(idx + 1)")
-                                .font(.system(size: 9.5, weight: .semibold))
-                                .foregroundStyle(isSelected ? DevelopTheme.accentForeground : .white)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 1.5)
-                                .background(isSelected ? Color.cyan : Color.black.opacity(0.65))
-                                .clipShape(Capsule())
-                                .offset(x: 4, y: -16)
-                        }
+                    ZStack(alignment: .topLeading) {
+                        RoundedRectangle(cornerRadius: 8)
+                            .stroke(isSelected ? Color.cyan : Color.white.opacity(0.5), style: StrokeStyle(lineWidth: isSelected ? 2.0 : 1.1, dash: [6, 4]))
+                            .background(RoundedRectangle(cornerRadius: 8).fill(isSelected ? Color.cyan.opacity(0.05) : Color.clear))
+                            .allowsHitTesting(false)
+                        Text("人物 \(idx + 1)")
+                            .font(.system(size: 9.5, weight: .semibold))
+                            .foregroundStyle(isSelected ? DevelopTheme.accentForeground : .white)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 1.5)
+                            .background(isSelected ? Color.cyan : Color.black.opacity(0.65))
+                            .clipShape(Capsule())
+                            .offset(x: 4, y: -16)
                     }
-                    .buttonStyle(.plain)
                     .frame(width: max(24, boxW), height: max(24, boxH))
+                    .contentShape(Rectangle())
+                    .allowsHitTesting(!isSelected)
+                    .onTapGesture {
+                        appState.selectedLiquifyBodyID = bodyAdj.id
+                    }
                     .position(x: boxX + boxW * 0.5, y: boxY + boxH * 0.5)
                 }
             }
         }
         .frame(width: canvasSize.width, height: canvasSize.height)
+        .clipped()
     }
 }
 

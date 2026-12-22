@@ -6737,7 +6737,9 @@ final class AppState: ObservableObject {
     // MARK: - Inline GPU Metal Non-Destructive Liquify
 
     func liquifyDisplayRect(in canvasSize: CGSize) -> CGRect? {
-        let imgSize = currentCanvasCIImage?.extent.size ?? renderedImageSize
+        let imgSize = (renderedImageSize.width > 1 && renderedImageSize.height > 1)
+            ? renderedImageSize
+            : (currentCanvasCIImage?.extent.size ?? .zero)
         guard imgSize.width > 1, imgSize.height > 1, canvasSize.width > 1, canvasSize.height > 1 else {
             return nil
         }
@@ -6804,7 +6806,9 @@ final class AppState: ObservableObject {
     }
 
     private func focusZoomOnNormalizedRect(_ normRect: CGRect, targetFillFraction: CGFloat) {
-        let imgSize = currentCanvasCIImage?.extent.size ?? renderedImageSize
+        let imgSize = (renderedImageSize.width > 1 && renderedImageSize.height > 1)
+            ? renderedImageSize
+            : (currentCanvasCIImage?.extent.size ?? .zero)
         let canvasSize = canvasPointSize
         guard imgSize.width > 1, imgSize.height > 1, canvasSize.width > 1, canvasSize.height > 1 else {
             return

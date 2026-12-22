@@ -6,8 +6,19 @@ import Metal
 import UniformTypeIdentifiers
 import Vision
 
+private struct LiquifyMetalUniforms {
+    var fullOrigin: SIMD2<Float>
+    var fullSize: SIMD2<Float>
+    var inputOrigin: SIMD2<Float>
+    var inputSize: SIMD2<Float>
+    var outputOrigin: SIMD2<Float>
+    var outputSize: SIMD2<Float>
+}
+
 /// GPU-accelerated single-pass Metal `CIImageProcessorKernel` that warps an input image
 /// using a pre-composed 2D normalized source-UV lookup field (`RG32Float`).
+/// Handles arbitrary CoreImage sub-region tiles (e.g. zoomed canvas viewport rendering) and
+/// CoreImage Metal texture-pool padding with exact 1:1 coordinate fidelity.
 private final class LiquifyMetalProcessorKernel: CIImageProcessorKernel {
     private static let lock = NSLock()
     private static nonisolated(unsafe) var cachedPipeline: MTLComputePipelineState?
@@ -17,25 +28,62 @@ private final class LiquifyMetalProcessorKernel: CIImageProcessorKernel {
     #include <metal_stdlib>
     using namespace metal;
 
+    struct LiquifyMetalUniforms {
+        float2 fullOrigin;
+        float2 fullSize;
+        float2 inputOrigin;
+        float2 inputSize;
+        float2 outputOrigin;
+        float2 outputSize;
+    };
+
     kernel void liquify_warp(
         texture2d<float, access::sample> inTex [[texture(0)]],
         texture2d<float, access::sample> fieldTex [[texture(1)]],
         texture2d<float, access::write> outTex [[texture(2)]],
+        constant LiquifyMetalUniforms &u [[buffer(0)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
-        uint outW = outTex.get_width();
-        uint outH = outTex.get_height();
+        uint outW = min(outTex.get_width(), uint(ceil(u.outputSize.x)));
+        uint outH = min(outTex.get_height(), uint(ceil(u.outputSize.y)));
         if (gid.x >= outW || gid.y >= outH) {
+            return;
+        }
+
+        // Metal textures backing CIImageProcessorInput/Output have row 0 at CoreImage maxY.
+        float px = u.outputOrigin.x + float(gid.x) + 0.5f;
+        float py = u.outputOrigin.y + u.outputSize.y - float(gid.y) - 0.5f;
+        if (px < u.fullOrigin.x || px >= u.fullOrigin.x + u.fullSize.x ||
+            py < u.fullOrigin.y || py >= u.fullOrigin.y + u.fullSize.y) {
+            outTex.write(float4(0.0f), gid);
             return;
         }
 
         constexpr sampler linearSampler(coord::normalized, filter::linear, address::clamp_to_edge);
 
-        float2 uv = (float2(gid) + 0.5f) / float2(float(outW), float(outH));
-        float2 srcUV = fieldTex.sample(linearSampler, uv).rg;
+        // Top-left Y-down normalized UV in full image space (matching fieldTex & SwiftUI/Vision).
+        float2 fullUV = float2(
+            (px - u.fullOrigin.x) / max(1.0f, u.fullSize.x),
+            (u.fullOrigin.y + u.fullSize.y - py) / max(1.0f, u.fullSize.y)
+        );
+        fullUV = clamp(fullUV, float2(0.0f), float2(1.0f));
+
+        float2 srcUV = fieldTex.sample(linearSampler, fullUV).rg;
         srcUV = clamp(srcUV, float2(0.0f), float2(1.0f));
 
-        float4 color = inTex.sample(linearSampler, srcUV);
+        // Map top-left normalized srcUV back to CoreImage coordinates, then into inTex local pixels.
+        float srcCIX = u.fullOrigin.x + srcUV.x * u.fullSize.x;
+        float srcCIY = u.fullOrigin.y + (1.0f - srcUV.y) * u.fullSize.y;
+        float inLocalX = clamp(srcCIX - u.inputOrigin.x, 0.5f, max(0.5f, u.inputSize.x - 0.5f));
+        float inLocalY = clamp(u.inputOrigin.y + u.inputSize.y - srcCIY, 0.5f, max(0.5f, u.inputSize.y - 0.5f));
+
+        float2 inTexDims = float2(float(inTex.get_width()), float(inTex.get_height()));
+        float2 inTexCoord = float2(
+            inLocalX / max(1.0f, inTexDims.x),
+            inLocalY / max(1.0f, inTexDims.y)
+        );
+
+        float4 color = inTex.sample(linearSampler, inTexCoord);
         outTex.write(color, gid);
     }
     """
@@ -67,6 +115,9 @@ private final class LiquifyMetalProcessorKernel: CIImageProcessorKernel {
         arguments: [String: Any]?,
         outputRect: CGRect
     ) -> CGRect {
+        if let fullExtentVec = arguments?["fullExtent"] as? CIVector {
+            return fullExtentVec.cgRectValue
+        }
         if let fullExtent = arguments?["extent"] as? CGRect {
             return fullExtent
         }
@@ -88,6 +139,15 @@ private final class LiquifyMetalProcessorKernel: CIImageProcessorKernel {
               gridW >= 2, gridH >= 2,
               fieldData.count == gridW * gridH * 2 * MemoryLayout<Float>.size else {
             return
+        }
+
+        let fullRect: CGRect
+        if let vec = arguments?["fullExtent"] as? CIVector {
+            fullRect = vec.cgRectValue
+        } else if let rect = arguments?["extent"] as? CGRect {
+            fullRect = rect
+        } else {
+            fullRect = output.region
         }
 
         let device = cmdBuf.device
@@ -113,15 +173,27 @@ private final class LiquifyMetalProcessorKernel: CIImageProcessorKernel {
             }
         }
 
+        var uniforms = LiquifyMetalUniforms(
+            fullOrigin: SIMD2<Float>(Float(fullRect.origin.x), Float(fullRect.origin.y)),
+            fullSize: SIMD2<Float>(Float(max(1.0, fullRect.width)), Float(max(1.0, fullRect.height))),
+            inputOrigin: SIMD2<Float>(Float(input.region.origin.x), Float(input.region.origin.y)),
+            inputSize: SIMD2<Float>(Float(max(1.0, input.region.width)), Float(max(1.0, input.region.height))),
+            outputOrigin: SIMD2<Float>(Float(output.region.origin.x), Float(output.region.origin.y)),
+            outputSize: SIMD2<Float>(Float(max(1.0, output.region.width)), Float(max(1.0, output.region.height)))
+        )
+
         let pipelineState = try pipeline(for: device)
         guard let encoder = cmdBuf.makeComputeCommandEncoder() else { return }
         encoder.setComputePipelineState(pipelineState)
         encoder.setTexture(inTex, index: 0)
         encoder.setTexture(fieldTex, index: 1)
         encoder.setTexture(outTex, index: 2)
+        encoder.setBytes(&uniforms, length: MemoryLayout<LiquifyMetalUniforms>.stride, index: 0)
 
+        let dispatchW = max(1, min(outTex.width, Int(ceil(output.region.width))))
+        let dispatchH = max(1, min(outTex.height, Int(ceil(output.region.height))))
         let threadsPerGroup = MTLSize(width: 16, height: 16, depth: 1)
-        let threadsPerGrid = MTLSize(width: outTex.width, height: outTex.height, depth: 1)
+        let threadsPerGrid = MTLSize(width: dispatchW, height: dispatchH, depth: 1)
         encoder.dispatchThreads(threadsPerGrid, threadsPerThreadgroup: threadsPerGroup)
         encoder.endEncoding()
     }
@@ -188,7 +260,7 @@ public final class PhotoLiquifyProcessor: @unchecked Sendable {
         )
 
         let args: [String: Any] = [
-            "extent": extent,
+            "fullExtent": CIVector(cgRect: extent),
             "fieldData": fieldData,
             "gridW": gridW,
             "gridH": gridH
