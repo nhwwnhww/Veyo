@@ -80,7 +80,7 @@ struct LiquifyStudioSheet: View {
             footerBar
         }
         .frame(minWidth: 980, idealWidth: 1120, minHeight: 680, idealHeight: 740)
-        .background(DevelopTheme.windowBackground)
+        .background(DevelopTheme.canvasBackground)
         .onAppear {
             if let photo = appState.activePhoto {
                 draftLiquify = photo.settings.liquify
@@ -180,7 +180,7 @@ struct LiquifyStudioSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .background(DevelopTheme.chromeBackground)
+        .background(DevelopTheme.panelBackground)
     }
 
     // MARK: - Interactive GPU Canvas
@@ -659,7 +659,7 @@ struct LiquifyStudioSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .background(DevelopTheme.chromeBackground)
+        .background(DevelopTheme.panelBackground)
     }
 
     // MARK: - Data Loading, Vision Detection & GPU Warp Rendering
@@ -702,7 +702,7 @@ struct LiquifyStudioSheet: View {
                     overlays: .init(),
                     interactive: false
                 ),
-                      let cg = RenderContext.shared.ciContext.createCGImage(ci, from: ci.extent) else {
+                      let cg = RenderContext.shared.makeCGImage(ci) else {
                     return nil
                 }
                 return (ci, cg)
@@ -775,7 +775,7 @@ struct LiquifyStudioSheet: View {
                 personMask: mask
             )
             if Task.isCancelled { return }
-            guard let cg = RenderContext.shared.ciContext.createCGImage(warpedCI, from: warpedCI.extent) else {
+            guard let cg = RenderContext.shared.makeCGImage(warpedCI) else {
                 return
             }
             if Task.isCancelled { return }

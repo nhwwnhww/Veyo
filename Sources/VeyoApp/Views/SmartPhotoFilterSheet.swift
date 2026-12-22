@@ -95,7 +95,7 @@ struct SmartPhotoFilterSheet: View {
             footerBar
         }
         .frame(minWidth: 960, idealWidth: 1100, minHeight: 680, idealHeight: 740)
-        .background(DevelopTheme.windowBackground)
+        .background(DevelopTheme.canvasBackground)
         .onAppear {
             if appState.smartFilterResults.isEmpty && !appState.isRunningSmartFilter {
                 appState.startSmartFilterScan()
@@ -191,7 +191,7 @@ struct SmartPhotoFilterSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(DevelopTheme.chromeBackground)
+        .background(DevelopTheme.panelBackground)
     }
 
     // MARK: - Controls & Filter Bar
@@ -801,7 +801,7 @@ struct SmartPhotoFilterSheet: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 11)
-        .background(DevelopTheme.chromeBackground)
+        .background(DevelopTheme.panelBackground)
     }
 
     // MARK: - Helpers & Desktop Keyboard Culling
