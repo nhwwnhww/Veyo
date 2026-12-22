@@ -68,6 +68,7 @@ public struct DevelopPanel: View {
     private let cameraEXIF: DevelopCameraEXIF?
     private let isNativeRAW: Bool
     private let onSmartEnhance: (() -> Void)?
+    private let onOpenLiquify: (() -> Void)?
     private let onPanDetailLoupe: (CGSize) -> Void
     private let onRecenterDetailLoupe: () -> Void
     private let onEditingChanged: (Bool) -> Void
@@ -138,6 +139,7 @@ public struct DevelopPanel: View {
         cameraEXIF: DevelopCameraEXIF? = nil,
         isNativeRAW: Bool = false,
         onSmartEnhance: (() -> Void)? = nil,
+        onOpenLiquify: (() -> Void)? = nil,
         onPanDetailLoupe: @escaping (CGSize) -> Void = { _ in },
         onRecenterDetailLoupe: @escaping () -> Void = {},
         onEditingChanged: @escaping (Bool) -> Void
@@ -186,6 +188,7 @@ public struct DevelopPanel: View {
         self.cameraEXIF = cameraEXIF
         self.isNativeRAW = isNativeRAW
         self.onSmartEnhance = onSmartEnhance
+        self.onOpenLiquify = onOpenLiquify
         self.onPanDetailLoupe = onPanDetailLoupe
         self.onRecenterDetailLoupe = onRecenterDetailLoupe
         self.onEditingChanged = onEditingChanged
@@ -468,6 +471,18 @@ public struct DevelopPanel: View {
                         isCropToolActive = false
                         isMaskingMode = true
                     }
+                }
+            }
+
+            if let onOpenLiquify {
+                toolStripButton(
+                    systemImage: "wand.and.rays",
+                    active: false,
+                    hasIndicator: !settings.liquify.isDefault,
+                    badgeText: nil,
+                    help: "非破坏性 GPU 液化（手动推拉 / AI 美颜 / AI 美体）"
+                ) {
+                    onOpenLiquify()
                 }
             }
 
