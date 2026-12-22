@@ -38,6 +38,9 @@ struct ContentView: View {
                                     isFullscreenPreview: appState.isFullscreenPreview,
                                     onOpenCloudEffectsVault: {
                                         appState.isCloudEffectsSheetPresented = true
+                                    },
+                                    onOpenMusicLibrary: {
+                                        appState.openMusicLibrarySheet()
                                     }
                                 )
                             }
@@ -102,6 +105,9 @@ struct ContentView: View {
         }
         .sheet(isPresented: $appState.isLiquifyStudioPresented) {
             LiquifyStudioSheet(appState: appState)
+        }
+        .sheet(isPresented: $appState.isMusicLibrarySheetPresented) {
+            MusicLibrarySheetView(appState: appState, musicLibrary: appState.musicLibrary)
         }
         .onOpenURL { url in
             appState.handleOpenedURLs([url])

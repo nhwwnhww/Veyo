@@ -11,10 +11,15 @@ import VideoEngine
 /// click/Shift/Cmd/marquee selection, linked A1 audio blocks, and zero-copy playhead scrubbing.
 struct VideoTimelineView: View {
     @ObservedObject var workspace: VideoWorkspaceState
+    var onOpenMusicLibrary: (() -> Void)? = nil
 
     var body: some View {
         if let player = workspace.playerController {
-            VideoTimelineContent(workspace: workspace, player: player)
+            VideoTimelineContent(
+                workspace: workspace,
+                player: player,
+                onOpenMusicLibrary: onOpenMusicLibrary
+            )
         } else {
             VStack {
                 Spacer()
@@ -52,6 +57,7 @@ private struct VideoTimelineContent: View {
 
     @ObservedObject var workspace: VideoWorkspaceState
     @ObservedObject var player: VideoPlayerController
+    let onOpenMusicLibrary: (() -> Void)?
 
     @State private var pixelsPerSecond: CGFloat = Layout.defaultZoomPPS
     @State private var lastViewportWidth: CGFloat = 600
@@ -327,6 +333,44 @@ private struct VideoTimelineContent: View {
                 !workspace.selectedAudioClipIDs.intersection(extraAudioIDs).isEmpty
 
             Button {
+                workspace.toggleTimelineAudioMute()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: workspace.timeline.isAudioTrackMuted ? "speaker.slash.fill" : "speaker.wave.1.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text(workspace.timeline.isAudioTrackMuted ? "原声已关" : "关原声")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .foregroundStyle(workspace.timeline.isAudioTrackMuted ? .black : DevelopTheme.labelPrimary)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(workspace.timeline.isAudioTrackMuted ? Color.orange : DevelopTheme.sectionHeaderBackground)
+                .cornerRadius(Layout.buttonCornerRadius)
+            }
+            .buttonStyle(.plain)
+            .help(workspace.timeline.isAudioTrackMuted ? "恢复视频原声 (A1)" : "一键关闭视频原声 (A1)")
+
+            if let onOpenMusicLibrary {
+                Button {
+                    onOpenMusicLibrary()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 9.5, weight: .semibold))
+                        Text("音乐库")
+                            .font(.system(size: 9.5, weight: .semibold))
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .frame(height: 20)
+                    .background(DevelopTheme.accent.opacity(0.85))
+                    .cornerRadius(Layout.buttonCornerRadius)
+                }
+                .buttonStyle(.plain)
+                .help("打开本地音乐库与云端公共曲库")
+            }
+
+            Button {
                 workspace.toggleMuteSelectedAudioClips()
             } label: {
                 Image(systemName: "speaker.slash")
@@ -509,7 +553,11 @@ private struct VideoTimelineContent: View {
                 .help("Add Audio Track (A2+)")
 
                 Button {
-                    workspace.importAudioViaPanel()
+                    if let onOpenMusicLibrary {
+                        onOpenMusicLibrary()
+                    } else {
+                        workspace.importAudioViaPanel()
+                    }
                 } label: {
                     HStack(spacing: 3) {
                         Image(systemName: "waveform")
@@ -524,7 +572,7 @@ private struct VideoTimelineContent: View {
                     .cornerRadius(3)
                 }
                 .buttonStyle(.plain)
-                .help("Import BGM (.mp3 / .wav / .m4a / .aac)")
+                .help("打开音乐库或导入 BGM (.mp3 / .wav / .m4a / .aac)")
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, 6)

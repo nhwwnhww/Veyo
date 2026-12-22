@@ -24,6 +24,7 @@ struct VideoDevelopView: View {
     let areSidebarsHidden: Bool
     let isFullscreenPreview: Bool
     let onOpenCloudEffectsVault: () -> Void
+    let onOpenMusicLibrary: () -> Void
 
     @AppStorage("Moving.VideoDevelop.mediaBinWidth") private var mediaBinWidth: Double = Layout.defaultMediaBinWidth
     @AppStorage("Moving.VideoDevelop.inspectorWidth") private var inspectorWidth: Double = Layout.defaultInspectorWidth
@@ -116,7 +117,10 @@ struct VideoDevelopView: View {
                                 range: Layout.timelineRange,
                                 invertDelta: true
                             )
-                            VideoTimelineView(workspace: workspace)
+                            VideoTimelineView(
+                                workspace: workspace,
+                                onOpenMusicLibrary: onOpenMusicLibrary
+                            )
                                 .frame(height: clampedTimelineHeight)
                         }
                     }

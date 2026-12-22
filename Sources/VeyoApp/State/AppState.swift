@@ -526,6 +526,10 @@ final class AppState: ObservableObject {
     // MARK: - GPU Metal Non-Destructive Liquify Studio
     @Published var isLiquifyStudioPresented: Bool = false
 
+    // MARK: - Video Music Library & Google Drive Public Catalog
+    @Published var isMusicLibrarySheetPresented: Bool = false
+    let musicLibrary = MusicLibraryManager()
+
     @Published var copiedSettings: EditSettings?
     @Published var isExportSheetPresented: Bool = false {
         didSet {
@@ -6652,6 +6656,12 @@ final class AppState: ObservableObject {
         selectionAnchorPhotoID = photo.id
         activePhotoID = photo.id
         setModule(.develop)
+    }
+
+    // MARK: - Video Music Library & Google Drive Public Catalog
+
+    func openMusicLibrarySheet() {
+        isMusicLibrarySheetPresented = true
     }
 
     // MARK: - GPU Metal Non-Destructive Liquify Studio
