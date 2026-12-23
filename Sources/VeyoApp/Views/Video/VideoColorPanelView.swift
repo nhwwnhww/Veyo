@@ -480,7 +480,7 @@ private struct VideoColorInspectorContent: View {
         PanelSection(
             title: "氛围特效",
             isExpanded: $effectsExpanded,
-            canReset: !activeGrade.effects.isDefault,
+            isModified: !activeGrade.effects.isDefault,
             onReset: {
                 workspace.updateActiveTimelineGrade { $0.effects.reset() }
             }
