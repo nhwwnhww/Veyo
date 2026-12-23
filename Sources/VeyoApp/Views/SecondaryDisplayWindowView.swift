@@ -12,6 +12,7 @@ import VideoEngine
 struct SecondaryDisplayWindowView: View {
     @ObservedObject var appState: AppState
     @ObservedObject var store: SecondaryDisplayStore = .shared
+    var isFullScreenOverlay: Bool = false
 
     @StateObject private var secondaryZoom = ZoomController()
     @State private var hostedWindow: NSWindow?
@@ -26,6 +27,18 @@ struct SecondaryDisplayWindowView: View {
     @State private var beforeLoadTask: Task<Void, Never>?
 
     var body: some View {
+        Group {
+            if !isFullScreenOverlay && store.isBorderlessFillActive {
+                store.background.swiftUIColor
+                    .ignoresSafeArea()
+            } else {
+                monitorBody
+            }
+        }
+        .preferredColorScheme(.dark)
+    }
+
+    private var monitorBody: some View {
         ZStack(alignment: .top) {
             store.background.swiftUIColor
                 .ignoresSafeArea()
@@ -52,8 +65,7 @@ struct SecondaryDisplayWindowView: View {
                 hostedWindow = window
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(store.background.swiftUIColor)
-                store.bindWindow(window)
-                if !didPerformInitialPlacement {
+                if !isFullScreenOverlay && !didPerformInitialPlacement {
                     didPerformInitialPlacement = true
                     let mainWindowScreen = NSApp.windows
                         .first(where: { $0 !== window && $0.isVisible && $0.title == BrandIdentity.displayName })?
@@ -336,7 +348,7 @@ struct SecondaryDisplayWindowView: View {
                 let mainScreen = NSApp.windows
                     .first(where: { $0 !== hostedWindow && $0.isVisible && $0.title == BrandIdentity.displayName })?
                     .screen
-                store.toggleBorderlessFill(for: hostedWindow, excluding: mainScreen)
+                store.toggleBorderlessFill(for: hostedWindow, appState: appState, excluding: mainScreen)
             } label: {
                 HStack(spacing: 4) {
                     Image(systemName: store.isBorderlessFillActive ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
@@ -384,8 +396,7 @@ struct SecondaryDisplayWindowView: View {
             RoundedRectangle(cornerRadius: 9)
                 .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
         )
-        .padding(.leading, store.isBorderlessFillActive ? 16 : 82)
-        .padding(.trailing, 16)
+        .padding(.horizontal, 16)
         .padding(.top, 10)
     }
 

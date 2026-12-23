@@ -425,7 +425,6 @@ struct VeyoApp: App {
         Window("Veyo · 第二显示屏", id: SecondaryDisplayStore.windowID) {
             SecondaryDisplayWindowView(appState: appState)
         }
-        .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1120, height: 720)
     }
 }

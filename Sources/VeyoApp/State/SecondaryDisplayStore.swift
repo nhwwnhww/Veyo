@@ -96,6 +96,25 @@ enum SecondaryDisplayBackground: String, CaseIterable, Identifiable, Codable {
     }
 }
 
+/// Dedicated borderless Clean Feed window that covers 100% of a target `NSScreen.frame`
+/// (including menu bar and Dock) without mutating SwiftUI's managed `AppKitWindow.styleMask`.
+private final class CleanFeedOverlayWindow: NSWindow {
+    var onEscape: (() -> Void)?
+
+    override var canBecomeKey: Bool { true }
+    override var canBecomeMain: Bool { true }
+
+    /// Bypass AppKit's default menu-bar/Dock frame clamping so `setFrame(screen.frame)`
+    /// covers the entire physical display edge-to-edge.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
+        frameRect
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        onEscape?()
+    }
+}
+
 @MainActor
 final class SecondaryDisplayStore: ObservableObject {
     static let shared = SecondaryDisplayStore()
@@ -119,7 +138,10 @@ final class SecondaryDisplayStore: ObservableObject {
         didSet { UserDefaults.standard.set(videoMode.rawValue, forKey: DefaultsKey.videoMode) }
     }
     @Published var background: SecondaryDisplayBackground {
-        didSet { UserDefaults.standard.set(background.rawValue, forKey: DefaultsKey.background) }
+        didSet {
+            UserDefaults.standard.set(background.rawValue, forKey: DefaultsKey.background)
+            overlayWindow?.backgroundColor = NSColor(background.swiftUIColor)
+        }
     }
     @Published var showInfoBar: Bool {
         didSet { UserDefaults.standard.set(showInfoBar, forKey: DefaultsKey.showInfoBar) }
@@ -134,11 +156,8 @@ final class SecondaryDisplayStore: ObservableObject {
     @Published var availableScreenNames: [String] = []
 
     private var screenObserver: NSObjectProtocol?
-    private var windowObservers: [NSObjectProtocol] = []
-    private weak var observedWindow: NSWindow?
-    private var isFullScreenTransitioning: Bool = false
-    private var pendingMoveScreenAfterExit: NSScreen?
-    private var shouldReenterFullScreenAfterMove: Bool = false
+    private weak var parkedWindowedHost: NSWindow?
+    private var overlayWindow: CleanFeedOverlayWindow?
 
     private init() {
         let d = UserDefaults.standard
@@ -156,7 +175,12 @@ final class SecondaryDisplayStore: ObservableObject {
             queue: .main
         ) { [weak self] _ in
             Task { @MainActor [weak self] in
-                self?.refreshAvailableScreens()
+                guard let self else { return }
+                self.refreshAvailableScreens()
+                if let overlay = self.overlayWindow,
+                   let screen = self.resolveTargetScreen(excluding: nil) {
+                    overlay.setFrame(screen.frame, display: true, animate: false)
+                }
             }
         }
     }
@@ -167,85 +191,6 @@ final class SecondaryDisplayStore: ObservableObject {
 
     var hasExternalDisplay: Bool {
         NSScreen.screens.count > 1
-    }
-
-    /// Binds native macOS Full Screen notifications to keep `isBorderlessFillActive`
-    /// synchronized without mutating SwiftUI's managed `NSWindow.styleMask`.
-    func bindWindow(_ window: NSWindow) {
-        guard observedWindow !== window else { return }
-        unbindWindowObservers()
-        observedWindow = window
-        window.collectionBehavior.insert(.fullScreenPrimary)
-        isBorderlessFillActive = window.styleMask.contains(.fullScreen)
-        isFullScreenTransitioning = false
-
-        let center = NotificationCenter.default
-        windowObservers.append(
-            center.addObserver(
-                forName: NSWindow.willEnterFullScreenNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.isFullScreenTransitioning = true
-                }
-            }
-        )
-        windowObservers.append(
-            center.addObserver(
-                forName: NSWindow.didEnterFullScreenNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.isFullScreenTransitioning = false
-                    self?.isBorderlessFillActive = true
-                }
-            }
-        )
-        windowObservers.append(
-            center.addObserver(
-                forName: NSWindow.willExitFullScreenNotification,
-                object: window,
-                queue: .main
-            ) { [weak self] _ in
-                Task { @MainActor [weak self] in
-                    self?.isFullScreenTransitioning = true
-                }
-            }
-        )
-        windowObservers.append(
-            center.addObserver(
-                forName: NSWindow.didExitFullScreenNotification,
-                object: window,
-                queue: .main
-            ) { [weak self, weak window] _ in
-                Task { @MainActor [weak self, weak window] in
-                    guard let self else { return }
-                    self.isFullScreenTransitioning = false
-                    self.isBorderlessFillActive = false
-                    if let target = self.pendingMoveScreenAfterExit, let window {
-                        let reenter = self.shouldReenterFullScreenAfterMove
-                        self.pendingMoveScreenAfterExit = nil
-                        self.shouldReenterFullScreenAfterMove = false
-                        self.positionWindow(window, centeredOn: target, animate: false)
-                        if reenter {
-                            DispatchQueue.main.async { [weak window] in
-                                window?.toggleFullScreen(nil)
-                            }
-                        }
-                    }
-                }
-            }
-        )
-    }
-
-    private func unbindWindowObservers() {
-        for token in windowObservers {
-            NotificationCenter.default.removeObserver(token)
-        }
-        windowObservers.removeAll()
-        observedWindow = nil
     }
 
     func resolveTargetScreen(excluding mainWindowScreen: NSScreen?) -> NSScreen? {
@@ -266,49 +211,102 @@ final class SecondaryDisplayStore: ObservableObject {
 
     func moveWindow(_ window: NSWindow, toPreferredScreenExcluding mainScreen: NSScreen?) {
         guard let target = resolveTargetScreen(excluding: mainScreen) else { return }
-        if window.styleMask.contains(.fullScreen) {
-            guard window.screen != target, !isFullScreenTransitioning else { return }
-            pendingMoveScreenAfterExit = target
-            shouldReenterFullScreenAfterMove = true
-            window.toggleFullScreen(nil)
+        if isBorderlessFillActive, let overlay = overlayWindow {
+            overlay.setFrame(target.frame, display: true, animate: false)
+            overlay.makeKeyAndOrderFront(nil)
         } else {
             positionWindow(window, centeredOn: target, animate: true)
         }
     }
 
-    func toggleBorderlessFill(for window: NSWindow?, excluding mainScreen: NSScreen?) {
-        guard let window, !isFullScreenTransitioning else { return }
-        bindWindow(window)
+    func toggleBorderlessFill(
+        for window: NSWindow?,
+        appState: AppState,
+        excluding mainScreen: NSScreen?
+    ) {
+        if isBorderlessFillActive {
+            exitFullScreenOverlay()
+        } else {
+            enterFullScreenOverlay(from: window, appState: appState, excluding: mainScreen)
+        }
+    }
 
-        if window.styleMask.contains(.fullScreen) {
-            pendingMoveScreenAfterExit = nil
-            shouldReenterFullScreenAfterMove = false
-            window.toggleFullScreen(nil)
+    func enterFullScreenOverlay(
+        from sourceWindow: NSWindow?,
+        appState: AppState,
+        excluding mainScreen: NSScreen?
+    ) {
+        let targetScreen = resolveTargetScreen(excluding: mainScreen) ?? sourceWindow?.screen ?? NSScreen.main
+        guard let screen = targetScreen else { return }
+
+        if let existing = overlayWindow {
+            existing.setFrame(screen.frame, display: true, animate: false)
+            existing.makeKeyAndOrderFront(nil)
+            isBorderlessFillActive = true
             return
         }
 
-        // Move onto the target screen first so macOS Full Screen occupies that exact display.
-        if let target = resolveTargetScreen(excluding: mainScreen), window.screen != target {
-            positionWindow(window, centeredOn: target, animate: false)
-            window.makeKeyAndOrderFront(nil)
-            DispatchQueue.main.async { [weak window] in
-                guard let window, !window.styleMask.contains(.fullScreen) else { return }
-                window.toggleFullScreen(nil)
+        if let sourceWindow, !(sourceWindow is CleanFeedOverlayWindow) {
+            parkedWindowedHost = sourceWindow
+            sourceWindow.orderOut(nil)
+        }
+
+        let overlay = CleanFeedOverlayWindow(
+            contentRect: screen.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false,
+            screen: screen
+        )
+        overlay.appearance = NSAppearance(named: .darkAqua)
+        overlay.backgroundColor = NSColor(background.swiftUIColor)
+        overlay.isOpaque = true
+        overlay.hasShadow = false
+        // Strictly above macOS Menu Bar (24) and Dock (20) so it covers 100% of screen.frame.
+        overlay.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 1)
+        overlay.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        overlay.hidesOnDeactivate = true
+        overlay.isReleasedWhenClosed = false
+        overlay.onEscape = { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.exitFullScreenOverlay()
             }
-        } else {
-            window.makeKeyAndOrderFront(nil)
-            window.toggleFullScreen(nil)
+        }
+
+        let hostingController = NSHostingController(
+            rootView: SecondaryDisplayWindowView(appState: appState, isFullScreenOverlay: true)
+        )
+        overlay.contentViewController = hostingController
+        overlay.setFrame(screen.frame, display: true, animate: false)
+
+        overlayWindow = overlay
+        isBorderlessFillActive = true
+        overlay.makeKeyAndOrderFront(nil)
+    }
+
+    func exitFullScreenOverlay() {
+        let overlay = overlayWindow
+        overlayWindow = nil
+        isBorderlessFillActive = false
+
+        if let overlay {
+            overlay.onEscape = nil
+            overlay.orderOut(nil)
+            overlay.contentViewController = nil
+            overlay.close()
+        }
+
+        if let parked = parkedWindowedHost {
+            parked.makeKeyAndOrderFront(nil)
+            parkedWindowedHost = nil
         }
     }
 
     func resetBorderlessStateIfNeeded(for window: NSWindow?) {
-        pendingMoveScreenAfterExit = nil
-        shouldReenterFullScreenAfterMove = false
-        isFullScreenTransitioning = false
-        if let window {
-            isBorderlessFillActive = window.styleMask.contains(.fullScreen)
-        } else {
-            isBorderlessFillActive = false
+        if window is CleanFeedOverlayWindow {
+            if overlayWindow === window {
+                exitFullScreenOverlay()
+            }
         }
     }
 
