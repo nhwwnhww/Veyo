@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 struct ContentView: View {
     @ObservedObject var appState: AppState
     @State private var isDropTargeted = false
+    @State private var showLaunchSplash = true
 
     var body: some View {
         ZStack {
@@ -70,6 +71,13 @@ struct ContentView: View {
                     .background(DevelopTheme.accent.opacity(0.10))
                     .padding(6)
                     .allowsHitTesting(false)
+            }
+
+            if showLaunchSplash {
+                LaunchSplashCardView {
+                    showLaunchSplash = false
+                }
+                .zIndex(999)
             }
 
             KeyboardShortcutMonitor(appState: appState)
