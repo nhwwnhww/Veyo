@@ -182,8 +182,14 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var lookPresets: [VideoLookPreset] = []
     @Published var isAnalyzingSmartGrade: Bool = false
     @Published var smartGradeAnalysis: VideoSmartGradeAnalysis?
+    @Published var shotMatchReference: VideoShotColorSignature?
+    @Published var shotMatchStrength: Double = 0.85
+    @Published var shotMatchCopyCreativeLook: Bool = true
+    @Published var isRunningShotMatch: Bool = false
+    @Published var lastShotMatchSummary: String?
     private var previewingLookPresetID: UUID?
     private var smartGradeTask: Task<Void, Never>?
+    private var shotMatchTask: Task<Void, Never>?
 
     private(set) var renderer: VideoMetalRenderer?
     private(set) var playerController: VideoPlayerController?
@@ -2550,6 +2556,235 @@ final class VideoWorkspaceState: ObservableObject {
         }
         syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
         onStatusToast?("已应用智能方案：\(label)")
+    }
+
+    // MARK: - Multi-Shot Video Color Matching
+
+    func setActiveClipAsShotMatchReference() {
+        let clip = activeTimelineClip ?? playingTimelineClip
+        let source = clip.flatMap { sourceVideo(for: $0) } ?? activeVideo
+        guard let source, !source.isMissing else {
+            onStatusToast?("当前没有可设为参考的视频镜头")
+            return
+        }
+
+        let clipID = clip?.id ?? source.id
+        let clipName = source.filename
+        let trimStart = clip?.trimStartSeconds ?? 0
+        let trimEnd = clip?.trimEndSeconds ?? source.metadata?.durationSeconds ?? 5.0
+        let grade = clip?.grade ?? source.grade
+        let url = source.url
+
+        shotMatchTask?.cancel()
+        isRunningShotMatch = true
+        lastShotMatchSummary = nil
+
+        shotMatchTask = Task { [weak self] in
+            let signature = await VideoShotMatcher.extractSignature(
+                clipID: clipID,
+                clipName: clipName,
+                url: url,
+                trimStartSeconds: trimStart,
+                trimEndSeconds: trimEnd,
+                grade: grade,
+                includePrimaryGrade: true
+            )
+            guard let self, !Task.isCancelled else { return }
+            self.isRunningShotMatch = false
+            guard let signature else {
+                self.onStatusToast?("无法提取参考镜头色彩特征")
+                return
+            }
+            self.shotMatchReference = signature
+            self.onStatusToast?("已设为参考镜头：\(clipName)")
+        }
+    }
+
+    func clearShotMatchReference() {
+        shotMatchTask?.cancel()
+        shotMatchTask = nil
+        shotMatchReference = nil
+        lastShotMatchSummary = nil
+        isRunningShotMatch = false
+    }
+
+    func matchSelectedClipsToShotMatchReference() {
+        guard let reference = shotMatchReference else {
+            onStatusToast?("请先选择一个参考镜头")
+            return
+        }
+
+        let strength = shotMatchStrength
+        let copyCreativeLook = shotMatchCopyCreativeLook
+
+        let timelineTargets: [TimelineClip]
+        if !selectedTimelineClipIDs.isEmpty {
+            timelineTargets = timeline.v1Clips.filter { selectedTimelineClipIDs.contains($0.id) && $0.id != reference.clipID }
+        } else if let activeClip = activeTimelineClip, activeClip.id != reference.clipID {
+            timelineTargets = [activeClip]
+        } else {
+            timelineTargets = []
+        }
+
+        if timelineTargets.isEmpty {
+            guard let active = activeVideo, active.id != reference.clipID, !active.isMissing else {
+                onStatusToast?("请选择其他目标镜头进行匹配")
+                return
+            }
+            let targetID = active.id
+            let targetName = active.filename
+            let url = active.url
+            let duration = active.metadata?.durationSeconds ?? 5.0
+            let baseGrade = active.grade
+
+            shotMatchTask?.cancel()
+            isRunningShotMatch = true
+            shotMatchTask = Task { [weak self] in
+                let sig = await VideoShotMatcher.extractSignature(
+                    clipID: targetID,
+                    clipName: targetName,
+                    url: url,
+                    trimStartSeconds: 0,
+                    trimEndSeconds: duration,
+                    grade: baseGrade,
+                    includePrimaryGrade: false
+                )
+                guard let self, !Task.isCancelled else { return }
+                self.isRunningShotMatch = false
+                guard let sig, let video = self.videos.first(where: { $0.id == targetID }) else {
+                    self.onStatusToast?("无法分析目标镜头")
+                    return
+                }
+                let result = VideoShotMatcher.match(
+                    targetSignature: sig,
+                    toReference: reference,
+                    targetBaseGrade: video.grade,
+                    strength: strength,
+                    copyCreativeLook: copyCreativeLook
+                )
+                video.grade = result.matchedGrade
+                self.prewarmAndApplyGrade(for: video)
+                self.onCatalogDirty?()
+                self.lastShotMatchSummary = result.summary
+                self.onStatusToast?("已匹配至参考镜头（\(result.summary)）")
+            }
+            return
+        }
+
+        struct TargetJob: Sendable {
+            let clipID: UUID
+            let clipName: String
+            let url: URL
+            let trimStart: Double
+            let trimEnd: Double
+            let baseGrade: VideoGradeSettings
+        }
+
+        let jobs: [TargetJob] = timelineTargets.compactMap { clip in
+            guard let src = sourceVideo(for: clip), !src.isMissing else { return nil }
+            return TargetJob(
+                clipID: clip.id,
+                clipName: src.filename,
+                url: src.url,
+                trimStart: clip.trimStartSeconds,
+                trimEnd: clip.trimEndSeconds,
+                baseGrade: clip.grade
+            )
+        }
+        guard !jobs.isEmpty else {
+            onStatusToast?("选中的目标镜头处于离线状态")
+            return
+        }
+
+        shotMatchTask?.cancel()
+        isRunningShotMatch = true
+        shotMatchTask = Task { [weak self] in
+            var resultsByClipID: [UUID: VideoShotMatchResult] = [:]
+            var firstSummary: String?
+
+            for job in jobs {
+                if Task.isCancelled { return }
+                guard let sig = await VideoShotMatcher.extractSignature(
+                    clipID: job.clipID,
+                    clipName: job.clipName,
+                    url: job.url,
+                    trimStartSeconds: job.trimStart,
+                    trimEndSeconds: job.trimEnd,
+                    grade: job.baseGrade,
+                    includePrimaryGrade: false
+                ) else {
+                    continue
+                }
+                let matched = VideoShotMatcher.match(
+                    targetSignature: sig,
+                    toReference: reference,
+                    targetBaseGrade: job.baseGrade,
+                    strength: strength,
+                    copyCreativeLook: copyCreativeLook
+                )
+                resultsByClipID[job.clipID] = matched
+                if firstSummary == nil {
+                    firstSummary = matched.summary
+                }
+            }
+
+            guard let self, !Task.isCancelled else { return }
+            self.isRunningShotMatch = false
+            guard !resultsByClipID.isEmpty else {
+                self.onStatusToast?("未能完成镜头匹配")
+                return
+            }
+
+            var clips = self.timeline.v1Clips
+            let matchedIndices = clips.indices.filter { resultsByClipID[clips[$0].id] != nil }
+            guard !matchedIndices.isEmpty else { return }
+
+            self.pushTimelineUndoSnapshot()
+            var updatedPlayingClip: TimelineClip?
+            var updatedInspectorClip: TimelineClip?
+
+            for idx in matchedIndices {
+                let id = clips[idx].id
+                if let result = resultsByClipID[id] {
+                    clips[idx].grade = result.matchedGrade
+                    if id == self.playingTimelineClipID {
+                        updatedPlayingClip = clips[idx]
+                    }
+                    if id == self.activeTimelineClipID {
+                        updatedInspectorClip = clips[idx]
+                    }
+                }
+            }
+
+            self.timeline.v1Clips = clips
+            if let activeID = self.activeTimelineClipID,
+               let clip = clips.first(where: { $0.id == activeID }),
+               let src = self.sourceVideo(for: clip) {
+                src.grade = clip.grade
+            }
+
+            if let playing = updatedPlayingClip {
+                if self.activeOutputColorSpace != playing.grade.outputSpace {
+                    self.activeOutputColorSpace = playing.grade.outputSpace
+                }
+                self.prewarmAndApplyGrade(playing.grade, forClipID: playing.id)
+            } else if let inspector = updatedInspectorClip, self.playingTimelineClipID == nil {
+                if self.activeOutputColorSpace != inspector.grade.outputSpace {
+                    self.activeOutputColorSpace = inspector.grade.outputSpace
+                }
+                self.prewarmAndApplyGrade(inspector.grade, forClipID: inspector.id)
+            }
+            self.syncTransitionLiveStateToPlayer(refreshIfInTransition: true)
+            self.onCatalogDirty?()
+
+            let summaryText = firstSummary ?? "已对齐色彩与曝光"
+            self.lastShotMatchSummary = summaryText
+            if matchedIndices.count == 1 {
+                self.onStatusToast?("已匹配当前镜头（\(summaryText)）")
+            } else {
+                self.onStatusToast?("已批量匹配 \(matchedIndices.count) 个镜头至参考镜头")
+            }
+        }
     }
 
     func saveCurrentGradeAsPreset(name: String) {

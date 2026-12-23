@@ -58,6 +58,7 @@ private struct VideoColorInspectorContent: View {
     let sourceClip: VideoItem?
 
     @State private var colorManagementExpanded = true
+    @State private var shotMatchExpanded = true
     @State private var primaryWheelsExpanded = true
     @State private var basicExpanded = true
     @State private var effectsExpanded = true
@@ -95,6 +96,7 @@ private struct VideoColorInspectorContent: View {
                     case .color:
                         switch workspace.activeColorTab {
                         case .primary:
+                            shotMatchSection
                             primaryWheelsSection
                             basicSection
                             effectsSection
@@ -228,6 +230,171 @@ private struct VideoColorInspectorContent: View {
         }
         .frame(maxWidth: .infinity)
         .padding(16)
+    }
+
+    // MARK: - Shot Match (Multi-Camera / Multi-Clip Color Matching)
+
+    private var shotMatchTargetCount: Int {
+        guard let refID = workspace.shotMatchReference?.clipID else { return 0 }
+        if !workspace.selectedTimelineClipIDs.isEmpty {
+            return workspace.timeline.v1Clips.filter {
+                workspace.selectedTimelineClipIDs.contains($0.id) && $0.id != refID
+            }.count
+        }
+        if let activeID = activeClipKey, activeID != refID {
+            return 1
+        }
+        return 0
+    }
+
+    private var shotMatchSection: some View {
+        PanelSection(
+            title: "Shot Match · 镜头匹配",
+            isExpanded: $shotMatchExpanded,
+            isModified: workspace.shotMatchReference != nil,
+            onReset: { workspace.clearShotMatchReference() }
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                if let ref = workspace.shotMatchReference {
+                    HStack(spacing: 8) {
+                        if let thumb = ref.thumbnail {
+                            Image(decorative: thumb, scale: 1.0)
+                                .resizable()
+                                .aspectRatio(contentMode: .fill)
+                                .frame(width: 44, height: 28)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 4)
+                                        .stroke(DevelopTheme.accent.opacity(0.6), lineWidth: 1)
+                                )
+                        } else {
+                            RoundedRectangle(cornerRadius: 4)
+                                .fill(DevelopTheme.wellBackground)
+                                .frame(width: 44, height: 28)
+                                .overlay(
+                                    Image(systemName: "film")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(DevelopTheme.labelMuted)
+                                )
+                        }
+
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("参考镜头")
+                                .font(.system(size: 9.5, weight: .medium))
+                                .foregroundStyle(DevelopTheme.accent)
+                            Text(ref.clipName)
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(DevelopTheme.labelPrimary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+
+                        Spacer(minLength: 4)
+
+                        Button {
+                            workspace.setActiveClipAsShotMatchReference()
+                        } label: {
+                            Text("更新")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                        .disabled(workspace.isRunningShotMatch)
+                        .help("以当前镜头替换参考镜头")
+                    }
+                    .padding(6)
+                    .background(DevelopTheme.wellBackground)
+                    .cornerRadius(Layout.cornerRadius)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Layout.cornerRadius)
+                            .stroke(DevelopTheme.border.opacity(0.75), lineWidth: 0.75)
+                    )
+
+                    HStack(spacing: 6) {
+                        Text("匹配强度")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .frame(width: 50, alignment: .leading)
+                        Slider(value: $workspace.shotMatchStrength, in: 0.1...1.0, step: 0.05)
+                            .controlSize(.mini)
+                        Text("\(Int((workspace.shotMatchStrength * 100).rounded()))%")
+                            .font(.system(size: 10.5, design: .monospaced))
+                            .foregroundStyle(DevelopTheme.labelPrimary)
+                            .frame(width: 34, alignment: .trailing)
+                    }
+
+                    Toggle(isOn: $workspace.shotMatchCopyCreativeLook) {
+                        Text("同步参考镜头的 LUT / 曲线 / HSL")
+                            .font(.system(size: 10.5))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                    }
+                    .toggleStyle(.checkbox)
+                    .controlSize(.small)
+
+                    let targetCount = shotMatchTargetCount
+                    Button {
+                        workspace.matchSelectedClipsToShotMatchReference()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if workspace.isRunningShotMatch {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .scaleEffect(0.72)
+                            } else {
+                                Image(systemName: "wand.and.stars")
+                                    .font(.system(size: 11))
+                            }
+                            Text(
+                                targetCount > 1
+                                    ? "批量匹配已选 \(targetCount) 个镜头"
+                                    : (targetCount == 1 ? "一键匹配当前镜头" : "请切换到其他目标镜头")
+                            )
+                            .font(.system(size: 11, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(workspace.isRunningShotMatch || targetCount == 0)
+
+                    if let summary = workspace.lastShotMatchSummary {
+                        Text(summary)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                    }
+                } else {
+                    Text("将已调好色的主镜头设为参考，即可一键对齐其他机位或 B-Roll 的曝光、白平衡与反差。")
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    Button {
+                        workspace.setActiveClipAsShotMatchReference()
+                    } label: {
+                        HStack(spacing: 6) {
+                            if workspace.isRunningShotMatch {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .scaleEffect(0.72)
+                            } else {
+                                Image(systemName: "eyedropper.halffull")
+                                    .font(.system(size: 11))
+                            }
+                            Text("将当前镜头设为参考镜头")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .disabled(workspace.isRunningShotMatch || activeClipKey == nil)
+                }
+            }
+        }
     }
 
     // MARK: - Color Management
