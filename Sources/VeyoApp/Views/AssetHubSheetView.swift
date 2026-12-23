@@ -29,6 +29,7 @@ struct AssetHubSheetView: View {
     @State private var presetFilter: PresetFilter = .all
     @State private var userPhotoPresets: [Preset] = []
     @State private var presetToast: String?
+    @State private var deletingVideoPreset: VideoLookPreset?
 
     private enum PresetFilter: String, CaseIterable, Identifiable {
         case all = "全部"
@@ -73,6 +74,23 @@ struct AssetHubSheetView: View {
         }
         .onDisappear {
             appState.musicLibrary.stopPreview()
+        }
+        .alert("删除自定义视频预设", isPresented: Binding(
+            get: { deletingVideoPreset != nil },
+            set: { if !$0 { deletingVideoPreset = nil } }
+        )) {
+            Button("取消", role: .cancel) { deletingVideoPreset = nil }
+            Button("删除", role: .destructive) {
+                if let preset = deletingVideoPreset {
+                    appState.videoWorkspace.deleteLookPreset(id: preset.id)
+                    showPresetToast("已删除视频预设「\(preset.name)」")
+                }
+                deletingVideoPreset = nil
+            }
+        } message: {
+            if let preset = deletingVideoPreset {
+                Text("确定要删除自定义视频预设「\(preset.name)」吗？此操作无法撤销。")
+            }
         }
     }
 
@@ -378,12 +396,12 @@ struct AssetHubSheetView: View {
                     .foregroundStyle(DevelopTheme.labelPrimary)
                     .lineLimit(1)
                 Spacer()
-                Text(preset.category ?? (preset.isBuiltIn ? "Film" : "自定义"))
+                Text(preset.isBuiltIn ? (preset.category ?? "Film") : "自定义")
                     .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(DevelopTheme.labelSecondary)
+                    .foregroundStyle(preset.isBuiltIn ? DevelopTheme.labelSecondary : DevelopTheme.accent)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Color.white.opacity(0.08))
+                    .background(preset.isBuiltIn ? Color.white.opacity(0.08) : DevelopTheme.accent.opacity(0.16))
                     .clipShape(Capsule())
             }
 
@@ -393,7 +411,37 @@ struct AssetHubSheetView: View {
                 .lineLimit(2)
                 .frame(minHeight: 28, alignment: .topLeading)
 
-            HStack {
+            if !preset.effects.isDefault {
+                HStack(spacing: 5) {
+                    if preset.effects.bloom > 0.5 {
+                        presetTag("黑柔 \(Int(preset.effects.bloom.rounded()))")
+                    }
+                    if preset.effects.grain > 0.5 {
+                        presetTag("颗粒 \(Int(preset.effects.grain.rounded()))")
+                    }
+                    if abs(preset.effects.vignette) > 0.5 {
+                        presetTag("暗角 \(Int(preset.effects.vignette.rounded()))")
+                    }
+                    Spacer()
+                }
+            }
+
+            HStack(spacing: 6) {
+                if !preset.isBuiltIn {
+                    Button {
+                        deletingVideoPreset = preset
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(.red.opacity(0.85))
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 4.5)
+                            .background(Color.red.opacity(0.12))
+                            .cornerRadius(5)
+                    }
+                    .buttonStyle(.plain)
+                    .help("删除自定义视频预设")
+                }
                 Spacer()
                 Button {
                     appState.videoWorkspace.applyLookPreset(preset)

@@ -15,6 +15,7 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
     public var primary: PrimaryGradeSettings
     public var curves: VideoCurvesSettings
     public var hsl: VideoHSLSettings
+    public var effects: VideoEffectsSettings
     public var lut: VideoLUTReference?
     public var lutIntensity: Double
     public var lutPlacement: LUTPlacement
@@ -30,6 +31,7 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         primary: PrimaryGradeSettings = .default,
         curves: VideoCurvesSettings = .identity,
         hsl: VideoHSLSettings = .default,
+        effects: VideoEffectsSettings = .default,
         lut: VideoLUTReference? = nil,
         lutIntensity: Double = VideoGradeSettings.defaultLUTIntensity,
         lutPlacement: LUTPlacement = .outputLook,
@@ -44,6 +46,7 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         self.primary = primary
         self.curves = curves
         self.hsl = hsl
+        self.effects = effects
         self.lut = lut
         self.lutIntensity = min(max(lutIntensity.isFinite ? lutIntensity : 1.0, 0.0), 1.0)
         self.lutPlacement = lutPlacement
@@ -61,6 +64,7 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
         self.primary = try container.decodeIfPresent(PrimaryGradeSettings.self, forKey: .primary) ?? .default
         self.curves = try container.decodeIfPresent(VideoCurvesSettings.self, forKey: .curves) ?? .identity
         self.hsl = try container.decodeIfPresent(VideoHSLSettings.self, forKey: .hsl) ?? .default
+        self.effects = try container.decodeIfPresent(VideoEffectsSettings.self, forKey: .effects) ?? .default
         self.lut = try container.decodeIfPresent(VideoLUTReference.self, forKey: .lut)
         self.lutIntensity = try container.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? VideoGradeSettings.defaultLUTIntensity
         self.lutPlacement = try container.decodeIfPresent(LUTPlacement.self, forKey: .lutPlacement) ?? .outputLook
@@ -75,6 +79,7 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
             primary: grade.primary,
             curves: grade.curves,
             hsl: grade.hsl,
+            effects: grade.effects,
             lut: grade.lut,
             lutIntensity: grade.lutIntensity,
             lutPlacement: grade.lutPlacement,
@@ -111,6 +116,11 @@ public struct VideoLookPreset: Codable, Identifiable, Equatable, Sendable {
 
         updated.curves = Self.scaleCurves(curves, by: t)
         updated.hsl = Self.scaleHSL(hsl, by: t)
+        updated.effects = VideoEffectsSettings(
+            bloom: effects.bloom * t,
+            grain: effects.grain * t,
+            vignette: effects.vignette * t
+        )
 
         if let lut {
             updated.lut = lut
@@ -450,6 +460,261 @@ public enum VideoLookPresetStore {
                     VideoCurvePoint(x: 0.78, y: 0.825),
                     VideoCurvePoint(x: 1.0, y: 0.985),
                 ]
+            )
+        ),
+
+        // 7. 日系空气 Pro 400H — airy Japanese portrait look with lifted blue-pastel shadows
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000107") ?? UUID(),
+            name: "日系空气 Pro 400H",
+            isBuiltIn: true,
+            category: "Portrait",
+            summary: "轻盈通透的日系空气感，柔亮肤色与淡淡青蓝阴影",
+            swatchHexes: ["#2B3A42", "#A8C7BE", "#F6F2EA"],
+            primary: PrimaryGradeSettings(
+                contrast: 4,
+                highlights: -18,
+                shadows: 8,
+                temperature: -3,
+                saturation: -4
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.03),
+                    VideoCurvePoint(x: 0.25, y: 0.26),
+                    VideoCurvePoint(x: 0.50, y: 0.53),
+                    VideoCurvePoint(x: 0.78, y: 0.80),
+                    VideoCurvePoint(x: 1.0, y: 0.96),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.035),
+                    VideoCurvePoint(x: 0.30, y: 0.32),
+                    VideoCurvePoint(x: 0.78, y: 0.77),
+                    VideoCurvePoint(x: 1.0, y: 0.97),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                orange: VideoHSLChannelAdjustment(hue: 0, saturation: -6, luminance: 6),
+                green: VideoHSLChannelAdjustment(hue: 8, saturation: -8, luminance: 0),
+                blue: VideoHSLChannelAdjustment(hue: -6, saturation: 6, luminance: 0)
+            )
+        ),
+
+        // 8. 富士经典 NC — Fuji Classic Negative punchy contrast & muted greens with film grain
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000108") ?? UUID(),
+            name: "富士经典 NC",
+            isBuiltIn: true,
+            category: "Film",
+            summary: "经典负片高反差与克制低饱和，微青暗部配细腻颗粒",
+            swatchHexes: ["#1A2829", "#B57359", "#E9DFCE"],
+            primary: PrimaryGradeSettings(
+                contrast: 22,
+                highlights: -18,
+                shadows: -8,
+                temperature: 6,
+                saturation: -20
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.025),
+                    VideoCurvePoint(x: 0.25, y: 0.21),
+                    VideoCurvePoint(x: 0.50, y: 0.50),
+                    VideoCurvePoint(x: 0.75, y: 0.79),
+                    VideoCurvePoint(x: 1.0, y: 0.955),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.25, y: 0.23),
+                    VideoCurvePoint(x: 0.75, y: 0.775),
+                    VideoCurvePoint(x: 1.0, y: 1.0),
+                ],
+                green: [
+                    VideoCurvePoint(x: 0.0, y: 0.015),
+                    VideoCurvePoint(x: 0.28, y: 0.285),
+                    VideoCurvePoint(x: 0.76, y: 0.745),
+                    VideoCurvePoint(x: 1.0, y: 0.985),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.02),
+                    VideoCurvePoint(x: 0.26, y: 0.275),
+                    VideoCurvePoint(x: 0.76, y: 0.725),
+                    VideoCurvePoint(x: 1.0, y: 0.96),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                red: VideoHSLChannelAdjustment(hue: 8, saturation: -4, luminance: -8),
+                orange: VideoHSLChannelAdjustment(hue: -4, saturation: -8, luminance: 4),
+                yellow: VideoHSLChannelAdjustment(hue: -14, saturation: -20, luminance: -2),
+                green: VideoHSLChannelAdjustment(hue: 18, saturation: -30, luminance: -12),
+                aqua: VideoHSLChannelAdjustment(hue: -8, saturation: -12, luminance: -6),
+                blue: VideoHSLChannelAdjustment(hue: -10, saturation: -14, luminance: -8)
+            ),
+            effects: VideoEffectsSettings(grain: 14)
+        ),
+
+        // 9. 柯达人像 Portra — warm golden skin tones & gentle highlight roll-off
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000109") ?? UUID(),
+            name: "柯达人像 Portra",
+            isBuiltIn: true,
+            category: "Portrait",
+            summary: "温润奶油肤色与自然柔光过渡，人像视频常驻首选",
+            swatchHexes: ["#2B2420", "#D9A782", "#F8EFE2"],
+            primary: PrimaryGradeSettings(
+                contrast: 6,
+                highlights: -20,
+                shadows: 6,
+                temperature: 5,
+                saturation: 2
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.02),
+                    VideoCurvePoint(x: 0.26, y: 0.255),
+                    VideoCurvePoint(x: 0.52, y: 0.53),
+                    VideoCurvePoint(x: 0.80, y: 0.81),
+                    VideoCurvePoint(x: 1.0, y: 0.965),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.50, y: 0.515),
+                    VideoCurvePoint(x: 0.80, y: 0.815),
+                    VideoCurvePoint(x: 1.0, y: 1.0),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.015),
+                    VideoCurvePoint(x: 0.50, y: 0.49),
+                    VideoCurvePoint(x: 0.82, y: 0.79),
+                    VideoCurvePoint(x: 1.0, y: 0.965),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                orange: VideoHSLChannelAdjustment(hue: 0, saturation: -4, luminance: 8),
+                yellow: VideoHSLChannelAdjustment(hue: -6, saturation: -8, luminance: 2),
+                green: VideoHSLChannelAdjustment(hue: -12, saturation: -15, luminance: -4)
+            ),
+            effects: VideoEffectsSettings(grain: 5)
+        ),
+
+        // 10. 怀旧琥珀 NN — Nostalgic Negative warm amber highlights & soft shadow depth
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000110") ?? UUID(),
+            name: "怀旧琥珀 NN",
+            isBuiltIn: true,
+            category: "Film",
+            summary: "暖琥珀夕阳光泽与复古柔和暗部，适合旅拍与人文故事",
+            swatchHexes: ["#291F18", "#C98752", "#F5DEC0"],
+            primary: PrimaryGradeSettings(
+                contrast: 10,
+                highlights: -25,
+                shadows: 4,
+                temperature: 8,
+                saturation: -2
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.02),
+                    VideoCurvePoint(x: 0.25, y: 0.24),
+                    VideoCurvePoint(x: 0.50, y: 0.51),
+                    VideoCurvePoint(x: 0.78, y: 0.79),
+                    VideoCurvePoint(x: 1.0, y: 0.955),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.35, y: 0.365),
+                    VideoCurvePoint(x: 0.75, y: 0.785),
+                    VideoCurvePoint(x: 1.0, y: 1.0),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.015),
+                    VideoCurvePoint(x: 0.35, y: 0.34),
+                    VideoCurvePoint(x: 0.78, y: 0.735),
+                    VideoCurvePoint(x: 1.0, y: 0.94),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                red: VideoHSLChannelAdjustment(hue: 6, saturation: 4, luminance: -4),
+                orange: VideoHSLChannelAdjustment(hue: -4, saturation: 4, luminance: 4),
+                green: VideoHSLChannelAdjustment(hue: -10, saturation: -20, luminance: -6),
+                blue: VideoHSLChannelAdjustment(hue: -8, saturation: -14, luminance: -6)
+            ),
+            effects: VideoEffectsSettings(grain: 8)
+        ),
+
+        // 11. 黑柔朦胧 Mist — dreamy Black Mist highlight halation + fine grain
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000111") ?? UUID(),
+            name: "黑柔朦胧 Mist",
+            isBuiltIn: true,
+            category: "Portrait",
+            summary: "自带黑柔滤镜高光晕染与细腻胶片颗粒，营造柔美电影氛围",
+            swatchHexes: ["#26242C", "#C5B3BA", "#FAF2EA"],
+            primary: PrimaryGradeSettings(
+                contrast: 6,
+                highlights: -12,
+                shadows: 5,
+                temperature: 2,
+                saturation: -4
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.025),
+                    VideoCurvePoint(x: 0.26, y: 0.265),
+                    VideoCurvePoint(x: 0.52, y: 0.53),
+                    VideoCurvePoint(x: 0.80, y: 0.805),
+                    VideoCurvePoint(x: 1.0, y: 0.96),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                orange: VideoHSLChannelAdjustment(hue: 0, saturation: -4, luminance: 6),
+                green: VideoHSLChannelAdjustment(hue: 8, saturation: -12, luminance: -2)
+            ),
+            effects: VideoEffectsSettings(bloom: 38, grain: 12)
+        ),
+
+        // 12. 电影青橙 T&O — modern theatrical teal & orange color separation
+        VideoLookPreset(
+            id: UUID(uuidString: "A0100001-0000-4000-8000-000000000112") ?? UUID(),
+            name: "电影青橙 T&O",
+            isBuiltIn: true,
+            category: "Cinema",
+            summary: "院线级青橙冷暖分离，暗部冷青深邃、肤色与灯光温暖立体",
+            swatchHexes: ["#0F2B36", "#2A8E9E", "#E89456"],
+            primary: PrimaryGradeSettings(
+                contrast: 14,
+                highlights: -12,
+                shadows: -4,
+                saturation: 8
+            ),
+            curves: VideoCurvesSettings(
+                luma: [
+                    VideoCurvePoint(x: 0.0, y: 0.01),
+                    VideoCurvePoint(x: 0.24, y: 0.215),
+                    VideoCurvePoint(x: 0.50, y: 0.505),
+                    VideoCurvePoint(x: 0.78, y: 0.805),
+                    VideoCurvePoint(x: 1.0, y: 0.97),
+                ],
+                red: [
+                    VideoCurvePoint(x: 0.0, y: 0.0),
+                    VideoCurvePoint(x: 0.24, y: 0.21),
+                    VideoCurvePoint(x: 0.74, y: 0.775),
+                    VideoCurvePoint(x: 1.0, y: 1.0),
+                ],
+                blue: [
+                    VideoCurvePoint(x: 0.0, y: 0.03),
+                    VideoCurvePoint(x: 0.26, y: 0.295),
+                    VideoCurvePoint(x: 0.76, y: 0.715),
+                    VideoCurvePoint(x: 1.0, y: 0.955),
+                ]
+            ),
+            hsl: VideoHSLSettings(
+                red: VideoHSLChannelAdjustment(hue: 6, saturation: 8, luminance: -4),
+                orange: VideoHSLChannelAdjustment(hue: -4, saturation: 10, luminance: 4),
+                yellow: VideoHSLChannelAdjustment(hue: -18, saturation: -14, luminance: 0),
+                green: VideoHSLChannelAdjustment(hue: 28, saturation: -20, luminance: -8),
+                aqua: VideoHSLChannelAdjustment(hue: -6, saturation: 16, luminance: -4),
+                blue: VideoHSLChannelAdjustment(hue: -16, saturation: 14, luminance: -8)
             )
         ),
     ]

@@ -178,6 +178,13 @@ struct VideoLibraryView: View {
                             onSetRating: { rating in
                                 workspace.setRating(rating, for: clip)
                             },
+                            hasCopiedGrade: workspace.copiedGrade != nil,
+                            onCopyGrade: {
+                                workspace.copyGrade(from: clip)
+                            },
+                            onPasteGrade: { targets in
+                                workspace.pasteGrade(to: targets)
+                            },
                             contextTargets: {
                                 workspace.contextTargets(for: clip)
                             },
@@ -255,6 +262,9 @@ private struct VideoLibraryCard: View {
     let onSelect: (Bool, Bool) -> Void
     let onDoubleClick: () -> Void
     let onSetRating: (Int) -> Void
+    let hasCopiedGrade: Bool
+    let onCopyGrade: () -> Void
+    let onPasteGrade: ([VideoItem]) -> Void
     let contextTargets: () -> [VideoItem]
     let onRemoveFromLibrary: ([VideoItem]) -> Void
     let onRequestMoveToTrash: ([VideoItem]) -> Void
@@ -294,9 +304,18 @@ private struct VideoLibraryCard: View {
             stopHoverScrub()
         }
         .contextMenu {
+            let targets = contextTargets()
             Button("Open in Develop") {
                 onDoubleClick()
             }
+            Divider()
+            Button("复制调色 (⇧⌘C)") {
+                onCopyGrade()
+            }
+            Button(targets.count > 1 ? "批量粘贴调色到 \(targets.count) 个片段 (⇧⌘V)" : "粘贴调色 (⇧⌘V)") {
+                onPasteGrade(targets)
+            }
+            .disabled(!hasCopiedGrade)
             Divider()
             MediaContextMenuContent(
                 item: clip,

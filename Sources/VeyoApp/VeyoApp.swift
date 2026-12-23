@@ -174,18 +174,32 @@ struct VeyoApp: App {
                 Divider()
 
                 Button("Copy Edit Settings") {
-                    guard !isVideoMode else { return }
-                    appState.copySettings()
+                    if isVideoMode {
+                        appState.videoWorkspace.copyGradeForCurrentContext(inDevelop: appState.activeModule == .develop)
+                    } else {
+                        appState.copySettings()
+                    }
                 }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(isVideoMode || appState.activePhoto == nil)
+                .disabled(
+                    isVideoMode
+                        ? !appState.videoWorkspace.canCopyGradeForCurrentContext(inDevelop: appState.activeModule == .develop)
+                        : appState.activePhoto == nil
+                )
 
                 Button("Paste Edit Settings") {
-                    guard !isVideoMode else { return }
-                    appState.pasteSettings()
+                    if isVideoMode {
+                        appState.videoWorkspace.pasteGradeForCurrentContext(inDevelop: appState.activeModule == .develop)
+                    } else {
+                        appState.pasteSettings()
+                    }
                 }
                 .keyboardShortcut("v", modifiers: [.command, .shift])
-                .disabled(isVideoMode || appState.copiedSettings == nil || appState.targetPhotosForBatchAction.isEmpty)
+                .disabled(
+                    isVideoMode
+                        ? !appState.videoWorkspace.canPasteGradeForCurrentContext(inDevelop: appState.activeModule == .develop)
+                        : (appState.copiedSettings == nil || appState.targetPhotosForBatchAction.isEmpty)
+                )
 
                 Button("Reset All Settings") {
                     if isVideoMode {

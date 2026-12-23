@@ -2698,6 +2698,89 @@ final class VideoWorkspaceState: ObservableObject {
         copiedGrade != nil && (!selectedTimelineClipIDs.isEmpty || activeTimelineClipID != nil)
     }
 
+    func canCopyGradeForCurrentContext(inDevelop: Bool) -> Bool {
+        if inDevelop && canCopySelectedGrade {
+            return true
+        }
+        return activeVideo != nil || !targetVideosForBatchAction.isEmpty
+    }
+
+    func canPasteGradeForCurrentContext(inDevelop: Bool) -> Bool {
+        guard copiedGrade != nil else { return false }
+        if inDevelop && (!selectedTimelineClipIDs.isEmpty || activeTimelineClipID != nil) {
+            return true
+        }
+        return !targetVideosForBatchAction.isEmpty
+    }
+
+    func copyGradeForCurrentContext(inDevelop: Bool) {
+        if inDevelop && canCopySelectedGrade {
+            copySelectedClipGrade()
+            return
+        }
+        guard let source = activeVideo ?? targetVideosForBatchAction.first else { return }
+        copyGrade(from: source)
+    }
+
+    func pasteGradeForCurrentContext(inDevelop: Bool) {
+        if inDevelop && (!selectedTimelineClipIDs.isEmpty || activeTimelineClipID != nil) {
+            pasteGradeToSelectedClips()
+            return
+        }
+        pasteGrade(to: targetVideosForBatchAction)
+    }
+
+    func copyGrade(from video: VideoItem) {
+        copiedGrade = CopiedGrade(
+            grade: video.grade,
+            sourceClipName: video.filename
+        )
+        onStatusToast?("已复制调色：\(video.filename)")
+    }
+
+    func pasteGrade(to targets: [VideoItem]) {
+        guard let copied = copiedGrade, !targets.isEmpty else { return }
+        let targetIDs = Set(targets.map(\.id))
+
+        for item in targets {
+            item.grade = copied.grade
+            if copied.grade.inputSpace.isLog, var meta = item.metadata {
+                let confirmedHint: LogProfileHint = (copied.grade.inputSpace == .appleLog)
+                    ? .appleLogConfirmed
+                    : .canonLog3Confirmed
+                if meta.logProfileHint != confirmedHint {
+                    meta.logProfileHint = confirmedHint
+                    item.metadata = meta
+                }
+            }
+        }
+
+        // Also keep any timeline clips referencing these source videos in sync.
+        var clips = timeline.v1Clips
+        var modifiedTimeline = false
+        for idx in clips.indices where targetIDs.contains(clips[idx].sourceVideoID) {
+            clips[idx].grade = copied.grade
+            modifiedTimeline = true
+        }
+        if modifiedTimeline {
+            pushTimelineUndoSnapshot()
+            timeline.v1Clips = clips
+        }
+
+        if let playing = playingTimelineClip, targetIDs.contains(playing.sourceVideoID) {
+            if activeOutputColorSpace != copied.grade.outputSpace {
+                activeOutputColorSpace = copied.grade.outputSpace
+            }
+            prewarmAndApplyGrade(copied.grade, forClipID: playing.id)
+        } else if let active = activeVideo, targetIDs.contains(active.id) {
+            prewarmAndApplyGrade(for: active)
+        }
+
+        onCatalogDirty?()
+        let countLabel = targets.count == 1 ? targets[0].filename : "\(targets.count) 个视频片段"
+        onStatusToast?("已粘贴调色到 \(countLabel)")
+    }
+
     func copySelectedClipGrade(from clipID: UUID? = nil) {
         let target: TimelineClip? = {
             if let clipID {
