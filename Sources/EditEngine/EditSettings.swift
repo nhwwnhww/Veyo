@@ -1100,6 +1100,52 @@ public enum ExportColorSpace: String, Codable, CaseIterable, Sendable {
     case sRGB, displayP3, adobeRGB
 }
 
+public enum ExportFrameStyle: String, Codable, CaseIterable, Identifiable, Sendable {
+    case none
+    case minimalWhiteEXIF
+    case darkBarEXIF
+    case polaroidWhite
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .none: "无相框"
+        case .minimalWhiteEXIF: "极简白边 EXIF"
+        case .darkBarEXIF: "暗色底栏 EXIF"
+        case .polaroidWhite: "纯白画框"
+        }
+    }
+
+    public var supportsEXIFText: Bool {
+        self == .minimalWhiteEXIF || self == .darkBarEXIF
+    }
+}
+
+public enum ExportAspectFitPreset: String, Codable, CaseIterable, Identifiable, Sendable {
+    case original
+    case xiaohongshu3x4
+    case instagram4x5
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .original: "原图比例"
+        case .xiaohongshu3x4: "小红书 3:4 留白"
+        case .instagram4x5: "Instagram 4:5 留白"
+        }
+    }
+
+    public var targetAspectRatio: CGFloat? {
+        switch self {
+        case .original: nil
+        case .xiaohongshu3x4: 3.0 / 4.0
+        case .instagram4x5: 4.0 / 5.0
+        }
+    }
+}
+
 public struct ExportOptions: Codable, Equatable, Sendable {
     public var format: ExportFormat = .jpeg
     public var quality: Double = 0.9
@@ -1107,6 +1153,10 @@ public struct ExportOptions: Codable, Equatable, Sendable {
     public var longEdge: Int? = nil
     public var includeMetadata: Bool = true
     public var filenameSuffix: String = ""
+    public var frameStyle: ExportFrameStyle = .none
+    public var showEXIFInFrame: Bool = true
+    public var watermarkText: String = ""
+    public var targetAspectFit: ExportAspectFitPreset = .original
 
     public init() {}
 }

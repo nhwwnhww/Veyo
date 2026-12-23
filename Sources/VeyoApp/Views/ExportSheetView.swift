@@ -35,6 +35,7 @@ struct ExportSheetView: View {
     var body: some View {
         let targets = appState.exportTargets
         let estimate = computeEstimate(for: targets, options: effectiveOptions)
+        let previewMetadata = targets.first?.metadata
 
         VStack(alignment: .leading, spacing: 14) {
             HStack {
@@ -53,8 +54,12 @@ struct ExportSheetView: View {
                 .keyboardShortcut(.cancelAction)
             }
 
-            // Quick scenario presets
-            HStack(spacing: 6) {
+            // Quick scenario & social media presets (2x3 grid)
+            LazyVGrid(columns: [
+                GridItem(.flexible(), spacing: 6),
+                GridItem(.flexible(), spacing: 6),
+                GridItem(.flexible(), spacing: 6)
+            ], spacing: 6) {
                 ForEach(ExportScenarioPreset.allCases) { preset in
                     let isSelected = (scenarioPreset == preset)
                     Button {
@@ -101,6 +106,44 @@ struct ExportSheetView: View {
                     TextField("文件名后缀", text: $options.filenameSuffix, prompt: Text("例如 _edit"))
                 }
 
+                Section("EXIF 摄影相框与水印") {
+                    Picker("相框样式", selection: $options.frameStyle) {
+                        ForEach(ExportFrameStyle.allCases) { style in
+                            Text(style.displayName).tag(style)
+                        }
+                    }
+
+                    Picker("社媒画幅适配", selection: $options.targetAspectFit) {
+                        ForEach(ExportAspectFitPreset.allCases) { fit in
+                            Text(fit.displayName).tag(fit)
+                        }
+                    }
+
+                    if options.frameStyle.supportsEXIFText {
+                        Toggle("在底栏显示 EXIF 拍摄参数", isOn: $options.showEXIFInFrame)
+                        if options.showEXIFInFrame {
+                            let camText = previewMetadata?.displayCameraName ?? "Veyo Photography"
+                            let specs = Exporter.formattedEXIFSpecs(from: previewMetadata)
+                            HStack(spacing: 6) {
+                                Image(systemName: "camera.aperture")
+                                    .font(.system(size: 10.5))
+                                    .foregroundColor(DevelopTheme.accent)
+                                Text(specs.isEmpty ? camText : "\(camText)  |  \(specs)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundColor(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
+                            }
+                        }
+                    }
+
+                    TextField(
+                        "自定义水印署名",
+                        text: $options.watermarkText,
+                        prompt: Text(options.frameStyle == .none ? "例如 © Your Name（右下角半透明署名）" : "例如 © Your Name（显示在相框底栏）")
+                    )
+                }
+
                 Section("尺寸与隐私保护") {
                     Toggle("限制长边像素", isOn: $limitLongEdge)
                     if limitLongEdge {
@@ -110,6 +153,7 @@ struct ExportSheetView: View {
                                 .frame(width: 90)
                             Picker("", selection: $longEdgeValue) {
                                 Text("1600 px").tag(1600)
+                                Text("1800 px").tag(1800)
                                 Text("1920 px").tag(1920)
                                 Text("2560 px").tag(2560)
                                 Text("3840 px").tag(3840)
@@ -253,7 +297,7 @@ struct ExportSheetView: View {
             }
         }
         .padding(20)
-        .frame(width: 520)
+        .frame(width: 540)
         .preferredColorScheme(.dark)
     }
 
@@ -303,7 +347,9 @@ struct ExportSheetView: View {
             let dims = Exporter.estimatedOutputDimensions(
                 nativeSize: nativeSize,
                 crop: item.settings.crop,
-                longEdge: options.longEdge
+                longEdge: options.longEdge,
+                frameStyle: options.frameStyle,
+                targetAspectFit: options.targetAspectFit
             )
             if firstDims == nil {
                 firstDims = dims
