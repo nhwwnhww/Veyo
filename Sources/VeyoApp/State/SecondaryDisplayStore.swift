@@ -133,9 +133,12 @@ final class SecondaryDisplayStore: ObservableObject {
     @Published var isBorderlessFillActive: Bool = false
     @Published var availableScreenNames: [String] = []
 
-    private var savedWindowedFrame: NSRect?
-    private var savedStyleMask: NSWindow.StyleMask?
     private var screenObserver: NSObjectProtocol?
+    private var windowObservers: [NSObjectProtocol] = []
+    private weak var observedWindow: NSWindow?
+    private var isFullScreenTransitioning: Bool = false
+    private var pendingMoveScreenAfterExit: NSScreen?
+    private var shouldReenterFullScreenAfterMove: Bool = false
 
     private init() {
         let d = UserDefaults.standard
@@ -166,6 +169,85 @@ final class SecondaryDisplayStore: ObservableObject {
         NSScreen.screens.count > 1
     }
 
+    /// Binds native macOS Full Screen notifications to keep `isBorderlessFillActive`
+    /// synchronized without mutating SwiftUI's managed `NSWindow.styleMask`.
+    func bindWindow(_ window: NSWindow) {
+        guard observedWindow !== window else { return }
+        unbindWindowObservers()
+        observedWindow = window
+        window.collectionBehavior.insert(.fullScreenPrimary)
+        isBorderlessFillActive = window.styleMask.contains(.fullScreen)
+        isFullScreenTransitioning = false
+
+        let center = NotificationCenter.default
+        windowObservers.append(
+            center.addObserver(
+                forName: NSWindow.willEnterFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isFullScreenTransitioning = true
+                }
+            }
+        )
+        windowObservers.append(
+            center.addObserver(
+                forName: NSWindow.didEnterFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isFullScreenTransitioning = false
+                    self?.isBorderlessFillActive = true
+                }
+            }
+        )
+        windowObservers.append(
+            center.addObserver(
+                forName: NSWindow.willExitFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.isFullScreenTransitioning = true
+                }
+            }
+        )
+        windowObservers.append(
+            center.addObserver(
+                forName: NSWindow.didExitFullScreenNotification,
+                object: window,
+                queue: .main
+            ) { [weak self, weak window] _ in
+                Task { @MainActor [weak self, weak window] in
+                    guard let self else { return }
+                    self.isFullScreenTransitioning = false
+                    self.isBorderlessFillActive = false
+                    if let target = self.pendingMoveScreenAfterExit, let window {
+                        let reenter = self.shouldReenterFullScreenAfterMove
+                        self.pendingMoveScreenAfterExit = nil
+                        self.shouldReenterFullScreenAfterMove = false
+                        self.positionWindow(window, centeredOn: target, animate: false)
+                        if reenter {
+                            DispatchQueue.main.async { [weak window] in
+                                window?.toggleFullScreen(nil)
+                            }
+                        }
+                    }
+                }
+            }
+        )
+    }
+
+    private func unbindWindowObservers() {
+        for token in windowObservers {
+            NotificationCenter.default.removeObserver(token)
+        }
+        windowObservers.removeAll()
+        observedWindow = nil
+    }
+
     func resolveTargetScreen(excluding mainWindowScreen: NSScreen?) -> NSScreen? {
         let screens = NSScreen.screens
         guard !screens.isEmpty else { return nil }
@@ -184,57 +266,60 @@ final class SecondaryDisplayStore: ObservableObject {
 
     func moveWindow(_ window: NSWindow, toPreferredScreenExcluding mainScreen: NSScreen?) {
         guard let target = resolveTargetScreen(excluding: mainScreen) else { return }
-        if isBorderlessFillActive {
-            applyBorderlessFill(true, to: window, on: target)
+        if window.styleMask.contains(.fullScreen) {
+            guard window.screen != target, !isFullScreenTransitioning else { return }
+            pendingMoveScreenAfterExit = target
+            shouldReenterFullScreenAfterMove = true
+            window.toggleFullScreen(nil)
         } else {
-            let visible = target.visibleFrame
-            let targetW = min(max(960, visible.width * 0.84), visible.width)
-            let targetH = min(max(620, visible.height * 0.84), visible.height)
-            let origin = CGPoint(
-                x: visible.midX - targetW * 0.5,
-                y: visible.midY - targetH * 0.5
-            )
-            window.setFrame(NSRect(origin: origin, size: CGSize(width: targetW, height: targetH)), display: true, animate: true)
+            positionWindow(window, centeredOn: target, animate: true)
         }
     }
 
     func toggleBorderlessFill(for window: NSWindow?, excluding mainScreen: NSScreen?) {
-        guard let window else { return }
-        let target = resolveTargetScreen(excluding: mainScreen) ?? window.screen ?? NSScreen.main
-        applyBorderlessFill(!isBorderlessFillActive, to: window, on: target)
-    }
+        guard let window, !isFullScreenTransitioning else { return }
+        bindWindow(window)
 
-    func applyBorderlessFill(_ enable: Bool, to window: NSWindow, on screen: NSScreen?) {
-        if enable {
-            if !isBorderlessFillActive {
-                savedWindowedFrame = window.frame
-                savedStyleMask = window.styleMask
-            }
-            let targetScreen = screen ?? window.screen ?? NSScreen.main
-            guard let frame = targetScreen?.frame else { return }
-            window.styleMask = [.borderless]
-            window.level = .floating
-            window.isOpaque = true
-            window.hasShadow = false
-            window.setFrame(frame, display: true, animate: false)
+        if window.styleMask.contains(.fullScreen) {
+            pendingMoveScreenAfterExit = nil
+            shouldReenterFullScreenAfterMove = false
+            window.toggleFullScreen(nil)
+            return
+        }
+
+        // Move onto the target screen first so macOS Full Screen occupies that exact display.
+        if let target = resolveTargetScreen(excluding: mainScreen), window.screen != target {
+            positionWindow(window, centeredOn: target, animate: false)
             window.makeKeyAndOrderFront(nil)
-            isBorderlessFillActive = true
-        } else {
-            window.level = .normal
-            window.hasShadow = true
-            window.styleMask = savedStyleMask ?? [.titled, .closable, .miniaturizable, .resizable]
-            if let saved = savedWindowedFrame {
-                window.setFrame(saved, display: true, animate: true)
+            DispatchQueue.main.async { [weak window] in
+                guard let window, !window.styleMask.contains(.fullScreen) else { return }
+                window.toggleFullScreen(nil)
             }
-            isBorderlessFillActive = false
+        } else {
+            window.makeKeyAndOrderFront(nil)
+            window.toggleFullScreen(nil)
         }
     }
 
     func resetBorderlessStateIfNeeded(for window: NSWindow?) {
-        if isBorderlessFillActive, let window {
-            applyBorderlessFill(false, to: window, on: window.screen)
+        pendingMoveScreenAfterExit = nil
+        shouldReenterFullScreenAfterMove = false
+        isFullScreenTransitioning = false
+        if let window {
+            isBorderlessFillActive = window.styleMask.contains(.fullScreen)
         } else {
             isBorderlessFillActive = false
         }
+    }
+
+    private func positionWindow(_ window: NSWindow, centeredOn target: NSScreen, animate: Bool) {
+        let visible = target.visibleFrame
+        let targetW = min(max(960, visible.width * 0.84), visible.width)
+        let targetH = min(max(620, visible.height * 0.84), visible.height)
+        let origin = CGPoint(
+            x: visible.midX - targetW * 0.5,
+            y: visible.midY - targetH * 0.5
+        )
+        window.setFrame(NSRect(origin: origin, size: CGSize(width: targetW, height: targetH)), display: true, animate: animate)
     }
 }

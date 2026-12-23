@@ -52,6 +52,7 @@ struct SecondaryDisplayWindowView: View {
                 hostedWindow = window
                 window.appearance = NSAppearance(named: .darkAqua)
                 window.backgroundColor = NSColor(store.background.swiftUIColor)
+                store.bindWindow(window)
                 if !didPerformInitialPlacement {
                     didPerformInitialPlacement = true
                     let mainWindowScreen = NSApp.windows
@@ -383,7 +384,8 @@ struct SecondaryDisplayWindowView: View {
             RoundedRectangle(cornerRadius: 9)
                 .stroke(Color.white.opacity(0.14), lineWidth: 0.75)
         )
-        .padding(.horizontal, 16)
+        .padding(.leading, store.isBorderlessFillActive ? 16 : 82)
+        .padding(.trailing, 16)
         .padding(.top, 10)
     }
 
