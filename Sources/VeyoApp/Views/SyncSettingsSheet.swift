@@ -36,6 +36,7 @@ struct SyncSettingsSheet: View {
                 Toggle("Lens Correction & Effects", isOn: $options.opticsAndEffects)
                 Toggle("Crop & Rotate", isOn: $options.crop)
                 Toggle("AI Masks", isOn: $options.masks)
+                Toggle("AI Face & Body Liquify (auto-match per photo)", isOn: $options.liquifyAI)
             }
             .toggleStyle(.checkbox)
             .font(.system(size: 12))
@@ -54,7 +55,8 @@ struct SyncSettingsSheet: View {
                         detail: true,
                         opticsAndEffects: true,
                         crop: true,
-                        masks: true
+                        masks: true,
+                        liquifyAI: true
                     )
                 }
                 .buttonStyle(.bordered)
@@ -70,7 +72,8 @@ struct SyncSettingsSheet: View {
                         detail: false,
                         opticsAndEffects: false,
                         crop: false,
-                        masks: false
+                        masks: false,
+                        liquifyAI: false
                     )
                 }
                 .buttonStyle(.bordered)

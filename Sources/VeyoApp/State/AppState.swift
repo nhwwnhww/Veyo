@@ -5212,6 +5212,119 @@ final class AppState: ObservableObject {
             objectWillChange.send()
             scheduleCatalogSave()
         }
+
+        let faceTemplate = options.liquifyAI && source.settings.liquify.hasActiveFaceAdjustments
+            ? source.settings.liquify.primaryFaceSliderTemplate
+            : nil
+        let bodyTemplate = options.liquifyAI && source.settings.liquify.hasActiveBodyAdjustments
+            ? source.settings.liquify.primaryBodySliderTemplate
+            : nil
+
+        if faceTemplate != nil || bodyTemplate != nil {
+            let targetsNeedingAnchors = targets.filter { target in
+                guard !target.isMissing else { return false }
+                let needsFace = (faceTemplate != nil) && target.settings.liquify.faceAdjustments.isEmpty
+                let needsBody = (bodyTemplate != nil) && target.settings.liquify.bodyAdjustments.isEmpty
+                return needsFace || needsBody
+            }
+
+            if !targetsNeedingAnchors.isEmpty {
+                let sourceEnabled = source.settings.liquify.isEnabled
+                let sourceProtectBG = source.settings.liquify.protectBackground
+                showToast("已同步基础参数，正在为 \(targetsNeedingAnchors.count) 张照片自动识别人脸/体态…")
+                Task { [weak self] in
+                    guard let self else { return }
+                    var matchedCount = 0
+                    for target in targetsNeedingAnchors {
+                        guard !Task.isCancelled else { break }
+                        guard let pipeline = await self.ensureSourceLoaded(for: target) else { continue }
+                        var baseSettings = target.settings
+                        baseSettings.liquify = .default
+                        let existingFaces = target.settings.liquify.faceAdjustments
+                        let existingBodies = target.settings.liquify.bodyAdjustments
+                        let needFace = faceTemplate != nil && existingFaces.isEmpty
+                        let needBody = bodyTemplate != nil && existingBodies.isEmpty
+
+                        let detected: ([PhotoLiquifyFaceAdjustment], [PhotoLiquifyBodyAdjustment])? =
+                            await Task.detached(priority: .userInitiated) {
+                                guard let ci = try? pipeline.renderForDisplay(
+                                    baseSettings,
+                                    quality: .preview(maxPixelSize: 1280),
+                                    includeCrop: true,
+                                    overlays: .init(),
+                                    interactive: false
+                                ),
+                                      let cg = RenderContext.shared.makeCGImage(ci) else {
+                                    return nil
+                                }
+                                var faces = existingFaces
+                                if needFace {
+                                    let detectedFaces = PhotoLiquifyFaceAnchorDetector().detectFaces(
+                                        in: cg,
+                                        existingAdjustments: existingFaces
+                                    )
+                                    faces = detectedFaces.map(\.adjustment)
+                                }
+                                var bodies = existingBodies
+                                if needBody {
+                                    let mask = PhotoLiquifyPersonMaskGenerator().generateMask(from: cg, gridSize: 224)
+                                    let detectedBodies = PhotoLiquifyBodyAnchorDetector().detectBodies(
+                                        in: cg,
+                                        personMask: mask,
+                                        maskGridSize: 224,
+                                        existingAdjustments: existingBodies
+                                    )
+                                    bodies = detectedBodies.map(\.adjustment)
+                                }
+                                return (faces, bodies)
+                            }.value
+
+                        guard let (detectedFaces, detectedBodies) = detected else { continue }
+                        var updated = target.settings
+                        updated.liquify.isEnabled = sourceEnabled
+                        updated.liquify.protectBackground = sourceProtectBG
+
+                        var appliedAny = false
+                        if let fTpl = faceTemplate, !detectedFaces.isEmpty {
+                            var adjustedFaces = detectedFaces
+                            for idx in adjustedFaces.indices {
+                                adjustedFaces[idx].applySliders(from: fTpl)
+                            }
+                            updated.liquify.faceAdjustments = adjustedFaces
+                            appliedAny = true
+                        }
+                        if let bTpl = bodyTemplate, !detectedBodies.isEmpty {
+                            var adjustedBodies = detectedBodies
+                            for idx in adjustedBodies.indices {
+                                adjustedBodies[idx].applySliders(from: bTpl)
+                            }
+                            updated.liquify.bodyAdjustments = adjustedBodies
+                            appliedAny = true
+                        }
+
+                        if appliedAny && updated != target.settings {
+                            target.settings = updated
+                            target.recordHistory(label: "Sync AI Liquify", newSettings: updated)
+                            self.scheduleSidecarSave(for: target)
+                            matchedCount += 1
+                            if self.activePhotoID == target.id && self.activeModule == .develop {
+                                self.scheduleRender(immediatePreview: true)
+                            }
+                        }
+                    }
+
+                    if matchedCount > 0 {
+                        self.objectWillChange.send()
+                        self.scheduleCatalogSave()
+                        self.showToast("已为 \(matchedCount)/\(targetsNeedingAnchors.count) 张照片同步 AI 美颜与美体参数")
+                    } else {
+                        self.showToast("批量同步完成（目标照片未检测到人脸/体态）")
+                    }
+                }
+                return
+            }
+        }
+
         showToast("Synced settings to \(targets.count) photo\(targets.count == 1 ? "" : "s")")
     }
 

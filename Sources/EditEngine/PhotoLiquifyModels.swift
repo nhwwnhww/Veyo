@@ -165,6 +165,14 @@ public struct PhotoLiquifyFaceAdjustment: Identifiable, Codable, Hashable, Senda
         slimNose = 0
         smallFace = 0
     }
+
+    public mutating func applySliders(from other: PhotoLiquifyFaceAdjustment) {
+        slimFace = other.slimFace
+        jawline = other.jawline
+        eyeEnlarge = other.eyeEnlarge
+        slimNose = other.slimNose
+        smallFace = other.smallFace
+    }
 }
 
 /// Non-destructive AI Auto Body Liquify parameters bound to Vision-detected human body pose joints.
@@ -295,6 +303,13 @@ public struct PhotoLiquifyBodyAdjustment: Identifiable, Codable, Hashable, Senda
         elongateLegs = 0
         smallHead = 0
     }
+
+    public mutating func applySliders(from other: PhotoLiquifyBodyAdjustment) {
+        slimWaist = other.slimWaist
+        slimLegs = other.slimLegs
+        elongateLegs = other.elongateLegs
+        smallHead = other.smallHead
+    }
 }
 
 public struct PhotoLiquifySettings: Codable, Hashable, Sendable {
@@ -344,6 +359,16 @@ public struct PhotoLiquifySettings: Codable, Hashable, Sendable {
 
     public var hasActiveBodyAdjustments: Bool {
         bodyAdjustments.contains { !$0.isDefault }
+    }
+
+    /// Primary face adjustment used as slider template when batch-syncing AI beauty across photos.
+    public var primaryFaceSliderTemplate: PhotoLiquifyFaceAdjustment? {
+        faceAdjustments.first(where: { !$0.isDefault }) ?? faceAdjustments.first
+    }
+
+    /// Primary body adjustment used as slider template when batch-syncing AI body shaping across photos.
+    public var primaryBodySliderTemplate: PhotoLiquifyBodyAdjustment? {
+        bodyAdjustments.first(where: { !$0.isDefault }) ?? bodyAdjustments.first
     }
 
     public var isDefault: Bool {

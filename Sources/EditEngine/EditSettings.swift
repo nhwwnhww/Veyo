@@ -1121,6 +1121,7 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
     public var opticsAndEffects: Bool = true
     public var crop: Bool = false
     public var masks: Bool = false
+    public var liquifyAI: Bool = false
 
     public init(
         whiteBalance: Bool = true,
@@ -1131,7 +1132,8 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
         detail: Bool = true,
         opticsAndEffects: Bool = true,
         crop: Bool = false,
-        masks: Bool = false
+        masks: Bool = false,
+        liquifyAI: Bool = false
     ) {
         self.whiteBalance = whiteBalance
         self.basicTone = basicTone
@@ -1142,10 +1144,11 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
         self.opticsAndEffects = opticsAndEffects
         self.crop = crop
         self.masks = masks
+        self.liquifyAI = liquifyAI
     }
 
     public var hasAnySelected: Bool {
-        whiteBalance || basicTone || toneCurve || hsl || colorGrading || detail || opticsAndEffects || crop || masks
+        whiteBalance || basicTone || toneCurve || hsl || colorGrading || detail || opticsAndEffects || crop || masks || liquifyAI
     }
 
     public func applying(from source: EditSettings, to target: EditSettings) -> EditSettings {
@@ -1196,6 +1199,20 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
         }
         if masks {
             result.masks = source.masks
+        }
+        if liquifyAI {
+            result.liquify.isEnabled = source.liquify.isEnabled
+            result.liquify.protectBackground = source.liquify.protectBackground
+            if let faceTemplate = source.liquify.primaryFaceSliderTemplate {
+                for idx in result.liquify.faceAdjustments.indices {
+                    result.liquify.faceAdjustments[idx].applySliders(from: faceTemplate)
+                }
+            }
+            if let bodyTemplate = source.liquify.primaryBodySliderTemplate {
+                for idx in result.liquify.bodyAdjustments.indices {
+                    result.liquify.bodyAdjustments[idx].applySliders(from: bodyTemplate)
+                }
+            }
         }
         return result
     }
