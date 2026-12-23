@@ -41,8 +41,10 @@
 		8D24560ACF38EAD5FEE21074 /* VideoTextLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92294906E11CF2893EA0B85B /* VideoTextLibraryView.swift */; };
 		8DEF6AE6AECC9BC3BF92138A /* DevelopView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 72062934AD97A86CEF11E030 /* DevelopView.swift */; };
 		8EAA66E5DAC5772E5BBB1903 /* MetalCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */; };
+		955E586B2E4551B132FAF41C /* KeyboardShortcutStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8F3D473C012DAB9F7A0C9055 /* KeyboardShortcutStore.swift */; };
 		95F8A33AABCA88F77D972C6F /* KeyboardHandler.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF1F3C1E1A7F1A5FFDFAF0E3 /* KeyboardHandler.swift */; };
 		96A1D6CEE920EE86303EFB70 /* VideoTransitionInspectorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 12F459B5D1F6A9F2AF6691C6 /* VideoTransitionInspectorView.swift */; };
+		97A2243EB9A1D537F2F4E282 /* ShortcutsGuideWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3E8D411E860388F95240DE3 /* ShortcutsGuideWindowView.swift */; };
 		A2C09FBEDA4CB38DA10B9BD9 /* VolumeMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A33677D91F4B95DB0B2B296 /* VolumeMonitor.swift */; };
 		A2EFF44B4A2A370AB4EB08CF /* LibrarySharedComponents.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81F953F1DB19E177F7F3B5A8 /* LibrarySharedComponents.swift */; };
 		A36292D0E2DFE3AD3BB7A4CC /* VideoWaveformView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 760D59FB70C8C5A17C5F7350 /* VideoWaveformView.swift */; };
@@ -106,6 +108,7 @@
 		7DFCC19B427C8424A4EA88E6 /* PhotoItem.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoItem.swift; sourceTree = "<group>"; };
 		81F953F1DB19E177F7F3B5A8 /* LibrarySharedComponents.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySharedComponents.swift; sourceTree = "<group>"; };
 		8482FF984730537466CEE43A /* VideoTextTrackRowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTextTrackRowView.swift; sourceTree = "<group>"; };
+		8F3D473C012DAB9F7A0C9055 /* KeyboardShortcutStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyboardShortcutStore.swift; sourceTree = "<group>"; };
 		9075718D9D77BB62D7F221F4 /* MusicLibraryManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLibraryManager.swift; sourceTree = "<group>"; };
 		92294906E11CF2893EA0B85B /* VideoTextLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTextLibraryView.swift; sourceTree = "<group>"; };
 		94F3821D6E4BA26C6EEFD644 /* veyo */ = {isa = PBXFileReference; lastKnownFileType = folder; name = veyo; path = .; sourceTree = SOURCE_ROOT; };
@@ -120,6 +123,7 @@
 		B5E5C047C946A4CA0D0EB82D /* VideoTextInspectorView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoTextInspectorView.swift; sourceTree = "<group>"; };
 		BB42682612BDF7F0615D1508 /* MetalSurfaceHost.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalSurfaceHost.swift; sourceTree = "<group>"; };
 		C27DEA3F3B4317396724514A /* VideoLookPresetsSectionView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoLookPresetsSectionView.swift; sourceTree = "<group>"; };
+		C3E8D411E860388F95240DE3 /* ShortcutsGuideWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShortcutsGuideWindowView.swift; sourceTree = "<group>"; };
 		C4515CF87E195FA6F81E8DA3 /* VideoSmartTemplatesBinView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoSmartTemplatesBinView.swift; sourceTree = "<group>"; };
 		C4FEA35D63FD01244FCB2FB8 /* Veyo.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Veyo.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		CDADB14EA26183B67BCB2683 /* ProjectsHomeView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectsHomeView.swift; sourceTree = "<group>"; };
@@ -188,6 +192,7 @@
 				51BC0A37C7AA21F004DFA146 /* LibraryView.swift */,
 				4AB70F74B02956F6ECD25C3A /* MetalCanvasView.swift */,
 				CDADB14EA26183B67BCB2683 /* ProjectsHomeView.swift */,
+				C3E8D411E860388F95240DE3 /* ShortcutsGuideWindowView.swift */,
 				E0AA74878A0EF1BA2B19D7C6 /* SmartEnhanceSheetView.swift */,
 				ED4663633013608ADED7EDC2 /* SmartPhotoFilterSheet.swift */,
 				5E839EF002655CB1ADA42C37 /* SyncSettingsSheet.swift */,
@@ -258,6 +263,7 @@
 			isa = PBXGroup;
 			children = (
 				B59952C19634B87877D7F9D1 /* AppState.swift */,
+				8F3D473C012DAB9F7A0C9055 /* KeyboardShortcutStore.swift */,
 				9A56BA7597682C909D1A0B98 /* LANSyncManager.swift */,
 				9075718D9D77BB62D7F221F4 /* MusicLibraryManager.swift */,
 				0BBE7503A28620EA91B2F495 /* VideoWorkspaceState.swift */,
@@ -406,6 +412,7 @@
 				1725E3E9F6AD0972F0430C3A /* FilmstripView.swift in Sources */,
 				6EC6E4C76CCDAA466A8B5078 /* HandoffImportSheet.swift in Sources */,
 				95F8A33AABCA88F77D972C6F /* KeyboardHandler.swift in Sources */,
+				955E586B2E4551B132FAF41C /* KeyboardShortcutStore.swift in Sources */,
 				E2FF86177073976FDED64F19 /* LANSyncManager.swift in Sources */,
 				40BD93B8FF4C6B3C8EAF8339 /* LANSyncSheet.swift in Sources */,
 				A57F69870F8F4313A66B9B07 /* LaunchSplashCardView.swift in Sources */,
@@ -419,6 +426,7 @@
 				775C78C69978455B964CD162 /* PhotoItem.swift in Sources */,
 				CA9645BB6E1C5342662D7417 /* ProjectsHomeView.swift in Sources */,
 				FBAF7CE840D3D059B02A2297 /* ResizableDivider.swift in Sources */,
+				97A2243EB9A1D537F2F4E282 /* ShortcutsGuideWindowView.swift in Sources */,
 				D3698519FFD08F6C86DADFBB /* SmartEnhanceSheetView.swift in Sources */,
 				24724D238085F2CA95BDEA0D /* SmartPhotoFilterSheet.swift in Sources */,
 				4E976265DF8EC40B720B1034 /* SyncSettingsSheet.swift in Sources */,

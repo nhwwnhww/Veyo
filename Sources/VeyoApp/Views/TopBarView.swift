@@ -4,6 +4,7 @@ import SwiftUI
 
 struct TopBarView: View {
     @ObservedObject var appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         HStack(spacing: 16) {
@@ -232,6 +233,20 @@ struct TopBarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("打开统一资源中心（音乐库 / 云端特效与 LUTs / 预设库）")
+
+                Button {
+                    openWindow(id: KeyboardShortcutStore.windowID)
+                } label: {
+                    Image(systemName: "keyboard")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(DevelopTheme.surfaceSlate)
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .cornerRadius(5)
+                }
+                .buttonStyle(.plain)
+                .help("打开操作指南与快捷键自定义窗口 (⌘/)")
 
                 if appState.mediaMode == .photo || appState.activeModule == .library {
                     Button {

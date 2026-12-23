@@ -28,6 +28,7 @@ final class VeyoAppDelegate: NSObject, NSApplicationDelegate {
 struct VeyoApp: App {
     @NSApplicationDelegateAdaptor(VeyoAppDelegate.self) private var appDelegate
     @StateObject private var appState = AppState()
+    @Environment(\.openWindow) private var openWindow
 
     init() {
         NSApplication.shared.setActivationPolicy(.regular)
@@ -402,6 +403,18 @@ struct VeyoApp: App {
                     .disabled(!appState.videoWorkspace.hasRejectedVideos)
                 }
             }
+
+            CommandGroup(replacing: .help) {
+                Button("操作指南与快捷键自定义…") {
+                    openWindow(id: KeyboardShortcutStore.windowID)
+                }
+                .keyboardShortcut("/", modifiers: [.command])
+            }
         }
+
+        Window("操作指南与快捷键自定义", id: KeyboardShortcutStore.windowID) {
+            ShortcutsGuideWindowView()
+        }
+        .defaultSize(width: 860, height: 640)
     }
 }

@@ -84,17 +84,27 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
         }
 
         private func handleKeyUp(_ event: NSEvent) -> Bool {
-            guard appState.mediaMode == .photo,
-                  isHoldingBeforeAfter,
-                  let chars = event.charactersIgnoringModifiers,
-                  chars == "\\" else {
+            guard appState.mediaMode == .photo, isHoldingBeforeAfter else {
                 return false
             }
+            let combo = KeyboardShortcutStore.shared.combo(for: .photoBeforeAfter)
+            let keyMatches: Bool
+            if let expectedCode = combo.keyCode {
+                keyMatches = event.keyCode == expectedCode
+            } else {
+                keyMatches = event.charactersIgnoringModifiers?.lowercased() == combo.key
+            }
+            guard keyMatches else { return false }
             releaseHeldBeforeAfterIfNeeded()
             return true
         }
 
         private func handleKeyDown(_ event: NSEvent) -> Bool {
+            // Ignore keystrokes while recording a custom shortcut or interacting with the Shortcuts window.
+            if KeyboardShortcutStore.shared.isRecordingShortcut ||
+                NSApp.keyWindow?.title == "操作指南与快捷键自定义" {
+                return false
+            }
             // Do not intercept while a modal sheet/dialog is open or while typing in any text field.
             if appState.isExportSheetPresented ||
                 appState.isDeleteConfirmationPresented ||
@@ -171,7 +181,142 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
 
         private func handleVideoKeyDown(_ event: NSEvent, mods: NSEvent.ModifierFlags, hasShift: Bool) -> Bool {
             let workspace = appState.videoWorkspace
+            let shortcuts = KeyboardShortcutStore.shared
 
+            // 1. Customizable global & video shortcuts (checked first so custom modifier combos work)
+            if shortcuts.matches(event, action: .switchToLibrary) {
+                appState.setModule(.library)
+                return true
+            }
+            if shortcuts.matches(event, action: .switchToDevelop) {
+                appState.setModule(.develop)
+                return true
+            }
+            if shortcuts.matches(event, action: .toggleSidebars) {
+                if appState.activeModule == .develop {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        appState.areSidebarsHidden.toggle()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .toggleFullscreen) {
+                if appState.activeModule == .develop {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        appState.isFullscreenPreview.toggle()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .videoSplitClip) {
+                if appState.activeModule == .develop {
+                    if !event.isARepeat {
+                        workspace.splitTimelineClipAtPlayhead()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .videoToggleMuteAudio) {
+                if appState.activeModule == .develop {
+                    if !event.isARepeat {
+                        workspace.toggleMuteSelectedAudioClips()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .videoClearInOut) {
+                if appState.activeModule == .develop {
+                    if !event.isARepeat {
+                        workspace.handleTransport(.clearInOut)
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .videoBeforeAfter) {
+                if appState.activeModule == .develop && workspace.developTab != .export {
+                    if !event.isARepeat {
+                        workspace.toggleBeforeAfter()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .videoPlayPause) {
+                if !event.isARepeat {
+                    switch appState.activeModule {
+                    case .library:
+                        if let active = workspace.activeVideo {
+                            workspace.openInDevelop(active)
+                        }
+                    case .develop:
+                        workspace.handleTransport(.togglePlayPause)
+                    }
+                }
+                return true
+            }
+            if shortcuts.matches(event, action: .videoToggleCrop) {
+                if appState.activeModule == .develop && workspace.developTab == .edit {
+                    if !event.isARepeat {
+                        workspace.toggleCropEditing()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .videoShuttleReverse) {
+                guard appState.activeModule == .develop else { return false }
+                if !event.isARepeat {
+                    workspace.handleTransport(.shuttleReverse)
+                }
+                return true
+            }
+            if shortcuts.matches(event, action: .videoShuttlePause) {
+                guard appState.activeModule == .develop else { return false }
+                if !event.isARepeat {
+                    workspace.handleTransport(.pause)
+                }
+                return true
+            }
+            if shortcuts.matches(event, action: .videoShuttleForward) {
+                guard appState.activeModule == .develop else { return false }
+                if !event.isARepeat {
+                    workspace.handleTransport(.shuttleForward)
+                }
+                return true
+            }
+            if shortcuts.matches(event, action: .videoMarkIn) {
+                guard appState.activeModule == .develop else { return false }
+                if !event.isARepeat {
+                    workspace.handleTransport(.markIn)
+                }
+                return true
+            }
+            if shortcuts.matches(event, action: .videoMarkOut) {
+                guard appState.activeModule == .develop else { return false }
+                if !event.isARepeat {
+                    workspace.handleTransport(.markOut)
+                }
+                return true
+            }
+            if shortcuts.matches(event, action: .videoPickFlag) {
+                workspace.setFlag(.pick)
+                return true
+            }
+            if shortcuts.matches(event, action: .videoRejectFlag) {
+                workspace.setFlag(.reject)
+                return true
+            }
+            if shortcuts.matches(event, action: .videoUnflag) {
+                workspace.setFlag(.none)
+                return true
+            }
+
+            // 2. Fixed system / timeline shortcuts
             if (mods == [.command] || mods == [.control]),
                let chars = event.charactersIgnoringModifiers?.lowercased(),
                chars == "z",
@@ -188,26 +333,12 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
 
             if mods == [.command] && !hasShift,
                let chars = event.charactersIgnoringModifiers?.lowercased(),
+               chars == "c",
                appState.activeModule == .develop {
-                switch chars {
-                case "b":
-                    if !event.isARepeat {
-                        workspace.splitTimelineClipAtPlayhead()
-                    }
-                    return true
-                case "c":
-                    if !event.isARepeat {
-                        workspace.copySelectedClipGrade()
-                    }
-                    return true
-                case "m":
-                    if !event.isARepeat {
-                        workspace.toggleMuteSelectedAudioClips()
-                    }
-                    return true
-                default:
-                    break
+                if !event.isARepeat {
+                    workspace.copySelectedClipGrade()
                 }
+                return true
             }
 
             if mods == [.command, .option] && !hasShift,
@@ -233,28 +364,9 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                 }
             }
 
-            if mods == [.option] {
-                if appState.activeModule == .develop,
-                   event.charactersIgnoringModifiers?.lowercased() == "x" {
-                    if !event.isARepeat {
-                        workspace.handleTransport(.clearInOut)
-                    }
-                    return true
-                }
-                return false
-            }
-
             guard mods.isEmpty else { return false }
 
             switch event.keyCode {
-            case 48: // Tab: toggle sidebars in Develop
-                if appState.activeModule == .develop {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        appState.areSidebarsHidden.toggle()
-                    }
-                    return true
-                }
-                return false
             case 36, 76: // Return / Enter: confirm Crop editing when active
                 if appState.activeModule == .develop && workspace.isEditingCrop {
                     if !event.isARepeat {
@@ -282,26 +394,6 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     return true
                 }
                 return false
-            case 42: // Backslash (`\`): Before / After bypass toggle in Edit / Color
-                if appState.activeModule == .develop && workspace.developTab != .export {
-                    if !event.isARepeat {
-                        workspace.toggleBeforeAfter()
-                    }
-                    return true
-                }
-                return false
-            case 49: // Space (ignore key repeat)
-                if !event.isARepeat {
-                    switch appState.activeModule {
-                    case .library:
-                        if let active = workspace.activeVideo {
-                            workspace.openInDevelop(active)
-                        }
-                    case .develop:
-                        workspace.handleTransport(.togglePlayPause)
-                    }
-                }
-                return true
             case 123: // Left arrow (key repeat allowed for frame-step)
                 switch appState.activeModule {
                 case .library:
@@ -327,13 +419,38 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
             }
 
             switch chars {
-            case "g":
+            case "0", "1", "2", "3", "4", "5":
+                if let rating = Int(chars) {
+                    workspace.setRating(rating)
+                }
+                return true
+            default:
+                return false
+            }
+        }
+
+        private func handlePhotoKeyDown(_ event: NSEvent, mods: NSEvent.ModifierFlags, hasShift: Bool) -> Bool {
+            let shortcuts = KeyboardShortcutStore.shared
+
+            // 1. Customizable global & photo shortcuts
+            if shortcuts.matches(event, action: .switchToLibrary) {
                 appState.setModule(.library)
                 return true
-            case "d":
+            }
+            if shortcuts.matches(event, action: .switchToDevelop) {
                 appState.setModule(.develop)
                 return true
-            case "f":
+            }
+            if shortcuts.matches(event, action: .toggleSidebars) {
+                if appState.activeModule == .develop {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        appState.areSidebarsHidden.toggle()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .toggleFullscreen) {
                 if appState.activeModule == .develop {
                     withAnimation(.easeInOut(duration: 0.15)) {
                         appState.isFullscreenPreview.toggle()
@@ -341,72 +458,73 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
                     return true
                 }
                 return false
-            case "c":
-                if appState.activeModule == .develop && workspace.developTab == .edit && !hasShift {
-                    if !event.isARepeat {
-                        workspace.toggleCropEditing()
+            }
+            if shortcuts.matches(event, action: .photoBeforeAfter) {
+                if appState.activeModule == .develop {
+                    if !event.isARepeat && !isHoldingBeforeAfter {
+                        priorBeforeAfterState = appState.showBeforeAfter
+                        isHoldingBeforeAfter = true
+                        appState.showBeforeAfter = true
                     }
                     return true
                 }
-                return false
-            case "j":
-                guard appState.activeModule == .develop else { return false }
-                if !event.isARepeat {
-                    workspace.handleTransport(.shuttleReverse)
-                }
-                return true
-            case "k":
-                guard appState.activeModule == .develop else { return false }
-                if !event.isARepeat {
-                    workspace.handleTransport(.pause)
-                }
-                return true
-            case "l":
-                guard appState.activeModule == .develop else { return false }
-                if !event.isARepeat {
-                    workspace.handleTransport(.shuttleForward)
-                }
-                return true
-            case "i":
-                guard appState.activeModule == .develop && !hasShift else { return false }
-                if !event.isARepeat {
-                    workspace.handleTransport(.markIn)
-                }
-                return true
-            case "o":
-                guard appState.activeModule == .develop && !hasShift else { return false }
-                if !event.isARepeat {
-                    workspace.handleTransport(.markOut)
-                }
-                return true
-            case "0", "1", "2", "3", "4", "5":
-                if let rating = Int(chars) {
-                    workspace.setRating(rating)
-                }
-                return true
-            case "p":
-                workspace.setFlag(.pick)
-                return true
-            case "x":
-                workspace.setFlag(.reject)
-                return true
-            case "u":
-                workspace.setFlag(.none)
-                return true
-            case "\\":
-                if appState.activeModule == .develop && workspace.developTab != .export {
-                    if !event.isARepeat {
-                        workspace.toggleBeforeAfter()
-                    }
-                    return true
-                }
-                return false
-            default:
                 return false
             }
-        }
+            if shortcuts.matches(event, action: .photoToggleFit100) {
+                if appState.activeModule == .develop && !appState.isCropToolActive {
+                    appState.toggleFitOr100()
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .photoToggleClipping) {
+                if appState.activeModule == .develop {
+                    appState.toggleClippingOverlay()
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .photoToggleMasking) {
+                if appState.activeModule == .develop {
+                    withAnimation(.easeInOut(duration: 0.15)) {
+                        appState.toggleMaskingMode()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .photoWhiteBalanceEyedropper) {
+                if appState.activeModule == .develop {
+                    if !event.isARepeat {
+                        appState.isWhiteBalanceEyedropperActive.toggle()
+                    }
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .photoToggleMaskOverlay) {
+                if appState.activeModule == .develop {
+                    appState.toggleMaskOverlay()
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .photoLiquifyBrushSmaller) {
+                if appState.activeModule == .develop && appState.isLiquifyMode {
+                    appState.liquifyBrushRadius = max(0.02, appState.liquifyBrushRadius - 0.015)
+                    return true
+                }
+                return false
+            }
+            if shortcuts.matches(event, action: .photoLiquifyBrushLarger) {
+                if appState.activeModule == .develop && appState.isLiquifyMode {
+                    appState.liquifyBrushRadius = min(0.30, appState.liquifyBrushRadius + 0.015)
+                    return true
+                }
+                return false
+            }
 
-        private func handlePhotoKeyDown(_ event: NSEvent, mods: NSEvent.ModifierFlags, hasShift: Bool) -> Bool {
+            // 2. Fixed system / navigation shortcuts
             // Cmd/Ctrl + Z (Undo) and Cmd/Ctrl + Shift + Z (Redo)
             if (mods == [.command] || mods == [.control]),
                let chars = event.charactersIgnoringModifiers?.lowercased(),
@@ -443,16 +561,8 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
 
             guard mods.isEmpty else { return false }
 
-            // Non-character navigation & layout keys
+            // Non-character navigation & escape keys
             switch event.keyCode {
-            case 48: // Tab: toggle sidebars in Develop
-                if appState.activeModule == .develop {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        appState.areSidebarsHidden.toggle()
-                    }
-                    return true
-                }
-                return false
             case 53: // Escape: exit White Balance Eyedropper, Tone Curve TAT, Point Color Eyedropper, Detail Loupe picker, editor focus, or fullscreen preview
                 if appState.isWhiteBalanceEyedropperActive {
                     appState.isWhiteBalanceEyedropperActive = false
@@ -541,78 +651,11 @@ struct KeyboardShortcutMonitor: NSViewRepresentable {
             }
 
             switch chars {
-            case "g":
-                appState.setModule(.library)
-                return true
-            case "d":
-                appState.setModule(.develop)
-                return true
-            case "f":
-                if appState.activeModule == .develop {
-                    withAnimation(.easeInOut(duration: 0.15)) {
-                        appState.isFullscreenPreview.toggle()
-                    }
-                    return true
-                }
-                return false
-            case "j":
-                if appState.activeModule == .develop {
-                    appState.toggleClippingOverlay()
-                    return true
-                }
-                return false
-            case "w":
-                if appState.activeModule == .develop {
-                    if hasShift {
-                        withAnimation(.easeInOut(duration: 0.15)) {
-                            appState.toggleMaskingMode()
-                        }
-                        return true
-                    } else if !event.isARepeat {
-                        appState.isWhiteBalanceEyedropperActive.toggle()
-                        return true
-                    }
-                }
-                return false
-            case "o":
-                if !hasShift && appState.activeModule == .develop {
-                    appState.toggleMaskOverlay()
-                    return true
-                }
-                return false
             case "0", "1", "2", "3", "4", "5":
                 if let rating = Int(chars) {
                     appState.setRating(rating, allowAutoAdvance: true)
                 }
                 return true
-            case "z":
-                if appState.activeModule == .develop && !appState.isCropToolActive {
-                    appState.toggleFitOr100()
-                    return true
-                }
-                return false
-            case "[":
-                if appState.activeModule == .develop && appState.isLiquifyMode {
-                    appState.liquifyBrushRadius = max(0.02, appState.liquifyBrushRadius - 0.015)
-                    return true
-                }
-                return false
-            case "]":
-                if appState.activeModule == .develop && appState.isLiquifyMode {
-                    appState.liquifyBrushRadius = min(0.30, appState.liquifyBrushRadius + 0.015)
-                    return true
-                }
-                return false
-            case "\\":
-                if appState.activeModule == .develop {
-                    if !event.isARepeat && !isHoldingBeforeAfter {
-                        priorBeforeAfterState = appState.showBeforeAfter
-                        isHoldingBeforeAfter = true
-                        appState.showBeforeAfter = true
-                    }
-                    return true
-                }
-                return false
             default:
                 return false
             }
