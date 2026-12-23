@@ -361,3 +361,156 @@ public enum WorkspaceMusicFormatters {
         return formatter.string(fromByteCount: bytes)
     }
 }
+
+// MARK: - On-Device Beat & Climax Sync Models (Aligned with Veyo Mobile)
+
+/// Classification of an audio rhythm marker detected on-device via Accelerate.
+public enum WorkspaceBeatKind: String, Codable, Sendable, CaseIterable, Hashable {
+    case beat = "beat"
+    case downbeat = "downbeat"
+    case peak = "peak"
+
+    public var displayName: String {
+        switch self {
+        case .beat: return "普通拍"
+        case .downbeat: return "重拍"
+        case .peak: return "高潮点"
+        }
+    }
+}
+
+/// Single detected beat, downbeat, or climax/drop peak in source-audio seconds.
+public struct WorkspaceBeatMarker: Identifiable, Codable, Hashable, Sendable {
+    public var id: UUID
+    /// Timestamp in seconds from the start of the source audio file.
+    public var timeSeconds: Double
+    public var kind: WorkspaceBeatKind
+    /// Normalized perceptual/energy strength in `[0, 1]`.
+    public var strength: Float
+    /// Whether this marker is active for visual guides and beat-sync cuts.
+    public var isEnabled: Bool
+
+    public init(
+        id: UUID = UUID(),
+        timeSeconds: Double,
+        kind: WorkspaceBeatKind,
+        strength: Float,
+        isEnabled: Bool = true
+    ) {
+        self.id = id
+        self.timeSeconds = timeSeconds
+        self.kind = kind
+        self.strength = strength
+        self.isEnabled = isEnabled
+    }
+}
+
+/// Recommended starting offset inside a BGM track (e.g. intro, first downbeat, or main chorus drop).
+public struct WorkspaceMusicEntrySuggestion: Identifiable, Codable, Hashable, Sendable {
+    public var id: String
+    public var label: String
+    public var timeSeconds: Double
+
+    public init(id: String, label: String, timeSeconds: Double) {
+        self.id = id
+        self.label = label
+        self.timeSeconds = timeSeconds
+    }
+}
+
+/// Cut rhythm strategy for one-click video beat-sync.
+public enum WorkspaceBeatSyncMode: String, Codable, Sendable, CaseIterable, Hashable, Identifiable {
+    case beats = "beats"
+    case peaks = "peaks"
+    case buildUp = "build_up"
+    case markersOnly = "markers_only"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .beats: return "按节拍"
+        case .peaks: return "高潮点"
+        case .buildUp: return "前松后紧"
+        case .markersOnly: return "仅打点"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .beats: return "每 N 拍均匀切换镜头"
+        case .peaks: return "只在副歌/Drop 强点切镜"
+        case .buildUp: return "前奏慢切，高潮自动加密快切"
+        case .markersOnly: return "仅在音轨显示鼓点，不改动视频"
+        }
+    }
+
+    public var iconName: String {
+        switch self {
+        case .beats: return "metronome"
+        case .peaks: return "bolt.fill"
+        case .buildUp: return "chart.line.uptrend.xyaxis"
+        case .markersOnly: return "pin.fill"
+        }
+    }
+}
+
+/// User-configurable beat-sync parameters.
+public struct WorkspaceBeatSyncConfig: Codable, Hashable, Sendable {
+    public var mode: WorkspaceBeatSyncMode
+    /// Cut every `beatStep` beats (`1`, `2`, `4`, `8`) in `.beats` mode.
+    public var beatStep: Int
+    /// Peak sensitivity in `[0.2, 0.95]` (higher = include more peaks).
+    public var peakSensitivity: Double
+    /// Cut offset in milliseconds (`-120 ... +120`), negative cuts slightly before the beat.
+    public var offsetMilliseconds: Double
+    /// Minimum allowed video clip duration when beat-syncing (seconds).
+    public var minClipDurationSeconds: Double
+
+    public init(
+        mode: WorkspaceBeatSyncMode = .beats,
+        beatStep: Int = 2,
+        peakSensitivity: Double = 0.60,
+        offsetMilliseconds: Double = -20,
+        minClipDurationSeconds: Double = 0.40
+    ) {
+        self.mode = mode
+        self.beatStep = beatStep
+        self.peakSensitivity = peakSensitivity
+        self.offsetMilliseconds = offsetMilliseconds
+        self.minClipDurationSeconds = minClipDurationSeconds
+    }
+}
+
+/// On-device Accelerate FFT + RMS beat & climax analysis result persisted on an `AudioClip`.
+public struct WorkspaceAudioBeatAnalysis: Codable, Hashable, Sendable {
+    public var bpm: Double
+    public var markers: [WorkspaceBeatMarker]
+    public var recommendedEntries: [WorkspaceMusicEntrySuggestion]
+    public var analyzedAt: Date
+
+    public init(
+        bpm: Double,
+        markers: [WorkspaceBeatMarker],
+        recommendedEntries: [WorkspaceMusicEntrySuggestion],
+        analyzedAt: Date = Date()
+    ) {
+        self.bpm = bpm
+        self.markers = markers
+        self.recommendedEntries = recommendedEntries
+        self.analyzedAt = analyzedAt
+    }
+
+    public var enabledMarkers: [WorkspaceBeatMarker] {
+        markers.filter(\.isEnabled)
+    }
+
+    public var beatCount: Int {
+        markers.filter { $0.isEnabled && ($0.kind == .beat || $0.kind == .downbeat) }.count
+    }
+
+    public var peakCount: Int {
+        markers.filter { $0.isEnabled && $0.kind == .peak }.count
+    }
+}
+

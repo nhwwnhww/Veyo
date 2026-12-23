@@ -80,6 +80,9 @@ private struct VideoTimelineContent: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(DevelopTheme.panelBackground)
+        .sheet(isPresented: $workspace.isBeatSyncSheetPresented) {
+            VideoBeatSyncSheetView(workspace: workspace)
+        }
     }
 
     // MARK: - Top Transport Bar
@@ -369,6 +372,25 @@ private struct VideoTimelineContent: View {
                 .buttonStyle(.plain)
                 .help("打开本地音乐库与云端公共曲库")
             }
+
+            let hasBGM = !workspace.timeline.allExtraAudioClips.isEmpty
+            Button {
+                workspace.openBeatSyncSheet()
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: "metronome")
+                        .font(.system(size: 9.5, weight: .semibold))
+                    Text("卡点")
+                        .font(.system(size: 9.5, weight: .semibold))
+                }
+                .foregroundStyle(hasBGM ? .white : DevelopTheme.labelMuted)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(hasBGM ? Color.orange.opacity(0.88) : DevelopTheme.sectionHeaderBackground)
+                .cornerRadius(Layout.buttonCornerRadius)
+            }
+            .buttonStyle(.plain)
+            .help(hasBGM ? "端侧 Accelerate 节拍与高潮点智能卡点" : "请先添加 BGM 背景音乐以使用卡点")
 
             Button {
                 workspace.toggleMuteSelectedAudioClips()
@@ -1383,6 +1405,10 @@ private struct VideoTimelineContent: View {
 
         if isExtraAudio {
             Divider()
+            Button("节拍卡点…") {
+                workspace.openBeatSyncSheet(forAudioClipID: clipID)
+            }
+            Divider()
             Button("Split at Playhead (⌘B)") {
                 workspace.splitTimelineClipAtPlayhead()
             }
@@ -1857,6 +1883,11 @@ private struct TimelineIndependentAudioClipView: View {
             }
             .padding(.horizontal, Layout.trimHandleWidth)
 
+            if let analysis = clip.beatAnalysis {
+                audioBeatMarkersOverlay(analysis: analysis)
+                    .allowsHitTesting(false)
+            }
+
             HStack(spacing: 4) {
                 if effectivelyMuted {
                     Image(systemName: "speaker.slash.fill")
@@ -1868,6 +1899,15 @@ private struct TimelineIndependentAudioClipView: View {
                     .foregroundStyle(Color.white.opacity(effectivelyMuted ? 0.48 : 0.92))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if let bpm = clip.beatAnalysis?.bpm, width >= 110 {
+                    Text("\(Int(bpm.rounded())) BPM")
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1)
+                        .background(Color.orange.opacity(0.85))
+                        .cornerRadius(3)
+                }
                 Spacer(minLength: 2)
                 Text(VideoMetadataDisplay.shortDuration(clip.durationSeconds))
                     .font(.system(size: 8.5, design: .monospaced))
@@ -1917,6 +1957,44 @@ private struct TimelineIndependentAudioClipView: View {
                 )
         )
         .cornerRadius(Layout.cornerRadius)
+    }
+
+    @ViewBuilder
+    private func audioBeatMarkersOverlay(analysis: WorkspaceAudioBeatAnalysis) -> some View {
+        let clipWidth = max(1, width - 2)
+        ZStack(alignment: .topLeading) {
+            ForEach(analysis.enabledMarkers) { marker in
+                let localSec = marker.timeSeconds - clip.trimStart
+                if localSec >= 0 && localSec <= clip.durationSeconds {
+                    let x = CGFloat(localSec) * pixelsPerSecond
+                    if x >= 4 && x <= clipWidth - 4 {
+                        switch marker.kind {
+                        case .peak:
+                            VStack(spacing: 0) {
+                                Image(systemName: "diamond.fill")
+                                    .font(.system(size: 6.5))
+                                    .foregroundStyle(.orange)
+                                Rectangle()
+                                    .fill(Color.orange.opacity(0.75))
+                                    .frame(width: 1, height: max(4, height - 9))
+                            }
+                            .offset(x: x - 3.5, y: 1)
+                        case .downbeat:
+                            Capsule()
+                                .fill(DevelopTheme.accent)
+                                .frame(width: 2, height: 8)
+                                .offset(x: x - 1, y: height - 9)
+                        case .beat:
+                            Circle()
+                                .fill(Color.white.opacity(0.72))
+                                .frame(width: 3, height: 3)
+                                .offset(x: x - 1.5, y: height - 5)
+                        }
+                    }
+                }
+            }
+        }
+        .frame(width: clipWidth, height: height, alignment: .topLeading)
     }
 
     private func trimHandle(isLeft: Bool) -> some View {

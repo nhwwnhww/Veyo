@@ -376,6 +376,8 @@ public struct AudioClip: Codable, Identifiable, Equatable, Sendable {
     public var sourceDuration: Double
     public var isMuted: Bool
     public var volume: Double
+    /// Optional offline beat & climax analysis cached for adaptive beat-sync editing.
+    public var beatAnalysis: WorkspaceAudioBeatAnalysis?
 
     public var sourceURL: URL {
         URL(fileURLWithPath: sourcePath).standardizedFileURL
@@ -400,7 +402,8 @@ public struct AudioClip: Codable, Identifiable, Equatable, Sendable {
         trimEnd: Double,
         sourceDuration: Double? = nil,
         isMuted: Bool = false,
-        volume: Double = 1.0
+        volume: Double = 1.0,
+        beatAnalysis: WorkspaceAudioBeatAnalysis? = nil
     ) {
         let safeTrimStart = (trimStart.isFinite && trimStart >= 0) ? trimStart : 0
         let safeTrimEnd = trimEnd.isFinite
@@ -420,6 +423,7 @@ public struct AudioClip: Codable, Identifiable, Equatable, Sendable {
         self.sourceDuration = resolvedSourceDuration
         self.isMuted = isMuted
         self.volume = (volume.isFinite) ? min(max(0.0, volume), 2.0) : 1.0
+        self.beatAnalysis = beatAnalysis
     }
 
     public init(from decoder: Decoder) throws {
@@ -443,6 +447,7 @@ public struct AudioClip: Codable, Identifiable, Equatable, Sendable {
         self.isMuted = try container.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
         let rawVol = try container.decodeIfPresent(Double.self, forKey: .volume) ?? 1.0
         self.volume = rawVol.isFinite ? min(max(0.0, rawVol), 2.0) : 1.0
+        self.beatAnalysis = try container.decodeIfPresent(WorkspaceAudioBeatAnalysis.self, forKey: .beatAnalysis)
     }
 }
 

@@ -38,6 +38,7 @@
 		775C78C69978455B964CD162 /* PhotoItem.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7DFCC19B427C8424A4EA88E6 /* PhotoItem.swift */; };
 		7777BD15A34C4CAF335BC9C4 /* DevRestartService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 717438C99FCE6CDF1D402E44 /* DevRestartService.swift */; };
 		7899F5DD321DCF3B2F90E24E /* VideoTextOverlayCanvasView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37D27E473D41704A58BDAA3A /* VideoTextOverlayCanvasView.swift */; };
+		7B76C930EDF9B95BF1279305 /* VideoBeatSyncSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6701BDDF2D4BA665A3463E9C /* VideoBeatSyncSheetView.swift */; };
 		8544E3488C8396A6FEAB2841 /* SecondaryDisplayWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 37F177524EE7020B6F51D1F9 /* SecondaryDisplayWindowView.swift */; };
 		88CF5671947CE2E5D445549E /* DevelopPanels in Frameworks */ = {isa = PBXBuildFile; productRef = 00876A2530DA00BB1CC40366 /* DevelopPanels */; };
 		8D24560ACF38EAD5FEE21074 /* VideoTextLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 92294906E11CF2893EA0B85B /* VideoTextLibraryView.swift */; };
@@ -102,6 +103,7 @@
 		593DDD813BB62DFEE192AE56 /* MediaStripChrome.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaStripChrome.swift; sourceTree = "<group>"; };
 		5E839EF002655CB1ADA42C37 /* SyncSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SyncSettingsSheet.swift; sourceTree = "<group>"; };
 		60B65DCDBF1C47AEBF05C94E /* MusicLibrarySheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MusicLibrarySheetView.swift; sourceTree = "<group>"; };
+		6701BDDF2D4BA665A3463E9C /* VideoBeatSyncSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoBeatSyncSheetView.swift; sourceTree = "<group>"; };
 		691355AE0C696128D9D51940 /* ResizableDivider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ResizableDivider.swift; sourceTree = "<group>"; };
 		6A33677D91F4B95DB0B2B296 /* VolumeMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VolumeMonitor.swift; sourceTree = "<group>"; };
 		6A8A23F4E71EB548BCFE0C9E /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/InfoPlist.strings; sourceTree = "<group>"; };
@@ -243,6 +245,7 @@
 			children = (
 				60B65DCDBF1C47AEBF05C94E /* MusicLibrarySheetView.swift */,
 				D39DF3E1ABA4D00CFE193AFB /* TransitionPreviewThumbnailView.swift */,
+				6701BDDF2D4BA665A3463E9C /* VideoBeatSyncSheetView.swift */,
 				7DA19348BDED8781D27D33B8 /* VideoClipsStripView.swift */,
 				3C3BAA09C55D8E9ED4A0759F /* VideoColorPanelView.swift */,
 				20396CB41176FE273677C10A /* VideoColorWorkbenchView.swift */,
@@ -441,6 +444,7 @@
 				3768FEE15A049C525FC03F86 /* TopBarView.swift in Sources */,
 				41A655B6A621AE07B90D95E1 /* TransitionPreviewThumbnailView.swift in Sources */,
 				B10CE81EA3B3DFD1871F3EBC /* VeyoApp.swift in Sources */,
+				7B76C930EDF9B95BF1279305 /* VideoBeatSyncSheetView.swift in Sources */,
 				FA06F6684A6CBB6790362234 /* VideoClipsStripView.swift in Sources */,
 				DAC2490609786E9F43D4B00A /* VideoColorPanelView.swift in Sources */,
 				C4D642C86003CA10077F3FD2 /* VideoColorWorkbenchView.swift in Sources */,

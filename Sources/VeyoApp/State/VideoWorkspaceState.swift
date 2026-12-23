@@ -187,9 +187,13 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var shotMatchCopyCreativeLook: Bool = true
     @Published var isRunningShotMatch: Bool = false
     @Published var lastShotMatchSummary: String?
+    @Published var isBeatSyncSheetPresented: Bool = false
+    @Published var isAnalyzingBeats: Bool = false
+    @Published var beatSyncConfig: WorkspaceBeatSyncConfig = WorkspaceBeatSyncConfig()
     private var previewingLookPresetID: UUID?
     private var smartGradeTask: Task<Void, Never>?
     private var shotMatchTask: Task<Void, Never>?
+    private var beatAnalysisTask: Task<Void, Never>?
 
     private(set) var renderer: VideoMetalRenderer?
     private(set) var playerController: VideoPlayerController?
@@ -1705,6 +1709,207 @@ final class VideoWorkspaceState: ObservableObject {
             }
             if isDevelopActive {
                 rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+            }
+        }
+    }
+
+    // MARK: - On-Device Beat-Sync (Accelerate)
+
+    var activeBeatSyncAudioClip: AudioClip? {
+        let extras = timeline.allExtraAudioClips
+        if let selected = extras.first(where: { selectedAudioClipIDs.contains($0.id) }) {
+            return selected
+        }
+        return extras.first
+    }
+
+    func openBeatSyncSheet(forAudioClipID clipID: UUID? = nil) {
+        let extras = timeline.allExtraAudioClips
+        guard !extras.isEmpty else {
+            onStatusToast?("请先从音乐库或本地添加一首背景音乐到音轨")
+            return
+        }
+        if let clipID, extras.contains(where: { $0.id == clipID }) {
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs = [clipID]
+        } else if !extras.contains(where: { selectedAudioClipIDs.contains($0.id) }), let first = extras.first {
+            selectedTimelineClipIDs = []
+            selectedAudioClipIDs = [first.id]
+        }
+        pausePlayback()
+        isBeatSyncSheetPresented = true
+        if activeBeatSyncAudioClip?.beatAnalysis == nil {
+            analyzeBeatsForActiveAudio(force: false)
+        }
+    }
+
+    func analyzeBeatsForActiveAudio(force: Bool = false) {
+        guard let targetClip = activeBeatSyncAudioClip else { return }
+        if !force, targetClip.beatAnalysis != nil { return }
+
+        beatAnalysisTask?.cancel()
+        isAnalyzingBeats = true
+        let clipID = targetClip.id
+        let audioURL = resolveAudioURL(for: targetClip)
+
+        beatAnalysisTask = Task { [weak self] in
+            let analysis = await AudioBeatAnalyzer.analyze(url: audioURL)
+            guard let self, !Task.isCancelled else { return }
+            self.updateAudioClip(id: clipID) { clip in
+                clip.beatAnalysis = analysis
+            }
+            self.isAnalyzingBeats = false
+            self.onCatalogDirty?()
+            self.onStatusToast?("已识别 \(Int(analysis.bpm.rounded())) BPM · \(analysis.beatCount) 拍 · \(analysis.peakCount) 个高潮点")
+        }
+    }
+
+    func setBeatSyncAudioEntryPoint(_ sourceSeconds: Double) {
+        guard let clip = activeBeatSyncAudioClip else { return }
+        let maxDuration = max(clip.sourceDuration, clip.trimEnd)
+        let clampedStart = max(0, min(sourceSeconds, maxDuration - AudioClip.minimumDurationSeconds))
+        let targetEnd = max(clampedStart + AudioClip.minimumDurationSeconds, maxDuration)
+        pushTimelineUndoSnapshot()
+        updateAudioClip(id: clip.id) { item in
+            item.startTime = 0
+            item.trimStart = clampedStart
+            item.trimEnd = targetEnd
+        }
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: true, forceReload: true)
+        }
+        onStatusToast?("已设置进曲点为 \(WorkspaceMusicFormatters.durationText(clampedStart))")
+    }
+
+    func toggleBeatMarker(id markerID: UUID) {
+        guard let clip = activeBeatSyncAudioClip else { return }
+        updateAudioClip(id: clip.id) { item in
+            guard var analysis = item.beatAnalysis,
+                  let idx = analysis.markers.firstIndex(where: { $0.id == markerID }) else { return }
+            analysis.markers[idx].isEnabled.toggle()
+            item.beatAnalysis = analysis
+        }
+        onCatalogDirty?()
+    }
+
+    func applyBeatSync() {
+        guard let audioClip = activeBeatSyncAudioClip,
+              let analysis = audioClip.beatAnalysis else {
+            onStatusToast?("请先完成音乐节拍识别")
+            return
+        }
+
+        if beatSyncConfig.mode == .markersOnly {
+            isBeatSyncSheetPresented = false
+            onStatusToast?("已在音轨保留 \(analysis.beatCount) 拍与 \(analysis.peakCount) 个高潮点标记")
+            return
+        }
+
+        let clips = timeline.v1Clips
+        guard !clips.isEmpty else {
+            onStatusToast?("时间线 V1 还没有视频片段")
+            return
+        }
+
+        let timelineMarkers: [(time: Double, kind: WorkspaceBeatKind, strength: Float)] = analysis.markers.compactMap { marker in
+            guard marker.isEnabled else { return nil }
+            let offsetSec = beatSyncConfig.offsetMilliseconds / 1000.0
+            let timelineTime = audioClip.startTime + (marker.timeSeconds - audioClip.trimStart) + offsetSec
+            guard timelineTime >= 0.08, timelineTime <= audioClip.endTime + 0.05 else { return nil }
+            return (time: timelineTime, kind: marker.kind, strength: marker.strength)
+        }.sorted { $0.time < $1.time }
+
+        let minDur = max(TimelineClip.minimumDurationSeconds, beatSyncConfig.minClipDurationSeconds)
+        let cutTimes: [Double]
+
+        switch beatSyncConfig.mode {
+        case .beats:
+            let rhythm = timelineMarkers.filter { $0.kind == .beat || $0.kind == .downbeat }
+            let step = max(1, beatSyncConfig.beatStep)
+            var chosen: [Double] = []
+            for (idx, item) in rhythm.enumerated() where idx % step == 0 {
+                if let last = chosen.last, item.time - last < minDur { continue }
+                chosen.append(item.time)
+            }
+            cutTimes = chosen
+
+        case .peaks:
+            let threshold = Float(max(0.15, min(0.95, 1.0 - beatSyncConfig.peakSensitivity * 0.72)))
+            let peaks = timelineMarkers.filter { $0.kind == .peak && $0.strength >= threshold }
+            let fallback = peaks.isEmpty ? timelineMarkers.filter { $0.kind == .downbeat } : peaks
+            var chosen: [Double] = []
+            for item in fallback {
+                if let last = chosen.last, item.time - last < minDur { continue }
+                chosen.append(item.time)
+            }
+            cutTimes = chosen
+
+        case .buildUp:
+            let rhythm = timelineMarkers.filter { $0.kind == .beat || $0.kind == .downbeat }
+            let firstPeakTime = timelineMarkers.first(where: { $0.kind == .peak })?.time ?? (audioClip.startTime + audioClip.durationSeconds * 0.45)
+            var chosen: [Double] = []
+            var beatIdx = 0
+            for item in rhythm {
+                let step = item.time < firstPeakTime ? max(2, beatSyncConfig.beatStep * 2) : max(1, beatSyncConfig.beatStep)
+                if beatIdx % step == 0 {
+                    if let last = chosen.last, item.time - last < minDur {
+                        beatIdx += 1
+                        continue
+                    }
+                    chosen.append(item.time)
+                }
+                beatIdx += 1
+            }
+            cutTimes = chosen
+
+        case .markersOnly:
+            cutTimes = []
+        }
+
+        guard !cutTimes.isEmpty else {
+            onStatusToast?("当前参数下没有可用的卡点切点，请调高灵敏度或切换模式")
+            return
+        }
+
+        pushTimelineUndoSnapshot()
+        var updatedClips = clips
+        var cursor: Double = 0
+        var cutIdx = 0
+        var alignedCount = 0
+
+        for idx in updatedClips.indices {
+            while cutIdx < cutTimes.count && cutTimes[cutIdx] <= cursor + minDur {
+                cutIdx += 1
+            }
+            guard cutIdx < cutTimes.count else { break }
+
+            let targetDuration = cutTimes[cutIdx] - cursor
+            let sourceMax = sourceVideo(for: updatedClips[idx])?.metadata?.durationSeconds ?? max(updatedClips[idx].trimEndSeconds, 600.0)
+            let available = max(TimelineClip.minimumDurationSeconds, sourceMax - updatedClips[idx].trimStartSeconds)
+            let clampedDur = min(available, max(minDur, targetDuration))
+            updatedClips[idx].trimEndSeconds = updatedClips[idx].trimStartSeconds + clampedDur
+            cursor += clampedDur
+            cutIdx += 1
+            alignedCount += 1
+        }
+
+        timeline.v1Clips = updatedClips
+        validateSelectedTransition()
+        if isDevelopActive {
+            rebuildTimelineComposition(preservePlayhead: false, forceReload: true)
+            playerController?.seek(toSeconds: 0, exact: true)
+        }
+        isBeatSyncSheetPresented = false
+        onStatusToast?("已完成「\(beatSyncConfig.mode.displayName)」卡点，对齐 \(alignedCount) 个镜头（⌘Z 可撤销）")
+    }
+
+    private func updateAudioClip(id: UUID, mutate: (inout AudioClip) -> Void) {
+        var updatedTracks = timeline.tracks
+        for tIdx in updatedTracks.indices where updatedTracks[tIdx].kind == .audio {
+            if let cIdx = updatedTracks[tIdx].audioClips.firstIndex(where: { $0.id == id }) {
+                mutate(&updatedTracks[tIdx].audioClips[cIdx])
+                timeline.tracks = updatedTracks
+                return
             }
         }
     }
