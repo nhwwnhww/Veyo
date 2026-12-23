@@ -17,8 +17,8 @@
 
 ## 核心特性
 
-- **相册主页（Albums Home）**：专业深空暗房主题（`#181B1D` / `#24292D` / `#0ABAB5`），零拷贝相册卡片网格；支持单击选中与双击打开、`Shift`/`⌘` 多选批量移除索引、新建相册一键插入今日日期、手机接力徽章、筛选与搜索（快捷键 `⇧⌘P` 随时返回相册主页）。
-- **Photo Develop 暗房调色与内嵌 GPU 液化**：LibRaw + Metal/CoreImage 16-bit `extendedLinearDisplayP3` 实时非破坏性调色——完整覆盖基础光影、色温色调、Tone Curve（参数曲线 + 4 通道点曲线）、8 色相 HSL 混色器、三向色轮（Color Grading）、Point Color、AI 主体/天空/背景/智能框选与双模式画笔蒙版、镜头校正（Adobe LCP / Lensfun）及实时 RGB 直方图；内嵌 **GPU Metal 液化工作台**（支持高达 `512×512` 自适应网格、手动推拉/收缩/膨胀/还原画笔、多人脸 AI 美颜与 Phase 3 AI 美体 + 背景防畸变保护，以及「聚焦到画布微调」与切换人物自动跟随聚焦）；提供可折叠左侧栏（`Tab`）、EXIF 信息条、白平衡吸管（`W`）、全屏预览（`F`）、溢出警告（`J`）、按住对比原图（`\`）、库/暗房切换（`G` / `D`）与 `0`–`5` 快捷评星。
+- **相册主页与无阻塞启动体验（Albums Home）**：专业深空暗房主题（`#181B1D` / `#24292D` / `#0ABAB5`）与轻量无阻塞居中启动卡片（后台并行预热 Metal 引擎，支持点击即隐）；零拷贝相册卡片网格支持单击选中与双击打开、`Shift`/`⌘` 多选批量移除索引、新建相册一键插入今日日期、手机接力徽章、筛选与搜索（快捷键 `⇧⌘P` 随时返回相册主页）。
+- **Photo Develop 暗房调色与内嵌 GPU 液化**：LibRaw + Metal/CoreImage 16-bit `extendedLinearDisplayP3` 实时非破坏性调色——完整覆盖基础光影、色温色调、Tone Curve（参数曲线 + 4 通道点曲线）、8 色相 HSL 混色器、三向色轮（Color Grading）、Point Color、AI 主体/天空/背景/智能框选与双模式画笔蒙版、镜头校正（Adobe LCP / Lensfun）及实时 RGB 直方图；内嵌 **GPU Metal 液化工作台**（支持高达 `512×512` 自适应网格、手动推拉/收缩/膨胀/还原画笔、多人脸 AI 美颜与 Phase 3 AI 美体 + 背景防畸变保护、「聚焦到画布微调」、切换人物自动跟随聚焦，以及 **AI 美颜 ↔ AI 美体双向人物锁定与画布聚焦联动**）；提供可折叠左侧栏（`Tab`）、EXIF 信息条、白平衡吸管（`W`）、全屏预览（`F`）、溢出警告（`J`）、按住对比原图（`\`）、库/暗房切换（`G` / `D`）与 `0`–`5` 快捷评星。
 - **智能选片（Smart Photo Filter）**：端侧 Vision + 多区域光学锐度选片引擎——支持人像/风景/全部三模式、高/中/低三档强度、Leica 风格 1:1 人脸检视、路人忽略、闭眼检测、10 类端侧场景标签与光学特征徽章，以及本机人物注册（支持注册前实时预估相册中相似人脸数量）与键盘快筛。
 - **SmartStyleEnhancer 智能风格优化**：客观影调与色彩指纹分析（6 类 `PhotoKeyProfile` + 8 套三端对齐风格模板，并支持 Vision 人像检测与手动场景覆盖），异步推荐 Top 3–4 方案、强度滑块微调与一键预览/撤销（`⌘Z` / `⇧⌘Z`）。
 - **视频调色、音乐库与工作台**：保留 DaVinci 风格三栏响应式调色台（`PRIMARY` / `Curves & HSL` / `SCOPES`）、独立悬浮示波器（`NSPanel`）、Canon C-Log3 / Apple Log CST、`.cube` 3D LUT 与 10-bit HEVC / ProRes 422 硬件导出；并包含：
@@ -41,7 +41,7 @@
 | :--- | :--- | :--- | :--- |
 | **macOS 桌面端** | [`nhwwnhww/Veyo`](https://github.com/nhwwnhww/Veyo) | Apple Silicon 主力摄影与 10-bit 视频零拷贝暗房 | Swift 5 / SwiftUI / Metal / CoreImage / LibRaw |
 | **iOS 移动端** | [`nhwwnhww/Veyo-Mobile`](https://github.com/nhwwnhww/Veyo-Mobile) | 便携挑片、快速调色与拍摄现场局域网接力 | Swift / SwiftUI / Metal / CoreImage |
-| **Windows 桌面端** | [`nhwwnhww/Veyo-windows`](https://github.com/nhwwnhww/Veyo-windows) | Windows 台式机零拷贝暗房与三端无冲突协同 | C# / .NET / WinUI / Direct3D / LibRaw |
+| **Windows 桌面端** | [`nhwwnhww/Veyo-windows`](https://github.com/nhwwnhww/Veyo-windows) | Windows 台式机零拷贝暗房与三端无冲突协同 | C++20 / Qt 6 / OpenGL / LibRaw / FFmpeg |
 
 ---
 
