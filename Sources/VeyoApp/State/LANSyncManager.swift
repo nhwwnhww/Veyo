@@ -1364,7 +1364,7 @@ final class LANSyncManager: ObservableObject {
             let (reply, payload) = try await sendFrameExpectingSingleReply(previewReq, to: peer)
             if reply.kind == .previewImageData, !payload.isEmpty {
                 try payload.write(to: targetURL, options: .atomic)
-                try? FileManager.default.removeItem(at: LANSyncChunkedDownloader.partFileURL(for: targetURL))
+                try? FileManager.default.trashItem(at: LANSyncChunkedDownloader.partFileURL(for: targetURL), resultingItemURL: nil)
                 return true
             }
         } catch {

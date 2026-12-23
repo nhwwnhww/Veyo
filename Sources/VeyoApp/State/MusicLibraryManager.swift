@@ -199,7 +199,7 @@ final class MusicLibraryManager: ObservableObject {
             let id = UUID()
             let relPath = "Tracks/\(id.uuidString).m4a"
             let destURL = libraryRootURL.appendingPathComponent(relPath)
-            try? FileManager.default.removeItem(at: destURL)
+            try? FileManager.default.trashItem(at: destURL, resultingItemURL: nil)
 
             guard let session = AVAssetExportSession(asset: asset, presetName: AVAssetExportPresetAppleM4A) else {
                 errorMessage = "无法初始化音频提取会话"
@@ -282,7 +282,7 @@ final class MusicLibraryManager: ObservableObject {
 
             let duration = await probeAudioDuration(url: destURL)
             guard duration > 0.05 else {
-                try? FileManager.default.removeItem(at: destURL)
+                try? FileManager.default.trashItem(at: destURL, resultingItemURL: nil)
                 errorMessage = "下载的文件不是有效的音频格式，请检查链接是否直达音频文件。"
                 statusMessage = nil
                 return
@@ -436,7 +436,7 @@ final class MusicLibraryManager: ObservableObject {
         if playingPreviewID == removed.id.uuidString {
             stopPreview()
         }
-        try? FileManager.default.removeItem(at: localFileURL(for: removed))
+        try? FileManager.default.trashItem(at: localFileURL(for: removed), resultingItemURL: nil)
         saveIndex()
         statusMessage = "已移除「\(removed.title)」"
     }
@@ -466,7 +466,7 @@ final class MusicLibraryManager: ObservableObject {
         let fm = FileManager.default
         if let children = try? fm.contentsOfDirectory(at: cloudCacheDirectoryURL, includingPropertiesForKeys: nil) {
             for child in children {
-                try? fm.removeItem(at: child)
+                try? fm.trashItem(at: child, resultingItemURL: nil)
             }
         }
         recalculateCacheSize()
@@ -598,7 +598,7 @@ final class MusicLibraryManager: ObservableObject {
         let relPath = "Tracks/\(id.uuidString).\(ext)"
         let destURL = libraryRootURL.appendingPathComponent(relPath)
 
-        try? FileManager.default.removeItem(at: destURL)
+        try? FileManager.default.trashItem(at: destURL, resultingItemURL: nil)
         try FileManager.default.copyItem(at: sourceURL, to: destURL)
 
         let duration = await probeAudioDuration(url: destURL)

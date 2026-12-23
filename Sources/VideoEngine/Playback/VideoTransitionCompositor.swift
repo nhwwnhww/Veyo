@@ -149,7 +149,7 @@ public final class VideoTransitionCompositionInstruction: NSObject, AVVideoCompo
 public final class VideoTransitionCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private static let cacheFlushIntervalFrames = 16
 
-    public var sourcePixelBufferAttributes: [String: Any]? {
+    public var sourcePixelBufferAttributes: [String: any Sendable]? {
         [
             kCVPixelBufferPixelFormatTypeKey as String: [
                 kCVPixelFormatType_422YpCbCr10BiPlanarVideoRange,
@@ -168,7 +168,7 @@ public final class VideoTransitionCompositor: NSObject, AVVideoCompositing, @unc
         ]
     }
 
-    public var requiredPixelBufferAttributesForRenderContext: [String: Any] {
+    public var requiredPixelBufferAttributesForRenderContext: [String: any Sendable] {
         [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_64RGBAHalf,
             kCVPixelBufferMetalCompatibilityKey as String: true,

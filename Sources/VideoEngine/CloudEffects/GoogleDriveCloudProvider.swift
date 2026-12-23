@@ -1,4 +1,3 @@
-import AppKit
 import CryptoKit
 import Foundation
 import Network
@@ -97,9 +96,10 @@ public actor GoogleDriveCloudProvider: CloudAssetProvider {
             throw CloudAssetProviderError.oauthCancelledOrFailed("无法构建授权链接")
         }
 
-        _ = await MainActor.run {
-            NSWorkspace.shared.open(authURL)
-        }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        process.arguments = [authURL.absoluteString]
+        try? process.run()
 
         let callback = try await callbackServer.waitForCallback(timeoutSeconds: 180)
         if let err = callback.error {
@@ -567,7 +567,11 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
 
     func startAndWaitForPort() async throws -> UInt16 {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: CloudAssetProviderError.oauthCancelledOrFailed("授权服务已释放"))
+                    return
+                }
                 self.portContinuation = continuation
                 self.listener.stateUpdateHandler = { [weak self] state in
                     guard let self else { return }
@@ -596,7 +600,11 @@ private final class LoopbackOAuthServer: @unchecked Sendable {
 
     func waitForCallback(timeoutSeconds: UInt64) async throws -> CallbackResult {
         try await withCheckedThrowingContinuation { continuation in
-            queue.async {
+            queue.async { [weak self] in
+                guard let self else {
+                    continuation.resume(throwing: CloudAssetProviderError.oauthCancelledOrFailed("授权服务已释放"))
+                    return
+                }
                 self.callbackContinuation = continuation
                 self.queue.asyncAfter(deadline: .now() + .seconds(Int(timeoutSeconds))) { [weak self] in
                     guard let self, !self.didFinishCallback, let cont = self.callbackContinuation else { return }
