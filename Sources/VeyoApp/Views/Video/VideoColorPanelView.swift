@@ -60,6 +60,7 @@ private struct VideoColorInspectorContent: View {
     @State private var colorManagementExpanded = true
     @State private var primaryWheelsExpanded = true
     @State private var basicExpanded = true
+    @State private var effectsExpanded = true
     @State private var lutExpanded = true
     @State private var cropExpanded = true
     @State private var clipInfoExpanded = true
@@ -96,6 +97,7 @@ private struct VideoColorInspectorContent: View {
                         case .primary:
                             primaryWheelsSection
                             basicSection
+                            effectsSection
                         case .curves:
                             VideoCurvesSectionView(
                                 workspace: workspace,
@@ -470,6 +472,59 @@ private struct VideoColorInspectorContent: View {
 
     private func resetBasicField(_ keyPath: WritableKeyPath<PrimaryGradeSettings, Double>) {
         workspace.updateActiveTimelineGrade { $0.primary[keyPath: keyPath] = 0 }
+    }
+
+    // MARK: - Atmospheric Effects (Black Mist Bloom / Grain / Vignette)
+
+    private var effectsSection: some View {
+        PanelSection(
+            title: "氛围特效",
+            isExpanded: $effectsExpanded,
+            canReset: !activeGrade.effects.isDefault,
+            onReset: {
+                workspace.updateActiveTimelineGrade { $0.effects.reset() }
+            }
+        ) {
+            ParameterSlider(
+                title: "黑柔高光",
+                value: Binding(
+                    get: { activeGrade.effects.bloom },
+                    set: { val in workspace.updateActiveTimelineGrade { $0.effects.bloom = val } }
+                ),
+                range: 0...100,
+                defaultValue: 0,
+                step: 1,
+                decimals: 0,
+                onReset: { workspace.updateActiveTimelineGrade { $0.effects.bloom = 0 } },
+                onEditingChanged: { _ in }
+            )
+            ParameterSlider(
+                title: "胶片颗粒",
+                value: Binding(
+                    get: { activeGrade.effects.grain },
+                    set: { val in workspace.updateActiveTimelineGrade { $0.effects.grain = val } }
+                ),
+                range: 0...100,
+                defaultValue: 0,
+                step: 1,
+                decimals: 0,
+                onReset: { workspace.updateActiveTimelineGrade { $0.effects.grain = 0 } },
+                onEditingChanged: { _ in }
+            )
+            ParameterSlider(
+                title: "暗角 / 防暗角",
+                value: Binding(
+                    get: { activeGrade.effects.vignette },
+                    set: { val in workspace.updateActiveTimelineGrade { $0.effects.vignette = val } }
+                ),
+                range: -100...100,
+                defaultValue: 0,
+                step: 1,
+                decimals: 0,
+                onReset: { workspace.updateActiveTimelineGrade { $0.effects.vignette = 0 } },
+                onEditingChanged: { _ in }
+            )
+        }
     }
 
     // MARK: - 3D LUT (.cube)

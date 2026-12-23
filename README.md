@@ -21,7 +21,7 @@
 - **Photo Develop 暗房调色与内嵌 GPU 液化**：LibRaw + Metal/CoreImage 16-bit `extendedLinearDisplayP3` 实时非破坏性调色——完整覆盖基础光影、色温色调、Tone Curve（参数曲线 + 4 通道点曲线）、8 色相 HSL 混色器、三向色轮（Color Grading）、Point Color、AI 主体/天空/背景/智能框选与双模式画笔蒙版、镜头校正（Adobe LCP / Lensfun）及实时 RGB 直方图；内嵌 **GPU Metal 液化工作台**（支持高达 `512×512` 自适应网格、手动推拉/收缩/膨胀/还原画笔、多人脸 AI 美颜与 Phase 3 AI 美体 + 背景防畸变保护、「聚焦到画布微调」、切换人物自动跟随聚焦，以及 **AI 美颜 ↔ AI 美体双向人物锁定与画布聚焦联动**）；提供可折叠左侧栏（`Tab`）、EXIF 信息条、白平衡吸管（`W`）、全屏预览（`F`）、溢出警告（`J`）、按住对比原图（`\`）、库/暗房切换（`G` / `D`）与 `0`–`5` 快捷评星。
 - **智能选片（Smart Photo Filter）**：端侧 Vision + 多区域光学锐度选片引擎——支持人像/风景/全部三模式、高/中/低三档强度、Leica 风格 1:1 人脸检视、路人忽略、闭眼检测、10 类端侧场景标签与光学特征徽章，以及本机人物注册（支持注册前实时预估相册中相似人脸数量）与键盘快筛。
 - **SmartStyleEnhancer 智能风格优化**：客观影调与色彩指纹分析（6 类 `PhotoKeyProfile` + 8 套三端对齐风格模板，并支持 Vision 人像检测与手动场景覆盖），异步推荐 Top 3–4 方案、强度滑块微调与一键预览/撤销（`⌘Z` / `⇧⌘Z`）。
-- **视频调色、音乐库与工作台**：保留 DaVinci 风格三栏响应式调色台（`PRIMARY` / `Curves & HSL` / `SCOPES`）、独立悬浮示波器（`NSPanel`）、Canon C-Log3 / Apple Log CST、`.cube` 3D LUT 与 10-bit HEVC / ProRes 422 硬件导出；并包含：
+- **视频调色、音乐库与工作台**：保留 DaVinci 风格三栏响应式调色台（`PRIMARY` / `Curves & HSL` / `SCOPES`）、独立悬浮示波器（`NSPanel`）、Canon C-Log3 / Apple Log CST、`.cube` 3D LUT、GPU **氛围特效**（黑柔高光 Bloom、胶片颗粒、暗角/防暗角，与移动端 1:1 双向无损同步）与 10-bit HEVC / ProRes 422 硬件导出；并包含：
   - **时间线转场系统 + Metal 实时悬停擦洗预览**
   - **智能剪辑模板库（Smart Templates）**：内置 6 套跨端对齐的一键成片模板（电影感 4 镜旅拍、胶片照片快闪、人像氛围慢镜头、日常 Vlog 速剪、城市夜景卡点、极简三联视觉日记），支持按模板槽位时长、转场与原声静音策略一键组装 V1 时间轴（支持 `⌘Z` 整体撤销）
   - **独立 `T1` 文字轨**（无抖动拖拽、边缘修剪、吸附、画布预览与导出）
@@ -30,7 +30,7 @@
   - **现代胶片风格 Look Presets**（6 套新胶片、强度混合、保留曝光/白平衡、悬停实时预览）
   - **端侧视频智能调色向导**（关键帧 CST + Vision 分析、手动 8 场景纠偏、一级平衡与胶片风格双层解耦、按住对比原片）
 - **统一资源中心（Asset Hub）**：顶部栏与相册主页一站式整合 **音乐库**、**云端特效与 LUTs 库（Cloud Effects Vault）** 与 **照片/视频预设库**（支持 Google Drive 云端特效目录拉取与 LRU 本地缓存，采用 `0600` 权限本地 Application Support 文件安全存储 OAuth Token，避免 ad-hoc 签名重复触发钥匙串弹窗）。
-- **三端局域网双向同步（`_veyo-sync._tcp`）**：升级至 **局域网同步协议 v2/v3**，实现与 iOS Veyo Mobile、Windows Veyo 跨端互通、常驻静默同步、字段级无冲突合并与自动相册对齐（保留 Bonjour 自动发现、`.veyopack` 接力包——含非破坏性液化 `liquify` 参数跨端同步、自定义预设同步、零拷贝 Link 与原片/2048px 预览传输）。
+- **三端局域网双向同步（`_veyo-sync._tcp`）**：升级至 **局域网同步协议 v2/v3**，实现与 iOS Veyo Mobile、Windows Veyo 跨端互通、常驻静默同步、字段级无冲突合并与自动相册对齐（保留 Bonjour 自动发现、`.veyopack` 接力包——含非破坏性液化 `liquify` 与视频氛围特效 `bloom`/`grain`/`vignette` 参数跨端同步、自定义预设同步、零拷贝 Link 与原片/2048px 预览传输）。
 - **长期探索与备用方向**：详见本地文档 [`FUTURE_IDEAS.md`](FUTURE_IDEAS.md)（含佳能无线监看/联机拍摄等低优先级备用方案）。
 
 ---

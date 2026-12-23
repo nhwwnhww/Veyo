@@ -222,6 +222,9 @@ public struct HandoffVideoGrade: Codable, Equatable, Sendable {
     public var trimStartSeconds: Double
     public var trimEndSeconds: Double?
     public var lookPresetID: String?
+    public var bloom: Double? = nil
+    public var grain: Double? = nil
+    public var vignette: Double? = nil
 }
 
 // MARK: - Merge Policy & Matching Preview
@@ -607,6 +610,12 @@ public enum VeyoHandoffMapper {
             result.hsl = .default
         }
 
+        result.effects = VideoEffectsSettings(
+            bloom: mobile.bloom ?? 0,
+            grain: mobile.grain ?? 0,
+            vignette: mobile.vignette ?? 0
+        )
+
         return result
     }
 
@@ -875,7 +884,10 @@ extension VeyoHandoffPack {
                 colorMixer: nil,
                 trimStartSeconds: 0,
                 trimEndSeconds: nil,
-                lookPresetID: nil
+                lookPresetID: nil,
+                bloom: g.effects.bloom > 0 ? g.effects.bloom : nil,
+                grain: g.effects.grain > 0 ? g.effects.grain : nil,
+                vignette: abs(g.effects.vignette) > 1e-4 ? g.effects.vignette : nil
             )
             let effectiveRatingAt = video.ratingUpdatedAt ?? (video.rating > 0 ? video.editedAt : nil)
             let effectiveGradeAt = video.gradeUpdatedAt ?? (!g.isDefault ? video.editedAt : nil)

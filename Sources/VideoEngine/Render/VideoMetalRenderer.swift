@@ -1262,10 +1262,12 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         let hasPrimary = !grade.primary.isDefault
         let hasCurves = !grade.curves.isIdentity
         let hasHSL = !grade.hsl.isDefault
+        let hasEffects = !grade.effects.isDefault
         let hasAnyInlineGrade =
             (hasPrimary && !grade.pipelineBypass.contains(.primary)) ||
             (hasCurves && !grade.pipelineBypass.contains(.curves)) ||
-            (hasHSL && !grade.pipelineBypass.contains(.hsl))
+            (hasHSL && !grade.pipelineBypass.contains(.hsl)) ||
+            hasEffects
         var flags: GradingFlags = []
         if descriptor.isRGBA {
             flags.insert(.inputIsRGBA)
@@ -1281,6 +1283,9 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         }
         if hasHSL {
             flags.insert(.hasHSL)
+        }
+        if hasEffects {
+            flags.insert(.hasEffects)
         }
         if grade.inputSpace.isLog {
             if grade.inputSpace == .appleLog {
@@ -1355,11 +1360,11 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 cachedLUT.domainMax.x,
                 cachedLUT.domainMax.y,
                 cachedLUT.domainMax.z,
-                0
+                Float(grade.effects.grain / 100.0)
             )
         } else {
             lutDomainMinAndSize = SIMD4<Float>(0, 0, 0, 2)
-            lutDomainMax = SIMD4<Float>(1, 1, 1, 0)
+            lutDomainMax = SIMD4<Float>(1, 1, 1, Float(grade.effects.grain / 100.0))
         }
 
         let p = grade.primary
@@ -1373,11 +1378,13 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             Float(p.temperature / 100.0),
             Float(p.tint / 100.0),
             Float(1.0 + p.saturation / 100.0),
-            0
+            Float(grade.effects.bloom / 100.0)
         )
         let primaryLift = SIMD4<Float>(Float(p.lift.red), Float(p.lift.green), Float(p.lift.blue), Float(p.lift.master))
         let primaryGamma = SIMD4<Float>(Float(p.gamma.red), Float(p.gamma.green), Float(p.gamma.blue), Float(p.gamma.master))
         let primaryGain = SIMD4<Float>(Float(p.gain.red), Float(p.gain.green), Float(p.gain.blue), Float(p.gain.master))
+        var hslRedVec = Self.hslVector(grade.hsl.red)
+        hslRedVec.w = Float(grade.effects.vignette / 100.0)
 
         return GradingUniforms(
             ycbcrToRGB: ycbcrToRGB,
@@ -1402,7 +1409,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 Float(crop.width),
                 Float(crop.height)
             ),
-            hslRed: Self.hslVector(grade.hsl.red),
+            hslRed: hslRedVec,
             hslOrange: Self.hslVector(grade.hsl.orange),
             hslYellow: Self.hslVector(grade.hsl.yellow),
             hslGreen: Self.hslVector(grade.hsl.green),

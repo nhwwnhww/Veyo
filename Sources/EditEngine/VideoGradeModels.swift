@@ -792,7 +792,37 @@ public struct VideoHSLSettings: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Per-clip color management + primary + secondary (Curves/HSL) + LUT settings. Persisted inside `catalog.json`.
+/// GPU-accelerated atmospheric video effects (Black Mist Bloom, Organic Film Grain, Bidirectional Vignette).
+public struct VideoEffectsSettings: Codable, Equatable, Hashable, Sendable {
+    /// Black Mist highlight bloom intensity (0...100).
+    public var bloom: Double
+    /// Organic temporal film grain intensity (0...100).
+    public var grain: Double
+    /// Bidirectional vignette (-100...100): negative darkens edges, positive lifts edges (de-vignette).
+    public var vignette: Double
+
+    public static let `default` = VideoEffectsSettings()
+
+    public init(
+        bloom: Double = 0,
+        grain: Double = 0,
+        vignette: Double = 0
+    ) {
+        self.bloom = min(max(bloom.isFinite ? bloom : 0, 0), 100)
+        self.grain = min(max(grain.isFinite ? grain : 0, 0), 100)
+        self.vignette = min(max(vignette.isFinite ? vignette : 0, -100), 100)
+    }
+
+    public var isDefault: Bool {
+        abs(bloom) < 1e-4 && abs(grain) < 1e-4 && abs(vignette) < 1e-4
+    }
+
+    public mutating func reset() {
+        self = .default
+    }
+}
+
+/// Per-clip color management + primary + secondary (Curves/HSL) + LUT + Effects settings. Persisted inside `catalog.json`.
 public struct VideoGradeSettings: Codable, Equatable, Sendable {
     public static let lutIntensityRange: ClosedRange<Double> = 0.0...1.0
     public static let defaultLUTIntensity: Double = 1.0
@@ -803,6 +833,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
     public var primary: PrimaryGradeSettings
     public var curves: VideoCurvesSettings
     public var hsl: VideoHSLSettings
+    public var effects: VideoEffectsSettings
     public var pipelineBypass: VideoPipelineBypassFlags
     public var lut: VideoLUTReference?
     public var lutIntensity: Double
@@ -818,6 +849,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
         primary: PrimaryGradeSettings = .default,
         curves: VideoCurvesSettings = .identity,
         hsl: VideoHSLSettings = .default,
+        effects: VideoEffectsSettings = .default,
         pipelineBypass: VideoPipelineBypassFlags = [],
         lut: VideoLUTReference? = nil,
         lutIntensity: Double = VideoGradeSettings.defaultLUTIntensity,
@@ -830,6 +862,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
         self.primary = primary
         self.curves = curves
         self.hsl = hsl
+        self.effects = effects
         self.pipelineBypass = pipelineBypass
         self.lut = lut
         self.lutIntensity = Self.clampedIntensity(lutIntensity)
@@ -846,6 +879,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
         self.primary = try container.decodeIfPresent(PrimaryGradeSettings.self, forKey: .primary) ?? fallback.primary
         self.curves = try container.decodeIfPresent(VideoCurvesSettings.self, forKey: .curves) ?? fallback.curves
         self.hsl = try container.decodeIfPresent(VideoHSLSettings.self, forKey: .hsl) ?? fallback.hsl
+        self.effects = try container.decodeIfPresent(VideoEffectsSettings.self, forKey: .effects) ?? .default
         self.pipelineBypass = try container.decodeIfPresent(VideoPipelineBypassFlags.self, forKey: .pipelineBypass) ?? []
         self.lut = try container.decodeIfPresent(VideoLUTReference.self, forKey: .lut)
         let intensity = try container.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? fallback.lutIntensity

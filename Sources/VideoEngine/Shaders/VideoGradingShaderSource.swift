@@ -22,6 +22,7 @@ public enum VideoGradingShaderSource {
     constant uint FLAG_HAS_CURVES          = 1u << 9;
     constant uint FLAG_HAS_HSL             = 1u << 10;
     constant uint FLAG_INPUT_IS_APPLE_LOG  = 1u << 11;
+    constant uint FLAG_HAS_EFFECTS         = 1u << 12;
 
     constant uint BYPASS_PRIMARY = 1u << 0;
     constant uint BYPASS_CURVES  = 1u << 1;
@@ -528,6 +529,47 @@ public enum VideoGradingShaderSource {
             if (hasLUT) {
                 float3 lutRGB = sampleLUT(lutTex, rgb, u);
                 rgb = mix(rgb, lutRGB, clamp(u.ycbcrParams1.w, 0.0f, 1.0f));
+            }
+
+            // Atmospheric Video Effects: Black Mist Bloom, Bidirectional Vignette & Organic Film Grain
+            if ((u.flags & FLAG_HAS_EFFECTS) != 0u) {
+                float bloomAmt = clamp(u.primaryBasic1.w, 0.0f, 1.0f);
+                float grainAmt = clamp(u.lutDomainMax.w, 0.0f, 1.0f);
+                float vignetteAmt = clamp(u.hslBands[0].w, -1.0f, 1.0f);
+
+                if (bloomAmt > 1e-4f) {
+                    float luma = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+                    float highlightMask = smoothstep(0.55f, 1.0f, luma);
+                    float glow = highlightMask * highlightMask * bloomAmt * 0.42f;
+                    float3 warmHalo = mix(rgb, float3(luma * 1.04f, luma * 1.01f, luma * 0.96f), 0.35f);
+                    rgb = clamp(rgb + warmHalo * glow, 0.0f, 1.0f);
+                }
+
+                if (abs(vignetteAmt) > 1e-4f) {
+                    float2 uvNorm = (float2(gid) + 0.5f) / float2(max(outTex.get_width(), 1u), max(outTex.get_height(), 1u));
+                    float2 centered = (uvNorm - 0.5f) * float2(2.0f, 2.0f);
+                    float dist2 = dot(centered, centered);
+                    float falloff = smoothstep(0.35f, 1.85f, dist2);
+                    if (vignetteAmt < 0.0f) {
+                        float darken = 1.0f - falloff * (-vignetteAmt) * 0.72f;
+                        rgb *= max(darken, 0.15f);
+                    } else {
+                        float lift = falloff * vignetteAmt * 0.55f;
+                        float3 lifted = rgb * (1.0f + lift) + lift * 0.04f;
+                        rgb = clamp(mix(rgb, lifted, 1.0f - smoothstep(0.75f, 1.0f, max(rgb.r, max(rgb.g, rgb.b)))), 0.0f, 1.0f);
+                    }
+                }
+
+                if (grainAmt > 1e-4f) {
+                    uint seed = u.pad1;
+                    float2 p = float2(gid) + float2(float((seed * 73u) & 1023u), float((seed * 151u) & 1023u));
+                    float h1 = fract(sin(dot(p, float2(12.9898f, 78.233f))) * 43758.5453f);
+                    float h2 = fract(sin(dot(p * 1.37f + 17.13f, float2(39.346f, 11.135f))) * 24634.6345f);
+                    float noise = ((h1 + h2) - 1.0f);
+                    float luma = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+                    float weight = smoothstep(0.02f, 0.25f, luma) * (1.0f - 0.45f * smoothstep(0.75f, 1.0f, luma));
+                    rgb = clamp(rgb + noise * grainAmt * 0.085f * weight, 0.0f, 1.0f);
+                }
             }
         }
 
