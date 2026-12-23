@@ -42,6 +42,9 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
     private struct RenderState {
         var mainLayer: CAMetalLayer?
         var mainDrawableSize: CGSize = .zero
+        var secondaryLayer: CAMetalLayer?
+        var secondaryDrawableSize: CGSize = .zero
+        var secondaryBackgroundGray: Float = 0.0
         var waveformLayer: CAMetalLayer?
         var waveformDrawableSize: CGSize = .zero
         var orientation: VideoDisplayOrientation = .upright
@@ -63,6 +66,9 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
     private struct RenderSnapshot {
         let mainLayer: CAMetalLayer?
         let mainDrawableSize: CGSize
+        let secondaryLayer: CAMetalLayer?
+        let secondaryDrawableSize: CGSize
+        let secondaryBackgroundGray: Float
         let waveformLayer: CAMetalLayer?
         let waveformDrawableSize: CGSize
         let orientation: VideoDisplayOrientation
@@ -165,6 +171,64 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             guard state.mainLayer === layer else { return false }
             state.mainLayer = nil
             state.mainDrawableSize = .zero
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
+    }
+
+    public func attachSecondaryLayer(_ layer: CAMetalLayer?, drawableSize: CGSize, backgroundGray: Float = 0.0) {
+        let clampedBg = min(max(backgroundGray, 0.0), 1.0)
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard state.secondaryLayer !== layer ||
+                  state.secondaryDrawableSize != drawableSize ||
+                  abs(state.secondaryBackgroundGray - clampedBg) > 1e-4 else {
+                return false
+            }
+            state.secondaryLayer = layer
+            state.secondaryDrawableSize = drawableSize
+            state.secondaryBackgroundGray = clampedBg
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
+    }
+
+    public func detachSecondaryLayerIfCurrent(_ layer: CAMetalLayer?) {
+        guard let layer else { return }
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard state.secondaryLayer === layer else { return false }
+            state.secondaryLayer = nil
+            state.secondaryDrawableSize = .zero
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
+    }
+
+    public func updateSecondaryDrawableSize(_ size: CGSize) {
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard state.secondaryDrawableSize != size else { return false }
+            state.secondaryDrawableSize = size
+            state.isDirty = true
+            return true
+        }
+        if changed {
+            triggerRenderIfAvailable()
+        }
+    }
+
+    public func updateSecondaryBackgroundGray(_ gray: Float) {
+        let clamped = min(max(gray, 0.0), 1.0)
+        let changed = stateLock.withLockUnchecked { state -> Bool in
+            guard abs(state.secondaryBackgroundGray - clamped) > 1e-4 else { return false }
+            state.secondaryBackgroundGray = clamped
             state.isDirty = true
             return true
         }
@@ -747,6 +811,9 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             return RenderSnapshot(
                 mainLayer: state.mainLayer,
                 mainDrawableSize: state.mainDrawableSize,
+                secondaryLayer: state.secondaryLayer,
+                secondaryDrawableSize: state.secondaryDrawableSize,
+                secondaryBackgroundGray: state.secondaryBackgroundGray,
                 waveformLayer: state.waveformLayer,
                 waveformDrawableSize: state.waveformDrawableSize,
                 orientation: state.orientation,
@@ -773,20 +840,24 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         let needsMain = snapshot.mainLayer != nil &&
             snapshot.mainDrawableSize.width >= 1 &&
             snapshot.mainDrawableSize.height >= 1
+        let needsSecondary = snapshot.secondaryLayer != nil &&
+            snapshot.secondaryDrawableSize.width >= 1 &&
+            snapshot.secondaryDrawableSize.height >= 1
         let needsWaveform = snapshot.isWaveformVisible &&
             snapshot.waveformLayer != nil &&
             snapshot.waveformDrawableSize.width >= 1 &&
             snapshot.waveformDrawableSize.height >= 1
 
-        guard needsMain || needsWaveform else {
+        guard needsMain || needsSecondary || needsWaveform else {
             semaphore.signal()
             return
         }
 
         let mainDrawable = needsMain ? snapshot.mainLayer?.nextDrawable() : nil
+        let secondaryDrawable = needsSecondary ? snapshot.secondaryLayer?.nextDrawable() : nil
         let waveformDrawable = needsWaveform ? snapshot.waveformLayer?.nextDrawable() : nil
 
-        guard mainDrawable != nil || waveformDrawable != nil else {
+        guard mainDrawable != nil || secondaryDrawable != nil || waveformDrawable != nil else {
             semaphore.signal()
             return
         }
@@ -850,6 +921,16 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                         outputColorSpace: snapshot.grade.outputSpace,
                         effectiveAspect: effectiveAspect,
                         backgroundGray: snapshot.backgroundGray
+                    )
+                }
+                if let secondaryDrawable {
+                    encodeDisplayPass(
+                        commandBuffer: commandBuffer,
+                        gradedTexture: preGradedTexture,
+                        targetTexture: secondaryDrawable.texture,
+                        outputColorSpace: snapshot.grade.outputSpace,
+                        effectiveAspect: effectiveAspect,
+                        backgroundGray: snapshot.secondaryBackgroundGray
                     )
                 }
             } else {
@@ -937,13 +1018,25 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                             backgroundGray: snapshot.backgroundGray
                         )
                     }
+                    if let secondaryDrawable {
+                        encodeDisplayPass(
+                            commandBuffer: commandBuffer,
+                            gradedTexture: graded,
+                            targetTexture: secondaryDrawable.texture,
+                            outputColorSpace: snapshot.grade.outputSpace,
+                            effectiveAspect: effectiveAspect,
+                            backgroundGray: snapshot.secondaryBackgroundGray
+                        )
+                    }
                 } else {
                     encodeClearPasses(
                         commandBuffer: commandBuffer,
                         mainDrawable: mainDrawable,
+                        secondaryDrawable: secondaryDrawable,
                         waveformDrawable: waveformDrawable,
                         waveformMode: snapshot.waveformMode,
-                        backgroundGray: snapshot.backgroundGray
+                        backgroundGray: snapshot.backgroundGray,
+                        secondaryBackgroundGray: snapshot.secondaryBackgroundGray
                     )
                 }
             }
@@ -951,14 +1044,19 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             encodeClearPasses(
                 commandBuffer: commandBuffer,
                 mainDrawable: mainDrawable,
+                secondaryDrawable: secondaryDrawable,
                 waveformDrawable: waveformDrawable,
                 waveformMode: snapshot.waveformMode,
-                backgroundGray: snapshot.backgroundGray
+                backgroundGray: snapshot.backgroundGray,
+                secondaryBackgroundGray: snapshot.secondaryBackgroundGray
             )
         }
 
         if let mainDrawable {
             commandBuffer.present(mainDrawable)
+        }
+        if let secondaryDrawable {
+            commandBuffer.present(secondaryDrawable)
         }
         if let waveformDrawable {
             commandBuffer.present(waveformDrawable)
@@ -1641,9 +1739,11 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
     private func encodeClearPasses(
         commandBuffer: MTLCommandBuffer,
         mainDrawable: CAMetalDrawable?,
+        secondaryDrawable: CAMetalDrawable?,
         waveformDrawable: CAMetalDrawable?,
         waveformMode: WaveformDisplayMode,
-        backgroundGray: Float
+        backgroundGray: Float,
+        secondaryBackgroundGray: Float
     ) {
         if let mainDrawable {
             let linearBg = ColorScience.SRGBTransfer.decode(Double(max(0, backgroundGray)))
@@ -1659,6 +1759,23 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             clearPass.colorAttachments[0].storeAction = .store
             if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: clearPass) {
                 encoder.label = "Moving.MainClear"
+                encoder.endEncoding()
+            }
+        }
+        if let secondaryDrawable {
+            let linearBg = ColorScience.SRGBTransfer.decode(Double(max(0, secondaryBackgroundGray)))
+            let clearPass = MTLRenderPassDescriptor()
+            clearPass.colorAttachments[0].texture = secondaryDrawable.texture
+            clearPass.colorAttachments[0].loadAction = .clear
+            clearPass.colorAttachments[0].clearColor = MTLClearColor(
+                red: linearBg,
+                green: linearBg,
+                blue: linearBg,
+                alpha: 1.0
+            )
+            clearPass.colorAttachments[0].storeAction = .store
+            if let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: clearPass) {
+                encoder.label = "Moving.SecondaryClear"
                 encoder.endEncoding()
             }
         }

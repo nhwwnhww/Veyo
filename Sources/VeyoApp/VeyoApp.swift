@@ -293,6 +293,11 @@ struct VeyoApp: App {
                     appState.isCropToolActive.toggle()
                 }
                 .disabled(isVideoMode || appState.activeModule != .develop)
+                Divider()
+                Button("第二显示屏（监看副屏）") {
+                    openWindow(id: SecondaryDisplayStore.windowID)
+                }
+                .keyboardShortcut("2", modifiers: [.option, .command])
             }
 
             CommandMenu("Media") {
@@ -416,5 +421,10 @@ struct VeyoApp: App {
             ShortcutsGuideWindowView()
         }
         .defaultSize(width: 860, height: 640)
+
+        Window("Veyo · 第二显示屏", id: SecondaryDisplayStore.windowID) {
+            SecondaryDisplayWindowView(appState: appState)
+        }
+        .defaultSize(width: 1120, height: 720)
     }
 }

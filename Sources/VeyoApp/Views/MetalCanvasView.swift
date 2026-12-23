@@ -108,11 +108,12 @@ final class MetalCanvasRenderer: NSObject, MTKViewDelegate {
         backingScale: CGFloat,
         isCropToolActive: Bool,
         isFullscreenPreview: Bool,
-        drawableSize: CGSize
+        drawableSize: CGSize,
+        backgroundGrayOverride: Double? = nil
     ) {
         let clampedScale = max(1.0, backingScale)
         let padding: CGFloat = isFullscreenPreview ? 8.0 : 20.0
-        let backgroundGray: Double = isFullscreenPreview ? 0.0 : 0.08
+        let backgroundGray: Double = backgroundGrayOverride ?? (isFullscreenPreview ? 0.0 : 0.08)
 
         var changed = false
         if latestSnapshot.canvasPointSize != canvasPointSize {
@@ -553,6 +554,7 @@ struct MetalDevelopCanvasView: NSViewRepresentable {
     let canvasPointSize: CGSize
     let isCropToolActive: Bool
     let isFullscreenPreview: Bool
+    var backgroundGrayOverride: Double? = nil
 
     func makeCoordinator() -> MetalCanvasRenderer {
         MetalCanvasRenderer()
@@ -587,7 +589,8 @@ struct MetalDevelopCanvasView: NSViewRepresentable {
             backingScale: backingScale,
             isCropToolActive: isCropToolActive,
             isFullscreenPreview: isFullscreenPreview,
-            drawableSize: view.drawableSize
+            drawableSize: view.drawableSize,
+            backgroundGrayOverride: backgroundGrayOverride
         )
         return view
     }
@@ -599,7 +602,8 @@ struct MetalDevelopCanvasView: NSViewRepresentable {
             backingScale: backingScale,
             isCropToolActive: isCropToolActive,
             isFullscreenPreview: isFullscreenPreview,
-            drawableSize: nsView.drawableSize
+            drawableSize: nsView.drawableSize,
+            backgroundGrayOverride: backgroundGrayOverride
         )
     }
 

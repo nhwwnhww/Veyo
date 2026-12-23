@@ -235,6 +235,20 @@ struct TopBarView: View {
                 .help("打开统一资源中心（音乐库 / 云端特效与 LUTs / 预设库）")
 
                 Button {
+                    openWindow(id: SecondaryDisplayStore.windowID)
+                } label: {
+                    Image(systemName: "display.2")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(DevelopTheme.surfaceSlate)
+                        .foregroundColor(DevelopTheme.labelPrimary)
+                        .cornerRadius(5)
+                }
+                .buttonStyle(.plain)
+                .help("打开第二显示屏 / 监看副屏 (⌥⌘2)")
+
+                Button {
                     openWindow(id: KeyboardShortcutStore.windowID)
                 } label: {
                     Image(systemName: "keyboard")
