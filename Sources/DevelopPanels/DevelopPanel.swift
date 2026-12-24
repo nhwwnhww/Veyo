@@ -87,6 +87,9 @@ public struct DevelopPanel: View {
     private let cameraEXIF: DevelopCameraEXIF?
     private let isNativeRAW: Bool
     private let onSmartEnhance: (() -> Void)?
+    private let photoNoiseAnalysis: PhotoNoiseAnalysis?
+    private let isAnalyzingPhotoNoise: Bool
+    private let onAnalyzePhotoNoise: (() -> Void)?
     private let onPanDetailLoupe: (CGSize) -> Void
     private let onRecenterDetailLoupe: () -> Void
     private let onEditingChanged: (Bool) -> Void
@@ -176,6 +179,9 @@ public struct DevelopPanel: View {
         cameraEXIF: DevelopCameraEXIF? = nil,
         isNativeRAW: Bool = false,
         onSmartEnhance: (() -> Void)? = nil,
+        photoNoiseAnalysis: PhotoNoiseAnalysis? = nil,
+        isAnalyzingPhotoNoise: Bool = false,
+        onAnalyzePhotoNoise: (() -> Void)? = nil,
         onPanDetailLoupe: @escaping (CGSize) -> Void = { _ in },
         onRecenterDetailLoupe: @escaping () -> Void = {},
         onEditingChanged: @escaping (Bool) -> Void
@@ -243,6 +249,9 @@ public struct DevelopPanel: View {
         self.cameraEXIF = cameraEXIF
         self.isNativeRAW = isNativeRAW
         self.onSmartEnhance = onSmartEnhance
+        self.photoNoiseAnalysis = photoNoiseAnalysis
+        self.isAnalyzingPhotoNoise = isAnalyzingPhotoNoise
+        self.onAnalyzePhotoNoise = onAnalyzePhotoNoise
         self.onPanDetailLoupe = onPanDetailLoupe
         self.onRecenterDetailLoupe = onRecenterDetailLoupe
         self.onEditingChanged = onEditingChanged
@@ -363,6 +372,9 @@ public struct DevelopPanel: View {
                             showSharpeningMaskPreview: $showSharpeningMaskPreview,
                             photoISO: photoISO,
                             isNativeRAW: isNativeRAW,
+                            photoNoiseAnalysis: photoNoiseAnalysis,
+                            isAnalyzingPhotoNoise: isAnalyzingPhotoNoise,
+                            onAnalyzePhotoNoise: onAnalyzePhotoNoise,
                             onPanLoupe: onPanDetailLoupe,
                             onRecenterLoupe: onRecenterDetailLoupe,
                             onEditingChanged: onEditingChanged

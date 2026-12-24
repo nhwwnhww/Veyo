@@ -4854,6 +4854,41 @@ final class AppState: ObservableObject {
         onEditingChanged(editing)
     }
 
+    @Published var photoNoiseAnalysis: PhotoNoiseAnalysis? = nil
+    @Published var isAnalyzingPhotoNoise: Bool = false
+
+    func analyzeActivePhotoNoise() {
+        guard activeModule == .develop, let photo = activePhoto, !photo.isMissing, !isAnalyzingPhotoNoise else { return }
+        isAnalyzingPhotoNoise = true
+        let targetPhotoID = photo.id
+        let isoHint = photo.metadata?.iso
+        Task { [weak self] in
+            guard let self else { return }
+            guard let pipeline = await self.ensureSourceLoaded(for: photo) else {
+                guard self.activePhoto?.id == targetPhotoID else { return }
+                self.isAnalyzingPhotoNoise = false
+                self.showToast("无法加载原图进行噪点评估")
+                return
+            }
+            let analysis: PhotoNoiseAnalysis? = await Task.detached(priority: .userInitiated) {
+                try? pipeline.estimateNoise(isoHint: isoHint)
+            }.value
+            guard self.activePhoto?.id == targetPhotoID else { return }
+            self.isAnalyzingPhotoNoise = false
+            guard let analysis else {
+                self.showToast("噪点评估失败，请重试")
+                return
+            }
+            self.photoNoiseAnalysis = analysis
+            var updated = photo.settings
+            updated.aiDenoise = analysis.recommended
+            photo.settings = updated
+            self.persistCurrentPhotoSettings()
+            self.schedulePreviewRender()
+            self.showToast("AI 噪点评估：\(analysis.severityLabel)")
+        }
+    }
+
     func applySmartEnhance() {
         openSmartEnhanceSheet()
     }

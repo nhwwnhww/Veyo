@@ -12,10 +12,14 @@ struct DetailSection: View {
     @Binding var showSharpeningMaskPreview: Bool
     let photoISO: Int?
     let isNativeRAW: Bool
+    let photoNoiseAnalysis: PhotoNoiseAnalysis?
+    let isAnalyzingPhotoNoise: Bool
+    let onAnalyzePhotoNoise: (() -> Void)?
     let onPanLoupe: (CGSize) -> Void
     let onRecenterLoupe: () -> Void
     let onEditingChanged: (Bool) -> Void
 
+    @State private var expandAIDenoise = true
     @State private var expandManualNR = true
     @State private var lastLoupeTranslation: CGSize = .zero
 
@@ -29,6 +33,9 @@ struct DetailSection: View {
         showSharpeningMaskPreview: Binding<Bool> = .constant(false),
         photoISO: Int? = nil,
         isNativeRAW: Bool = false,
+        photoNoiseAnalysis: PhotoNoiseAnalysis? = nil,
+        isAnalyzingPhotoNoise: Bool = false,
+        onAnalyzePhotoNoise: (() -> Void)? = nil,
         onPanLoupe: @escaping (CGSize) -> Void = { _ in },
         onRecenterLoupe: @escaping () -> Void = {},
         onEditingChanged: @escaping (Bool) -> Void
@@ -42,13 +49,16 @@ struct DetailSection: View {
         self._showSharpeningMaskPreview = showSharpeningMaskPreview
         self.photoISO = photoISO
         self.isNativeRAW = isNativeRAW
+        self.photoNoiseAnalysis = photoNoiseAnalysis
+        self.isAnalyzingPhotoNoise = isAnalyzingPhotoNoise
+        self.onAnalyzePhotoNoise = onAnalyzePhotoNoise
         self.onPanLoupe = onPanLoupe
         self.onRecenterLoupe = onRecenterLoupe
         self.onEditingChanged = onEditingChanged
     }
 
     private var isModified: Bool {
-        settings.detail.isModified
+        settings.detail.isModified || settings.aiDenoise.hasActiveEffect
     }
 
     var body: some View {
@@ -333,43 +343,61 @@ struct DetailSection: View {
                 .foregroundStyle(DevelopTheme.labelPrimary)
 
             HStack(spacing: 6) {
-                Button {} label: {
+                Button {
+                    onEditingChanged(true)
+                    settings.aiDenoise.isEnabled.toggle()
+                    if settings.aiDenoise.isEnabled && settings.aiDenoise.strength < 0.5 {
+                        settings.aiDenoise.strength = 35.0
+                    }
+                    onEditingChanged(false)
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        expandAIDenoise = true
+                    }
+                } label: {
                     HStack(spacing: 4) {
                         Image(systemName: "sparkles")
                             .font(.system(size: 10))
-                        Text("Denoise…")
+                        Text(settings.aiDenoise.isEnabled ? "AI 降噪已开启" : "AI 降噪")
                             .font(DevelopTheme.smallActionFont)
                     }
-                    .foregroundStyle(DevelopTheme.labelMuted)
+                    .foregroundStyle(settings.aiDenoise.isEnabled ? Color.white : DevelopTheme.labelPrimary)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 5)
-                    .background(DevelopTheme.wellBackground.opacity(0.6))
+                    .background(settings.aiDenoise.isEnabled ? DevelopTheme.accent : DevelopTheme.wellBackground)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .overlay(
                         RoundedRectangle(cornerRadius: 4)
-                            .stroke(DevelopTheme.border.opacity(0.6), lineWidth: 0.75)
+                            .stroke(settings.aiDenoise.isEnabled ? DevelopTheme.accent : DevelopTheme.border, lineWidth: 0.75)
                     )
                 }
                 .buttonStyle(.plain)
-                .disabled(true)
-                .help("Reserved for local CoreML AI Denoise model (Coming Soon)")
+                .help("开启/关闭端侧 GPU 自适应 AI 降噪（支持边缘与主体细节保留）")
 
                 Button {
-                    let rec = DetailSettings.recommendedDenoise(forISO: photoISO, isNativeRAW: isNativeRAW)
-                    onEditingChanged(true)
-                    settings.detailEnabled = true
-                    settings.luminanceNoiseReduction = rec.luminance
-                    settings.luminanceNoiseDetail = rec.lumDetail
-                    settings.luminanceNoiseContrast = rec.lumContrast
-                    settings.colorNoiseReduction = rec.color
-                    settings.colorNoiseDetail = rec.colorDetail
-                    settings.colorNoiseSmoothness = rec.colorSmoothness
-                    onEditingChanged(false)
+                    if let onAnalyzePhotoNoise {
+                        onAnalyzePhotoNoise()
+                    } else {
+                        let rec = DetailSettings.recommendedDenoise(forISO: photoISO, isNativeRAW: isNativeRAW)
+                        onEditingChanged(true)
+                        settings.aiDenoise.isEnabled = true
+                        settings.aiDenoise.strength = max(20.0, min(80.0, rec.luminance))
+                        settings.aiDenoise.colorStrength = max(30.0, min(90.0, rec.color))
+                        onEditingChanged(false)
+                    }
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        expandAIDenoise = true
+                    }
                 } label: {
                     HStack(spacing: 4) {
-                        Image(systemName: "wand.and.stars")
-                            .font(.system(size: 10))
-                        Text("Auto Denoise")
+                        if isAnalyzingPhotoNoise {
+                            ProgressView()
+                                .controlSize(.mini)
+                                .scaleEffect(0.65)
+                        } else {
+                            Image(systemName: "wand.and.stars")
+                                .font(.system(size: 10))
+                        }
+                        Text(isAnalyzingPhotoNoise ? "评估中…" : "AI 智能评估")
                             .font(DevelopTheme.smallActionFont)
                     }
                     .foregroundStyle(DevelopTheme.labelPrimary)
@@ -383,8 +411,11 @@ struct DetailSection: View {
                     )
                 }
                 .buttonStyle(.plain)
-                .help(photoISO.map { "Apply recommended Luminance & Color NR for ISO \($0)" } ?? "Apply recommended Luminance & Color NR")
+                .disabled(isAnalyzingPhotoNoise)
+                .help("分析当前照片亮暗部与彩噪方差，自动推荐 AI 降噪参数")
             }
+
+            aiDenoiseControlsBlock
 
             Button {
                 withAnimation(.easeInOut(duration: 0.14)) {
@@ -481,6 +512,139 @@ struct DetailSection: View {
                 }
             }
         }
+    }
+
+    private var aiDenoiseControlsBlock: some View {
+        let ai = settings.aiDenoise
+        let slotStatus = PhotoAIDenoiseModelRegistry.shared.slotStatus
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.14)) {
+                        expandAIDenoise.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: expandAIDenoise ? "chevron.down" : "chevron.right")
+                            .font(.system(size: 8.5, weight: .semibold))
+                            .foregroundStyle(DevelopTheme.labelMuted)
+                        Text("AI 降噪参数")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                    }
+                }
+                .buttonStyle(.plain)
+
+                Spacer()
+
+                Picker("", selection: $settings.aiDenoise.engineMode) {
+                    ForEach(AIDenoiseEngineMode.allCases) { mode in
+                        Text(mode.shortBadge).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .controlSize(.mini)
+                .frame(width: 112)
+
+                if !ai.isDefault {
+                    Button("重置") {
+                        onEditingChanged(true)
+                        settings.aiDenoise = .default
+                        onEditingChanged(false)
+                    }
+                    .buttonStyle(.plain)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(DevelopTheme.accent)
+                }
+            }
+
+            if let analysis = photoNoiseAnalysis {
+                HStack(spacing: 6) {
+                    Text("噪点：\(analysis.severityLabel)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(DevelopTheme.accent)
+                    Spacer()
+                    Text(String(format: "亮度 %.0f · 彩噪 %.0f · 暗部 %.1fx", analysis.lumaNoiseScore, analysis.chromaNoiseScore, analysis.shadowNoiseRatio))
+                        .font(.system(size: 9.5, design: .monospaced))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(DevelopTheme.wellBackground)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            } else if ai.engineMode == .coreML && !slotStatus.isReady {
+                HStack(spacing: 5) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(DevelopTheme.labelMuted)
+                    Text(slotStatus.detailText)
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                        .lineLimit(2)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(DevelopTheme.wellBackground.opacity(0.8))
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+            }
+
+            if expandAIDenoise {
+                ParameterSlider(
+                    title: "亮度降噪",
+                    value: Binding(
+                        get: { settings.aiDenoise.strength },
+                        set: { val in
+                            settings.aiDenoise.strength = val
+                            if val > 0.5 && !settings.aiDenoise.isEnabled {
+                                settings.aiDenoise.isEnabled = true
+                            }
+                        }
+                    ),
+                    range: 0...100,
+                    defaultValue: 0,
+                    step: 1,
+                    decimals: 0,
+                    onEditingChanged: onEditingChanged
+                )
+                ParameterSlider(
+                    title: "彩噪抑制",
+                    value: $settings.aiDenoise.colorStrength,
+                    range: 0...100,
+                    defaultValue: 45,
+                    step: 1,
+                    decimals: 0,
+                    onEditingChanged: onEditingChanged
+                )
+                .opacity(ai.isEnabled ? 1.0 : 0.45)
+                ParameterSlider(
+                    title: "细节保留",
+                    value: $settings.aiDenoise.detailPreservation,
+                    range: 0...100,
+                    defaultValue: 65,
+                    step: 1,
+                    decimals: 0,
+                    onEditingChanged: onEditingChanged
+                )
+                .opacity(ai.isEnabled ? 1.0 : 0.45)
+                ParameterSlider(
+                    title: "暗部加强",
+                    value: $settings.aiDenoise.shadowBoost,
+                    range: 0...100,
+                    defaultValue: 55,
+                    step: 1,
+                    decimals: 0,
+                    onEditingChanged: onEditingChanged
+                )
+                .opacity(ai.isEnabled ? 1.0 : 0.45)
+            }
+        }
+        .padding(7)
+        .background(DevelopTheme.wellBackground.opacity(0.45))
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .overlay(
+            RoundedRectangle(cornerRadius: 5)
+                .stroke(DevelopTheme.border.opacity(0.75), lineWidth: 0.75)
+        )
     }
 }
 

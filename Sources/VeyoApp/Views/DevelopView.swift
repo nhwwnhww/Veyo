@@ -672,6 +672,11 @@ private struct DevelopPanelHost: View {
             onSmartEnhance: {
                 appState.applySmartEnhance()
             },
+            photoNoiseAnalysis: appState.photoNoiseAnalysis,
+            isAnalyzingPhotoNoise: appState.isAnalyzingPhotoNoise,
+            onAnalyzePhotoNoise: {
+                appState.analyzeActivePhotoNoise()
+            },
             onPanDetailLoupe: { delta in
                 appState.panDetailLoupe(deltaPoints: delta)
             },

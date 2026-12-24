@@ -23,6 +23,8 @@ public enum VideoGradingShaderSource {
     constant uint FLAG_HAS_HSL             = 1u << 10;
     constant uint FLAG_INPUT_IS_APPLE_LOG  = 1u << 11;
     constant uint FLAG_HAS_EFFECTS         = 1u << 12;
+    constant uint FLAG_HAS_DENOISE         = 1u << 13;
+    constant uint FLAG_HAS_PREV_FRAME      = 1u << 14;
 
     constant uint BYPASS_PRIMARY = 1u << 0;
     constant uint BYPASS_CURVES  = 1u << 1;
@@ -51,6 +53,7 @@ public enum VideoGradingShaderSource {
         float4 primaryGain;         // (r, g, b, master)
         float4 cropRect;            // (minX, minY, width, height)
         float4 hslBands[8];         // R, O, Y, G, A, B, P, M: (hueNorm, satNorm, lumNorm, 0)
+        float4 denoiseParams;       // (spatialStrength, temporalStrength, chromaStrength, detailPreservation)
     };
 
     struct ViewportDisplayUniforms {
@@ -405,6 +408,7 @@ public enum VideoGradingShaderSource {
         texture2d<float, access::write> outTex [[texture(2)]],
         texture3d<float, access::sample> lutTex [[texture(3)]],
         texture2d<float, access::sample> curvesTex [[texture(4)]],
+        texture2d<float, access::read> prevGradedTex [[texture(5)]],
         constant GradingUniforms& u [[buffer(0)]],
         uint2 gid [[thread_position_in_grid]]
     ) {
@@ -437,21 +441,23 @@ public enum VideoGradingShaderSource {
         float2 srcMaxCoord = float2(float(max(int(srcW) - 1, 0)), float(max(int(srcH) - 1, 0)));
         uint2 srcCoord = uint2(clamp(floor(float2(su, sv) * float2(float(srcW), float(srcH))), float2(0.0f), srcMaxCoord));
 
-        float3 rgb;
-        if ((u.flags & FLAG_INPUT_IS_RGBA) != 0u) {
-            rgb = lumaTex.read(srcCoord).rgb;
-        } else {
-            float sY = lumaTex.read(srcCoord).r;
+        auto sampleSourceAt = [&](int2 coord) -> float3 {
+            uint2 clampedCoord = uint2(clamp(coord, int2(0), int2(int(srcW) - 1, int(srcH) - 1)));
+            if ((u.flags & FLAG_INPUT_IS_RGBA) != 0u) {
+                return lumaTex.read(clampedCoord).rgb;
+            }
+            float sY = lumaTex.read(clampedCoord).r;
             constexpr sampler chromaSampler(coord::normalized, address::clamp_to_edge, filter::linear);
             float2 srcDim = float2(float(srcW), float(srcH));
             float2 chromaDim = float2(float(chromaTex.get_width()), float(chromaTex.get_height()));
-            float2 lumaPos = float2(su, sv) * srcDim - 0.5f;
+            float2 normUV = (float2(clampedCoord) + 0.5f) / max(srcDim, float2(1.0f));
+            float2 lumaPos = float2(clampedCoord);
             float chromaU = (chromaDim.x < srcDim.x)
                 ? ((lumaPos.x * 0.5f + 0.5f) / max(chromaDim.x, 1.0f))
-                : su;
+                : normUV.x;
             float chromaV = (chromaDim.y < srcDim.y)
                 ? ((lumaPos.y * 0.5f + 0.5f) / max(chromaDim.y, 1.0f))
-                : sv;
+                : normUV.y;
             float2 sCbCr = chromaTex.sample(chromaSampler, float2(chromaU, chromaV)).rg;
 
             float codeScale = u.ycbcrParams0.x;
@@ -463,7 +469,60 @@ public enum VideoGradingShaderSource {
             float yNorm = (sY * codeScale - lumaOffset) / lumaRange;
             float cbNorm = (sCbCr.x * codeScale - chromaOffset) / chromaRange;
             float crNorm = (sCbCr.y * codeScale - chromaOffset) / chromaRange;
-            rgb = u.ycbcrToRGB * float3(yNorm, cbNorm, crNorm);
+            return u.ycbcrToRGB * float3(yNorm, cbNorm, crNorm);
+        };
+
+        float3 rgb = sampleSourceAt(int2(srcCoord));
+
+        // Stage 0: Edge-Aware 3x3 YCbCr Bilateral Spatial AI Denoise (pre-CST, detail-preserving)
+        if ((u.flags & FLAG_HAS_DENOISE) != 0u && u.bypassGrading == 0u) {
+            float spatialStr = clamp(u.denoiseParams.x, 0.0f, 1.0f);
+            float chromaStr = clamp(u.denoiseParams.z, 0.0f, 1.0f);
+            float detailKeep = clamp(u.denoiseParams.w, 0.0f, 1.0f);
+            if (spatialStr > 0.005f || chromaStr > 0.005f) {
+                float cy = dot(rgb, float3(0.2126f, 0.7152f, 0.0722f));
+                float ccb = (rgb.b - cy) * 0.5389f;
+                float ccr = (rgb.r - cy) * 0.6350f;
+
+                float sigmaY = mix(0.015f, 0.14f, spatialStr) * mix(1.25f, 0.48f, detailKeep);
+                float sigmaC = mix(0.025f, 0.22f, chromaStr);
+                float inv2SigmaY2 = 1.0f / max(2.0f * sigmaY * sigmaY, 1e-5f);
+                float inv2SigmaC2 = 1.0f / max(2.0f * sigmaC * sigmaC, 1e-5f);
+
+                float sumY = cy;
+                float wSumY = 1.0f;
+                float2 sumC = float2(ccb, ccr);
+                float wSumC = 1.0f;
+                int2 baseCoord = int2(srcCoord);
+
+                for (int dy = -1; dy <= 1; ++dy) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) { continue; }
+                        float3 nRGB = sampleSourceAt(baseCoord + int2(dx, dy));
+                        float ny = dot(nRGB, float3(0.2126f, 0.7152f, 0.0722f));
+                        float ncb = (nRGB.b - ny) * 0.5389f;
+                        float ncr = (nRGB.r - ny) * 0.6350f;
+
+                        float spatialW = (dx == 0 || dy == 0) ? 0.75f : 0.45f;
+                        float diffY = ny - cy;
+                        float wY = spatialW * exp(-(diffY * diffY) * inv2SigmaY2);
+                        sumY += ny * wY;
+                        wSumY += wY;
+
+                        float2 diffC = float2(ncb - ccb, ncr - ccr);
+                        float wC = spatialW * exp(-dot(diffC, diffC) * inv2SigmaC2) * exp(-(diffY * diffY) * inv2SigmaY2 * 0.35f);
+                        sumC += float2(ncb, ncr) * wC;
+                        wSumC += wC;
+                    }
+                }
+
+                float outY = mix(cy, sumY / max(wSumY, 1e-5f), spatialStr * mix(1.0f, 0.68f, detailKeep));
+                float2 outC = mix(float2(ccb, ccr), sumC / max(wSumC, 1e-5f), chromaStr);
+                float rOut = outY + outC.y / 0.6350f;
+                float bOut = outY + outC.x / 0.5389f;
+                float gOut = (outY - 0.2126f * rOut - 0.0722f * bOut) / 0.7152f;
+                rgb = float3(rOut, gOut, bOut);
+            }
         }
 
         bool bypassAll = (u.bypassGrading != 0u);
@@ -529,6 +588,20 @@ public enum VideoGradingShaderSource {
             if (hasLUT) {
                 float3 lutRGB = sampleLUT(lutTex, rgb, u);
                 rgb = mix(rgb, lutRGB, clamp(u.ycbcrParams1.w, 0.0f, 1.0f));
+            }
+
+            // Motion-Adaptive Temporal Anti-Flicker Denoise (blends previous sequential graded frame only on static pixels)
+            if ((u.flags & FLAG_HAS_DENOISE) != 0u && (u.flags & FLAG_HAS_PREV_FRAME) != 0u && u.bypassGrading == 0u) {
+                float temporalStr = clamp(u.denoiseParams.y, 0.0f, 1.0f);
+                if (temporalStr > 0.005f && gid.x < prevGradedTex.get_width() && gid.y < prevGradedTex.get_height()) {
+                    float3 prevRGB = prevGradedTex.read(gid).rgb;
+                    float3 delta = abs(rgb - prevRGB);
+                    float motion = max(delta.r, max(delta.g, delta.b));
+                    float motionThreshold = mix(0.035f, 0.12f, temporalStr);
+                    float staticConfidence = 1.0f - smoothstep(motionThreshold * 0.35f, motionThreshold, motion);
+                    float blendAlpha = clamp(temporalStr * 0.58f * staticConfidence, 0.0f, 0.58f);
+                    rgb = mix(rgb, prevRGB, blendAlpha);
+                }
             }
 
             // Atmospheric Video Effects: Black Mist Bloom, Bidirectional Vignette & Organic Film Grain

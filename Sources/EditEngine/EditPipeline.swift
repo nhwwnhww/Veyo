@@ -94,6 +94,7 @@ public final class EditPipeline: @unchecked Sendable {
     }
 
     public let source: RawImageSource
+    private let aiDenoiseProcessor = PhotoAIDenoiseProcessor()
 
     private let lock = NSLock()
     private let baseTextureSingleFlight = SingleFlight<BaseFlightKey, CIImage>()
@@ -346,6 +347,19 @@ public final class EditPipeline: @unchecked Sendable {
         try renderUncroppedInternal(settings, quality: quality, interactive: false)
     }
 
+    /// Runs on-device Laplacian/MAD noise estimation on a fast proxy image and returns recommended Photo AI Denoise settings.
+    public func estimateNoise(isoHint: Int? = nil) throws -> PhotoNoiseAnalysis {
+        let previewQuality: RenderQuality = .preview(maxPixelSize: 1200)
+        let scaleFactor = computeScaleFactor(for: previewQuality)
+        let base = try baseLinearImage(scaleFactor: scaleFactor, builtInLensCorrection: false, quality: previewQuality)
+        return aiDenoiseProcessor.estimateNoise(
+            in: base,
+            ciContext: RenderContext.shared.ciContext,
+            isoHint: isoHint.map(Double.init),
+            isNativeRAW: source.mode == .nativeRAW
+        )
+    }
+
     private func renderUncroppedInternal(
         _ settings: EditSettings,
         quality: RenderQuality,
@@ -378,6 +392,23 @@ public final class EditPipeline: @unchecked Sendable {
         image = applyWBAndExposure(image, settings: settings)
         if source.usesCanonFilmicBaseCurve {
             image = RawImageSource.applyCanonStandardFilmicCurve(image).cropped(to: image.extent)
+        }
+
+        // On-device GPU Adaptive AI Denoise (or registered CoreML plugin slot) before manual Detail/Sharpening
+        if settings.aiDenoise.hasActiveEffect {
+            let isPreviewQuality: Bool
+            if case .preview = quality {
+                isPreviewQuality = true
+            } else {
+                isPreviewQuality = false
+            }
+            image = aiDenoiseProcessor.apply(
+                to: image,
+                settings: settings.aiDenoise,
+                ciContext: RenderContext.shared.ciContext,
+                subjectMask: nil,
+                isPreview: isPreviewQuality
+            )
         }
 
         // GPU Color NR -> Luminance NR -> Sharpening (after WB/Exposure, before Lens/Tone/Color)

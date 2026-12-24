@@ -62,6 +62,7 @@ private struct VideoColorInspectorContent: View {
     @State private var primaryWheelsExpanded = true
     @State private var basicExpanded = true
     @State private var effectsExpanded = true
+    @State private var denoiseExpanded = true
     @State private var lutExpanded = true
     @State private var cropExpanded = true
     @State private var clipInfoExpanded = true
@@ -100,6 +101,7 @@ private struct VideoColorInspectorContent: View {
                             primaryWheelsSection
                             basicSection
                             effectsSection
+                            denoiseSection
                         case .curves:
                             VideoCurvesSectionView(
                                 workspace: workspace,
@@ -691,6 +693,162 @@ private struct VideoColorInspectorContent: View {
                 onReset: { workspace.updateActiveTimelineGrade { $0.effects.vignette = 0 } },
                 onEditingChanged: { _ in }
             )
+        }
+    }
+
+    private var denoiseSection: some View {
+        let denoise = activeGrade.denoise
+        let slotStatus = VideoAIDenoiseModelRegistry.shared.slotStatus
+        return PanelSection(
+            title: "AI 降噪 · Video Denoise",
+            isExpanded: $denoiseExpanded,
+            isModified: denoise.hasActiveEffect,
+            onReset: {
+                workspace.updateActiveTimelineGrade { $0.denoise = .default }
+                workspace.videoNoiseAnalysis = nil
+            }
+        ) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 6) {
+                    Button {
+                        workspace.updateActiveTimelineGrade { g in
+                            g.denoise.isEnabled.toggle()
+                            if g.denoise.isEnabled && g.denoise.strength < 0.5 {
+                                g.denoise.strength = 35.0
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Image(systemName: denoise.isEnabled ? "sparkles" : "sparkle")
+                                .font(.system(size: 10))
+                            Text(denoise.isEnabled ? "AI 降噪已开启" : "开启 AI 降噪")
+                                .font(DevelopTheme.smallActionFont)
+                        }
+                        .foregroundStyle(denoise.isEnabled ? Color.white : DevelopTheme.labelPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(denoise.isEnabled ? DevelopTheme.accent : DevelopTheme.wellBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(denoise.isEnabled ? DevelopTheme.accent : DevelopTheme.border, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+
+                    Button {
+                        workspace.analyzeActiveVideoNoise()
+                    } label: {
+                        HStack(spacing: 4) {
+                            if workspace.isAnalyzingVideoNoise {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                    .scaleEffect(0.65)
+                            } else {
+                                Image(systemName: "wand.and.stars")
+                                    .font(.system(size: 10))
+                            }
+                            Text(workspace.isAnalyzingVideoNoise ? "评估中…" : "AI 帧噪点评估")
+                                .font(DevelopTheme.smallActionFont)
+                        }
+                        .foregroundStyle(DevelopTheme.labelPrimary)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(DevelopTheme.wellBackground)
+                        .clipShape(RoundedRectangle(cornerRadius: 4))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 4)
+                                .stroke(DevelopTheme.border, lineWidth: 0.75)
+                        )
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(workspace.isAnalyzingVideoNoise)
+                }
+
+                HStack(spacing: 6) {
+                    Image(systemName: "cpu")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(DevelopTheme.labelMuted)
+                    Text(slotStatus.isReady ? slotStatus.badgeText : "GPU 实时空域 + 时域防闪烁 · CoreML 槽位就绪")
+                        .font(.system(size: 10))
+                        .foregroundStyle(DevelopTheme.labelSecondary)
+                        .lineLimit(1)
+                }
+
+                if let analysis = workspace.videoNoiseAnalysis {
+                    HStack(spacing: 6) {
+                        Text("噪点等级：\(analysis.severityLabel)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(DevelopTheme.accent)
+                        Spacer()
+                        Text(String(format: "亮度 %.0f · 彩噪 %.0f", analysis.lumaNoiseScore, analysis.chromaNoiseScore))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(DevelopTheme.labelSecondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(DevelopTheme.wellBackground)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                }
+
+                ParameterSlider(
+                    title: "空域降噪",
+                    value: Binding(
+                        get: { denoise.strength },
+                        set: { val in
+                            workspace.updateActiveTimelineGrade { g in
+                                g.denoise.strength = val
+                                if val > 0.5 && !g.denoise.isEnabled { g.denoise.isEnabled = true }
+                            }
+                        }
+                    ),
+                    range: 0...100,
+                    defaultValue: 0,
+                    step: 1,
+                    decimals: 0,
+                    onReset: { workspace.updateActiveTimelineGrade { $0.denoise.strength = 0 } },
+                    onEditingChanged: { _ in }
+                )
+                ParameterSlider(
+                    title: "时域防闪烁",
+                    value: Binding(
+                        get: { denoise.temporalStrength },
+                        set: { val in workspace.updateActiveTimelineGrade { $0.denoise.temporalStrength = val } }
+                    ),
+                    range: 0...100,
+                    defaultValue: 50,
+                    step: 1,
+                    decimals: 0,
+                    onReset: { workspace.updateActiveTimelineGrade { $0.denoise.temporalStrength = 50 } },
+                    onEditingChanged: { _ in }
+                )
+                ParameterSlider(
+                    title: "彩噪抑制",
+                    value: Binding(
+                        get: { denoise.chromaStrength },
+                        set: { val in workspace.updateActiveTimelineGrade { $0.denoise.chromaStrength = val } }
+                    ),
+                    range: 0...100,
+                    defaultValue: 50,
+                    step: 1,
+                    decimals: 0,
+                    onReset: { workspace.updateActiveTimelineGrade { $0.denoise.chromaStrength = 50 } },
+                    onEditingChanged: { _ in }
+                )
+                ParameterSlider(
+                    title: "细节保留",
+                    value: Binding(
+                        get: { denoise.detailPreservation },
+                        set: { val in workspace.updateActiveTimelineGrade { $0.denoise.detailPreservation = val } }
+                    ),
+                    range: 0...100,
+                    defaultValue: 65,
+                    step: 1,
+                    decimals: 0,
+                    onReset: { workspace.updateActiveTimelineGrade { $0.denoise.detailPreservation = 65 } },
+                    onEditingChanged: { _ in }
+                )
+            }
         }
     }
 

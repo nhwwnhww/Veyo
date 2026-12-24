@@ -834,6 +834,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
     public var curves: VideoCurvesSettings
     public var hsl: VideoHSLSettings
     public var effects: VideoEffectsSettings
+    public var denoise: VideoDenoiseSettings
     public var pipelineBypass: VideoPipelineBypassFlags
     public var lut: VideoLUTReference?
     public var lutIntensity: Double
@@ -850,6 +851,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
         curves: VideoCurvesSettings = .identity,
         hsl: VideoHSLSettings = .default,
         effects: VideoEffectsSettings = .default,
+        denoise: VideoDenoiseSettings = .default,
         pipelineBypass: VideoPipelineBypassFlags = [],
         lut: VideoLUTReference? = nil,
         lutIntensity: Double = VideoGradeSettings.defaultLUTIntensity,
@@ -863,6 +865,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
         self.curves = curves
         self.hsl = hsl
         self.effects = effects
+        self.denoise = denoise
         self.pipelineBypass = pipelineBypass
         self.lut = lut
         self.lutIntensity = Self.clampedIntensity(lutIntensity)
@@ -880,6 +883,7 @@ public struct VideoGradeSettings: Codable, Equatable, Sendable {
         self.curves = try container.decodeIfPresent(VideoCurvesSettings.self, forKey: .curves) ?? fallback.curves
         self.hsl = try container.decodeIfPresent(VideoHSLSettings.self, forKey: .hsl) ?? fallback.hsl
         self.effects = try container.decodeIfPresent(VideoEffectsSettings.self, forKey: .effects) ?? .default
+        self.denoise = try container.decodeIfPresent(VideoDenoiseSettings.self, forKey: .denoise) ?? .default
         self.pipelineBypass = try container.decodeIfPresent(VideoPipelineBypassFlags.self, forKey: .pipelineBypass) ?? []
         self.lut = try container.decodeIfPresent(VideoLUTReference.self, forKey: .lut)
         let intensity = try container.decodeIfPresent(Double.self, forKey: .lutIntensity) ?? fallback.lutIntensity

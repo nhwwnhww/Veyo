@@ -958,6 +958,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
     public var crop: CropSettings = .none
     public var masks: [MaskLayer] = []
     public var liquify: PhotoLiquifySettings = .default
+    public var aiDenoise: PhotoAIDenoiseSettings = .default
 
     public init() {}
 
@@ -1022,6 +1023,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         case crop
         case masks
         case liquify
+        case aiDenoise
     }
 
     public init(from decoder: Decoder) throws {
@@ -1068,6 +1070,7 @@ public struct EditSettings: Codable, Equatable, Sendable {
         self.crop = try c.decodeIfPresent(CropSettings.self, forKey: .crop) ?? .none
         self.masks = try c.decodeIfPresent([MaskLayer].self, forKey: .masks) ?? []
         self.liquify = try c.decodeIfPresent(PhotoLiquifySettings.self, forKey: .liquify) ?? .default
+        self.aiDenoise = try c.decodeIfPresent(PhotoAIDenoiseSettings.self, forKey: .aiDenoise) ?? .default
     }
 }
 
@@ -1233,6 +1236,7 @@ public struct EditSettingsSyncOptions: Equatable, Sendable {
         }
         if detail {
             result.detail = source.detail
+            result.aiDenoise = source.aiDenoise
         }
         if opticsAndEffects {
             result.lensCorrection = source.lensCorrection

@@ -205,6 +205,7 @@ public struct HandoffPhotoGrade: Codable, Equatable, Sendable {
     public var pointColor: HandoffPointColor?
     public var maskCount: Int
     public var liquify: PhotoLiquifySettings? = nil
+    public var aiDenoise: PhotoAIDenoiseSettings? = nil
 }
 
 public struct HandoffVideoGrade: Codable, Equatable, Sendable {
@@ -225,6 +226,7 @@ public struct HandoffVideoGrade: Codable, Equatable, Sendable {
     public var bloom: Double? = nil
     public var grain: Double? = nil
     public var vignette: Double? = nil
+    public var denoise: VideoDenoiseSettings? = nil
 }
 
 // MARK: - Merge Policy & Matching Preview
@@ -551,6 +553,12 @@ public enum VeyoHandoffMapper {
             result.liquify = .default
         }
 
+        if let aiDenoise = mobile.aiDenoise {
+            result.aiDenoise = aiDenoise
+        } else {
+            result.aiDenoise = .default
+        }
+
         return result
     }
 
@@ -615,6 +623,7 @@ public enum VeyoHandoffMapper {
             grain: mobile.grain ?? 0,
             vignette: mobile.vignette ?? 0
         )
+        result.denoise = mobile.denoise ?? .default
 
         return result
     }
@@ -737,7 +746,8 @@ public enum VeyoHandoffMapper {
             colorMixer: mixer,
             pointColor: pointColor,
             maskCount: 0,
-            liquify: s.liquify.isDefault ? nil : s.liquify
+            liquify: s.liquify.isDefault ? nil : s.liquify,
+            aiDenoise: s.aiDenoise.isDefault ? nil : s.aiDenoise
         )
     }
 
@@ -887,7 +897,8 @@ extension VeyoHandoffPack {
                 lookPresetID: nil,
                 bloom: g.effects.bloom > 0 ? g.effects.bloom : nil,
                 grain: g.effects.grain > 0 ? g.effects.grain : nil,
-                vignette: abs(g.effects.vignette) > 1e-4 ? g.effects.vignette : nil
+                vignette: abs(g.effects.vignette) > 1e-4 ? g.effects.vignette : nil,
+                denoise: g.denoise.isDefault ? nil : g.denoise
             )
             let effectiveRatingAt = video.ratingUpdatedAt ?? (video.rating > 0 ? video.editedAt : nil)
             let effectiveGradeAt = video.gradeUpdatedAt ?? (!g.isDefault ? video.editedAt : nil)

@@ -33,11 +33,15 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
     private let dummyChromaTexture: MTLTexture
     private let dummyLUTTexture: MTLTexture
     private let dummyCurvesTexture: MTLTexture
+    private let dummyPrevFrameTexture: MTLTexture
     private let cachedCurvesTexture: MTLTexture
     private let curvesCacheLock = OSAllocatedUnfairLock<VideoCurvesSettings?>(initialState: nil)
 
     /// Owned exclusively by `renderQueue` for live playback frames.
     private var gradedTexture: MTLTexture?
+    /// Previous sequential graded frame for motion-adaptive temporal anti-flicker denoise.
+    private var prevGradedTexture: MTLTexture?
+    private var lastTemporalPTS: CMTime = .invalid
 
     private struct RenderState {
         var mainLayer: CAMetalLayer?
@@ -127,6 +131,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         self.dummyChromaTexture = try Self.makeDummyChromaTexture(device: device)
         self.dummyLUTTexture = try Self.makeDummyLUTTexture(device: device)
         self.dummyCurvesTexture = try Self.makeCurvesLUTTexture(device: device, lutData: VideoCurvesSettings.identity.bake256LUT())
+        self.dummyPrevFrameTexture = try Self.makeDummyPrevFrameTexture(device: device)
         self.cachedCurvesTexture = try Self.makeCurvesLUTTexture(device: device, lutData: VideoCurvesSettings.identity.bake256LUT())
 
         var cache: CVMetalTextureCache?
@@ -392,11 +397,23 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         renderQueue.async { [weak self] in
             self?.lastDiagSignature = nil
             self?.lastDiagPixelBufferID = nil
+            self?.prevGradedTexture = nil
+            self?.lastTemporalPTS = .invalid
             if let cache {
                 CVMetalTextureCacheFlush(cache, 0)
             }
             self?.triggerRenderIfAvailable()
         }
+    }
+
+    /// Estimates luma and chroma noise variance from the currently submitted video frame.
+    public func analyzeCurrentFrameNoise() -> VideoNoiseAnalysis? {
+        let pixelBuffer: CVPixelBuffer? = stateLock.withLockUnchecked { $0.lastPixelBuffer }
+        guard let pixelBuffer else { return nil }
+        return VideoNoiseAnalyzer.analyze(
+            pixelBuffer: pixelBuffer,
+            isCoreMLReady: VideoAIDenoiseModelRegistry.shared.slotStatus.isReady
+        )
     }
 
     public func updatePlaybackDiagnostics(isPlaying: Bool, playerRate: Float) {
@@ -951,6 +968,18 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                 )
                 if let graded = ensureGradedTexture(width: outDims.width, height: outDims.height) {
                     let cachedLUT = snapshot.lutURL.flatMap { lutCache.cachedTexture(for: $0) }
+                    let pts = snapshot.presentationTime
+                    let isSequentialFrame: Bool = {
+                        guard pts.isValid, lastTemporalPTS.isValid else { return false }
+                        let delta = abs(CMTimeGetSeconds(pts) - CMTimeGetSeconds(lastTemporalPTS))
+                        return delta > 0.001 && delta < 0.25
+                    }()
+                    let canUsePrevFrame = snapshot.grade.denoise.hasActiveEffect
+                        && snapshot.grade.denoise.temporalStrength > 0.5
+                        && !snapshot.isBypassingGrading
+                        && isSequentialFrame
+                        && prevGradedTexture?.width == outDims.width
+                        && prevGradedTexture?.height == outDims.height
                     var uniforms = makeGradingUniforms(
                         pixelBuffer: pixelBuffer,
                         descriptor: descriptor,
@@ -958,7 +987,8 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                         crop: effectiveCrop,
                         orientation: snapshot.orientation,
                         cachedLUT: cachedLUT,
-                        bypassGrading: snapshot.isBypassingGrading
+                        bypassGrading: snapshot.isBypassingGrading,
+                        hasPrevFrame: canUsePrevFrame
                     )
 
                     let curvesTex = ensureCurvesTexture(for: snapshot.grade.curves)
@@ -969,8 +999,30 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
                         outputTexture: graded,
                         lutTexture: cachedLUT?.texture ?? dummyLUTTexture,
                         curvesTexture: curvesTex,
+                        prevFrameTexture: canUsePrevFrame ? prevGradedTexture : nil,
                         uniforms: &uniforms
                     )
+                    if snapshot.grade.denoise.hasActiveEffect && !snapshot.isBypassingGrading {
+                        if let prevSlot = ensurePrevGradedTexture(width: outDims.width, height: outDims.height),
+                           let blit = commandBuffer.makeBlitCommandEncoder() {
+                            blit.label = "Moving.TemporalDenoiseHistory"
+                            blit.copy(
+                                from: graded,
+                                sourceSlice: 0,
+                                sourceLevel: 0,
+                                sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0),
+                                sourceSize: MTLSize(width: outDims.width, height: outDims.height, depth: 1),
+                                to: prevSlot,
+                                destinationSlice: 0,
+                                destinationLevel: 0,
+                                destinationOrigin: MTLOrigin(x: 0, y: 0, z: 0)
+                            )
+                            blit.endEncoding()
+                        }
+                        lastTemporalPTS = pts
+                    } else {
+                        lastTemporalPTS = .invalid
+                    }
 
                     diagReadback = prepareDiagReadbackIfChanged(
                         commandBuffer: commandBuffer,
@@ -1348,6 +1400,42 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         return created
     }
 
+    private func ensurePrevGradedTexture(width: Int, height: Int) -> MTLTexture? {
+        let safeW = max(1, width)
+        let safeH = max(1, height)
+        if let existing = prevGradedTexture, existing.width == safeW, existing.height == safeH {
+            return existing
+        }
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: safeW,
+            height: safeH,
+            mipmapped: false
+        )
+        desc.usage = [.shaderRead, .shaderWrite]
+        desc.storageMode = .private
+        let created = device.makeTexture(descriptor: desc)
+        created?.label = "Moving.PrevGradedFrame"
+        prevGradedTexture = created
+        return created
+    }
+
+    private static func makeDummyPrevFrameTexture(device: MTLDevice) throws -> MTLTexture {
+        let desc = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: .rgba16Float,
+            width: 1,
+            height: 1,
+            mipmapped: false
+        )
+        desc.usage = .shaderRead
+        desc.storageMode = .private
+        guard let tex = device.makeTexture(descriptor: desc) else {
+            throw VideoEngineError.metalUnavailable
+        }
+        tex.label = "Moving.DummyPrevFrame"
+        return tex
+    }
+
     private func makeGradingUniforms(
         pixelBuffer: CVPixelBuffer,
         descriptor: VideoPixelFormatDescriptor,
@@ -1355,17 +1443,20 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         crop: VideoCropSettings = .full,
         orientation: VideoDisplayOrientation,
         cachedLUT: CubeLUTTextureCache.CachedLUT?,
-        bypassGrading: Bool = false
+        bypassGrading: Bool = false,
+        hasPrevFrame: Bool = false
     ) -> GradingUniforms {
         let hasPrimary = !grade.primary.isDefault
         let hasCurves = !grade.curves.isIdentity
         let hasHSL = !grade.hsl.isDefault
         let hasEffects = !grade.effects.isDefault
+        let hasDenoise = grade.denoise.hasActiveEffect
         let hasAnyInlineGrade =
             (hasPrimary && !grade.pipelineBypass.contains(.primary)) ||
             (hasCurves && !grade.pipelineBypass.contains(.curves)) ||
             (hasHSL && !grade.pipelineBypass.contains(.hsl)) ||
-            hasEffects
+            hasEffects ||
+            hasDenoise
         var flags: GradingFlags = []
         if descriptor.isRGBA {
             flags.insert(.inputIsRGBA)
@@ -1384,6 +1475,12 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         }
         if hasEffects {
             flags.insert(.hasEffects)
+        }
+        if hasDenoise {
+            flags.insert(.hasDenoise)
+            if hasPrevFrame {
+                flags.insert(.hasPrevFrame)
+            }
         }
         if grade.inputSpace.isLog {
             if grade.inputSpace == .appleLog {
@@ -1514,7 +1611,13 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
             hslAqua: Self.hslVector(grade.hsl.aqua),
             hslBlue: Self.hslVector(grade.hsl.blue),
             hslPurple: Self.hslVector(grade.hsl.purple),
-            hslMagenta: Self.hslVector(grade.hsl.magenta)
+            hslMagenta: Self.hslVector(grade.hsl.magenta),
+            denoiseParams: SIMD4<Float>(
+                Float(grade.denoise.strength / 100.0),
+                Float(grade.denoise.temporalStrength / 100.0),
+                Float(grade.denoise.chromaStrength / 100.0),
+                Float(grade.denoise.detailPreservation / 100.0)
+            )
         )
     }
 
@@ -1551,6 +1654,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         outputTexture: MTLTexture,
         lutTexture: MTLTexture,
         curvesTexture: MTLTexture,
+        prevFrameTexture: MTLTexture? = nil,
         uniforms: inout GradingUniforms
     ) {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
@@ -1561,6 +1665,7 @@ public final class VideoMetalRenderer: VideoFrameRendering, @unchecked Sendable 
         encoder.setTexture(outputTexture, index: 2)
         encoder.setTexture(lutTexture, index: 3)
         encoder.setTexture(curvesTexture, index: 4)
+        encoder.setTexture(prevFrameTexture ?? dummyPrevFrameTexture, index: 5)
         encoder.setBytes(&uniforms, length: MemoryLayout<GradingUniforms>.stride, index: 0)
 
         let threadsPerGroup = MTLSize(

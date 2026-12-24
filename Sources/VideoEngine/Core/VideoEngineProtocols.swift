@@ -174,6 +174,8 @@ public struct GradingFlags: OptionSet, Sendable {
     public static let hasHSL              = GradingFlags(rawValue: 1 << 10)
     public static let inputIsAppleLog     = GradingFlags(rawValue: 1 << 11)
     public static let hasEffects          = GradingFlags(rawValue: 1 << 12)
+    public static let hasDenoise          = GradingFlags(rawValue: 1 << 13)
+    public static let hasPrevFrame        = GradingFlags(rawValue: 1 << 14)
 }
 
 /// GPU uniform buffer passed to the video grading compute/fragment pass.
@@ -222,6 +224,8 @@ public struct GradingUniforms: Sendable {
     public var hslBlue: SIMD4<Float>
     public var hslPurple: SIMD4<Float>
     public var hslMagenta: SIMD4<Float>
+    /// (spatialStrength 0..1, temporalStrength 0..1, chromaStrength 0..1, detailPreservation 0..1)
+    public var denoiseParams: SIMD4<Float>
 
     public init(
         ycbcrToRGB: simd_float3x3 = matrix_identity_float3x3,
@@ -248,7 +252,8 @@ public struct GradingUniforms: Sendable {
         hslAqua: SIMD4<Float> = .zero,
         hslBlue: SIMD4<Float> = .zero,
         hslPurple: SIMD4<Float> = .zero,
-        hslMagenta: SIMD4<Float> = .zero
+        hslMagenta: SIMD4<Float> = .zero,
+        denoiseParams: SIMD4<Float> = .zero
     ) {
         self.ycbcrToRGB = ycbcrToRGB
         self.gamutMatrix = gamutMatrix
@@ -278,6 +283,7 @@ public struct GradingUniforms: Sendable {
         self.hslBlue = hslBlue
         self.hslPurple = hslPurple
         self.hslMagenta = hslMagenta
+        self.denoiseParams = denoiseParams
     }
 }
 
@@ -459,11 +465,48 @@ public protocol VideoFrameRendering: AnyObject, Sendable {
     func renderCurrentFrame()
     func clearFrameAndFlushCache()
     func updatePlaybackDiagnostics(isPlaying: Bool, playerRate: Float)
+    func analyzeCurrentFrameNoise() -> VideoNoiseAnalysis?
 }
 
 public extension VideoFrameRendering {
     func updateBypassGrading(_ bypass: Bool) {}
     func updatePlaybackDiagnostics(isPlaying: Bool, playerRate: Float) {}
+    func analyzeCurrentFrameNoise() -> VideoNoiseAnalysis? { nil }
+}
+
+/// Reserved CoreML plugin protocol for future local video AI denoise models.
+public protocol VideoAIDenoiseModelProvider: Sendable {
+    var modelName: String { get }
+    var modelVersion: String { get }
+    func denoiseFrame(pixelBuffer: CVPixelBuffer, settings: VideoDenoiseSettings) throws -> CVPixelBuffer?
+}
+
+/// Thread-safe runtime registry for an optional local CoreML video denoise model.
+public final class VideoAIDenoiseModelRegistry: @unchecked Sendable {
+    public static let shared = VideoAIDenoiseModelRegistry()
+    private let lock = NSLock()
+    private var _provider: (any VideoAIDenoiseModelProvider)?
+
+    private init() {}
+
+    public func register(_ provider: (any VideoAIDenoiseModelProvider)?) {
+        lock.lock()
+        defer { lock.unlock() }
+        _provider = provider
+    }
+
+    public var activeProvider: (any VideoAIDenoiseModelProvider)? {
+        lock.lock()
+        defer { lock.unlock() }
+        return _provider
+    }
+
+    public var slotStatus: AIDenoiseCoreMLSlotStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let provider = _provider else { return .unconfigured }
+        return .ready(modelName: provider.modelName, version: provider.modelVersion)
+    }
 }
 
 /// Contract implemented by `VideoMetadataExtractor` (`hydrogen-2`).

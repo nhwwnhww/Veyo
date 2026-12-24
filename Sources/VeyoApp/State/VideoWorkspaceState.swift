@@ -137,6 +137,8 @@ final class VideoWorkspaceState: ObservableObject {
     @Published var activeOutputColorSpace: VideoOutputColorSpace = .rec709
     @Published var lutErrorMessage: String?
     @Published var rendererErrorMessage: String?
+    @Published var videoNoiseAnalysis: VideoNoiseAnalysis? = nil
+    @Published var isAnalyzingVideoNoise: Bool = false
 
     @Published var developTab: VideoDevelopTab = .edit {
         didSet {
@@ -2443,6 +2445,30 @@ final class VideoWorkspaceState: ObservableObject {
         if refreshIfInTransition && !player.isPlaying,
            timeline.activeTransition(at: player.currentTimeSeconds) != nil {
             player.refreshPausedFrame()
+        }
+    }
+
+    // MARK: - Video AI Denoise
+
+    func analyzeActiveVideoNoise() {
+        guard !isAnalyzingVideoNoise, let renderer else { return }
+        isAnalyzingVideoNoise = true
+        let targetClipID = activeTimelineClip?.id ?? activeVideo?.id
+        Task { [weak self] in
+            let analysis = await Task.detached(priority: .userInitiated) {
+                renderer.analyzeCurrentFrameNoise()
+            }.value
+            guard let self else { return }
+            let currentID = self.activeTimelineClip?.id ?? self.activeVideo?.id
+            guard currentID == targetClipID else { return }
+            self.isAnalyzingVideoNoise = false
+            guard let analysis else {
+                self.onStatusToast?("请先定位或播放有效视频帧")
+                return
+            }
+            self.videoNoiseAnalysis = analysis
+            self.updateActiveTimelineGrade { $0.denoise = analysis.recommended }
+            self.onStatusToast?("AI 帧噪点评估：\(analysis.severityLabel)")
         }
     }
 
