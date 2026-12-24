@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/Swift-5.10%20%2F%20SwiftUI-0ABAB5?style=flat-square" alt="Swift 5.10 / SwiftUI" />
   <img src="https://img.shields.io/badge/Metal%20%2F%20CoreImage-16--bit%20GPU-0ABAB5?style=flat-square" alt="Metal / CoreImage" />
   <img src="https://img.shields.io/badge/Platform-macOS%2014%2B%20(Apple%20Silicon)-24292D?style=flat-square" alt="Platform macOS 14+ (Apple Silicon)" />
-  <img src="https://img.shields.io/badge/Release-v1.3.0-24292D?style=flat-square" alt="Release v1.3.0" />
+  <img src="https://img.shields.io/badge/Release-v1.4.0-24292D?style=flat-square" alt="Release v1.4.0" />
 </p>
 
 ---
@@ -102,3 +102,17 @@ open Veyo.xcodeproj        # 选择 Veyo scheme，按 ⌘R 编译运行（应用
 - **零拷贝（Zero-Copy）**：相册目录仅通过原始文件路径与 Security-Scoped Bookmarks 持久化索引与调色参数，绝不复制或改动原始 RAW/视频素材；RAW 解码与 10-bit 视频渲染热路径全程驻留 GPU。
 - **跨端协议一致**：macOS、iOS 与 Windows 共享统一的 `_veyo-sync._tcp` 局域网同步协议、`.veyopack` 接力格式、预设结构与智能风格模板定义，确保三端无缝衔接。
 - **低干扰专业暗房视觉**：统一采用低饱和度深空石墨（`#181B1D`）、雾面炭灰（`#24292D`）与蒂芙尼青（`#0ABAB5`）暗房视觉体系，将注意力聚焦于画面影调与色彩本身。
+
+---
+
+## 更新日志 (Changelog)
+
+### v1.4.0
+*On-Device Beat-Sync, Secondary Display Clean Feed, Video Shot Matching, EXIF Social Export, GPU Liquify & VSP v3 Parity*
+
+- **端侧视频节拍卡点（Accelerate Beat-Sync）**：与 iOS 移动端算法 1:1 对齐，采用 `AVAssetReader` + `Accelerate/vDSP` 512 点 FFT 频谱通量、自相关 BPM 与 RMS 高潮点检测；支持一键智能进曲点、4 种卡点策略、毫秒偏移与单镜时长微调、鼓点交互启停、音轨鼓点/高潮可视化及一键非破坏性对齐时间线（支持 `⌘Z` 整体撤销）。
+- **第二显示屏 / 监看副屏（`⌥⌘2`）**：新增独立无边框 Clean Feed 全屏监看窗口（自动识别外接校色屏 / iPad Sidecar），支持照片 16-bit 纯净监看、前后对比与主副屏联动选片，以及视频 10-bit 零拷贝纯净监看与「监看 + 示波器」组合视图，内置可持久化副屏设置。
+- **多镜头一键匹配（Video Shot Matching）与视频调色升级**：支持将主镜头设为参考一键匹配单镜或时间线多选镜头；新增 GPU 氛围特效（黑柔高光 Bloom、胶片颗粒、暗角/防暗角）、12 套与移动端对齐的现代胶片风格 Look Presets 与批量复制粘贴调色（`⇧⌘C` / `⇧⌘V`）。
+- **照片 EXIF 摄影相框、水印与社媒导出预设**：导出面板内置极简白边/暗色底栏 EXIF 摄影相框、自定义水印署名及小红书 3:4 / Instagram 4:5 / 朋友圈高清一键社媒预设。
+- **内嵌 GPU Metal 液化工作台与批量 AI 同步**：支持 `512×512` 非破坏性液化、AI 多人脸美颜与 Phase 3 AI 美体、美颜 ↔ 美体双向人物锁定聚焦，以及跨图批量同步 AI 美颜/美体滑块并自动为目标图识别锚点。
+- **智能选片、智慧模板、资源中心与快捷键自定义窗口（`⌘/`）**：新增 Leica 风格 1:1 人脸检视与相似人脸预估、6 套内置 Smart Templates 一键组装 V1 时间轴、本地与云端音乐库 + 统一资源中心（Asset Hub）、独立快捷键指南与录制自定义窗口，以及 VSP v3 三端局域网静默同步（含液化与视频氛围特效双向无损同步）。
