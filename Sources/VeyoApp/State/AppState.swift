@@ -4883,8 +4883,10 @@ final class AppState: ObservableObject {
             var updated = photo.settings
             updated.aiDenoise = analysis.recommended
             photo.settings = updated
-            self.persistCurrentPhotoSettings()
-            self.schedulePreviewRender()
+            photo.recordHistory(label: "AI 噪点评估", newSettings: updated)
+            self.objectWillChange.send()
+            self.scheduleSidecarSave(for: photo)
+            self.scheduleRender(immediatePreview: true)
             self.showToast("AI 噪点评估：\(analysis.severityLabel)")
         }
     }
