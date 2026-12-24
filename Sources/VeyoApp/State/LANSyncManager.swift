@@ -146,18 +146,28 @@ final class LANSyncManager: ObservableObject {
             )
             newListener.stateUpdateHandler = { [weak self] state in
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.listener === newListener else { return }
                     switch state {
                     case .ready:
                         self.isListening = true
+                        self.lastErrorMessage = nil
                         if let port = newListener.port?.rawValue {
                             self.setListeningPort(port)
                             self.udpBeaconService?.broadcastNow()
                         }
+                    case .waiting:
+                        self.isListening = false
                     case .failed(let err):
                         self.isListening = false
                         self.setListeningPort(0)
                         self.lastErrorMessage = "局域网服务启动失败：\(err.localizedDescription)"
+                        Task { @MainActor [weak self] in
+                            try? await Task.sleep(for: .seconds(1.5))
+                            guard let self, self.listener === newListener else { return }
+                            self.listener?.cancel()
+                            self.listener = nil
+                            self.startListener()
+                        }
                     case .cancelled:
                         self.isListening = false
                         self.setListeningPort(0)
@@ -1306,6 +1316,7 @@ final class LANSyncManager: ObservableObject {
                         initialOffset: resumeOffset
                     )
                     touchPeerActivity(deviceID: peer.id)
+                    lastErrorMessage = nil
                     return true
                 } else {
                     // Legacy v2 single-frame media download
@@ -1323,6 +1334,7 @@ final class LANSyncManager: ObservableObject {
                     let (reply, payload) = try await sendFrameExpectingSingleReply(req, to: peer)
                     if reply.kind == .mediaFileData, !payload.isEmpty {
                         try payload.write(to: targetURL, options: .atomic)
+                        lastErrorMessage = nil
                         return true
                     }
                     throw LANSyncRemoteError(
